@@ -566,7 +566,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // changed since, `layers`, lies over them until the server says that its rows have it, or refuses it.
   // Two components that ask the same thing share a question. Docs: docs/WIRE.md.
   let wired = false, names = 0, turn = 0, look = null
-  const LOCAL = set('session environments notices pasted scans conflicts'), PIECE = 60
+  const LOCAL = set('session environments notices pasted scans conflicts attachments'), PIECE = 60
   const questions = new Map(), named = new Map(), layers = []
   const fresh = () => `n${engine.mark ?? ''}${(++uid).toString(36)}`
   const parted = k => { const at = k.lastIndexOf('/'); return [k.slice(0, at), k.slice(at + 1)] }

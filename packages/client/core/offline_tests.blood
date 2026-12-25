@@ -16,6 +16,7 @@ priv struct OffFake {
     gets: Vec<(u64, str)> = []
     pairs: Vec<(u64, str)> = []
     scans: Vec<str> = []
+    attaches: Vec<(str, bool)> = []
     event: u64 = 100
 }
 
@@ -41,6 +42,7 @@ priv fn OffFake.obey(mut f: OffFake) {
                     else if !body.contains("\"seen\"") { f.posts.push((n, body.clone())) }
                 }
                 .Scan { mode } => f.scans.push(mode.clone())
+                .Attach { accept, multiple } => f.attaches.push((accept.clone(), multiple))
                 _ => {}
             }
         }
@@ -420,5 +422,59 @@ test "Camera and app.scan emit Order.Scan after a press and deliver results into
         f.core.shared(r#"{"type":"url","url":"https://example.com/article"}"#, f.now + 20.0)
         f.pass(40.0)
         off_so(f.words().contains("last share:https://example.com/article"), f.words())
+    }
+}
+
+priv const ATTACH_PAGE: str = r#"export const page = { title: 'Attach', icon: 'paperclip' }
+export default function AttachPage() {
+  const atts = useRecords('attachments')
+  return (
+    <Col w="fill" pad={20} gap={8}>
+      <Row w={120} h={36} label="pick_file" onPress={() => app.do('attach_file', { accept: 'image/*', multiple: true })}><Text>attach</Text></Row>
+      <Row w={120} h={36} label="send_msg" onPress={() => app.ask('Check this', { chat: 'c1' })}><Text>send</Text></Row>
+      <Row w={120} h={36} label="drop_first" onPress={() => { if (atts[0]) atts.remove(atts[0].id) }}><Text>drop</Text></Row>
+      <Text>{`atts ${atts.map(a => `${a.name}:${a.bytes}`).join(',') || 'none'}`}</Text>
+    </Col>
+  )
+}"#
+
+test "attach_file emits Order.Attach, surfaces uploaded blobs in attachments kind, and sends them with app.ask" {
+    provide { std.sys.SystemStdio } {
+        let f = off_fake()?
+        f.core.start("pair=ABCD-EFGH")
+        f.pass(0.0)
+        let (n, _) = f.pairs[0].clone()
+        f.pairs = []
+        f.core.answered(n, 200, r#"{"token":"secret","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+        f.meet()
+        f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"att\",\"path\":\"pages/att\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${off_modules([("screens/shell", OFF_FRAME), ("pages/att", ATTACH_PAGE)])}}")
+        f.pass(200.0)
+        let _ = f.posted()
+        off_so(f.words().contains("atts none"), f.words())
+
+        // Press attach_file -> emits Order.Attach { accept: "image/*", multiple: true }.
+        f.press("pick_file")
+        off_so(f.attaches.len() == 1 && f.attaches[0].0 == "image/*" && f.attaches[0].1, "expected Order.Attach")
+
+        // Deliver two uploaded blobs from the shell.
+        let h1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let h2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        f.core.attached("{\"hash\":\"$h1\",\"name\":\"shot.png\",\"mime\":\"image/png\",\"bytes\":2048,\"width\":800,\"height\":600}", f.now + 10.0)
+        f.core.attached("{\"hash\":\"$h2\",\"name\":\"data.csv\",\"mime\":\"text/csv\",\"bytes\":64,\"excerpt\":\"a,b\\n1,2\"}", f.now + 12.0)
+        f.pass(40.0)
+        off_so(f.words().contains("atts shot.png:2048,data.csv:64"), f.words())
+
+        // Remove first attachment via attachments.remove(id).
+        f.press("drop_first")
+        f.pass(40.0)
+        off_so(f.words().contains("atts data.csv:64"), f.words())
+
+        // Send prompt -> outgoing ask payload includes remaining attachment and clears local pending list.
+        f.press("send_msg")
+        f.pass(40.0)
+        let sent = f.posted()
+        off_so(sent.contains("\"attachments\":") && sent.contains(h2) && sent.contains("data.csv"), sent)
+        off_so(f.words().contains("atts none"), f.words())
     }
 }

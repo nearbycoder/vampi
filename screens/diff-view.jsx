@@ -1,0 +1,261 @@
+// Reusable visual Before/After + A/B design variation comparison and unified line-by-line code diff viewer.
+import { CopyButton, many } from 'screens/run'
+
+export const page = { title: 'Diff & Variations', icon: 'columns', about: 'Compare live vs draft previews, A/B design variations, and unified code diffs' }
+
+const lineBg = k => k === '+' ? 'good/15' : k === '-' ? 'bad/15' : undefined
+const lineInk = k => k === '+' ? 'good' : k === '-' ? 'bad' : 'text'
+
+// Unified line-by-line code diff with hunk headers, old/new line numbers, and +/- stats.
+export function UnifiedCodeDiff({ diff, title = 'Code diff', maxH = 340 }) {
+  const s = useStyle()
+  const [copied, setCopied] = useState(false)
+  const hunks = diff?.hunks ?? []
+  const added = diff?.added ?? 0, removed = diff?.removed ?? 0
+  const rawText = diff?.text ?? ''
+  return (
+    <Col w="fill" gap={0} bg="surface" border="line" borderW={s.line} radius="control" clip>
+      <Row w="fill" minH={34} pad={[0, 6, 0, 12]} gap={8} border="line" borderW={s.line} borders="b" bg="raised/60">
+        <Icon name="code" size={13} color="muted" />
+        <Text size="xs" weight={500} grow lines={1}>{title}</Text>
+        <Badge tone="good">{`+${added}`}</Badge>
+        <Badge tone="bad">{`-${removed}`}</Badge>
+        {rawText.length > 0 && <CopyButton copied={copied} label="Copy unified diff" onCopy={() => { app.copy(rawText); setCopied(true) }} />}
+      </Row>
+      {hunks.length === 0 ? (
+        <Row w="fill" pad={14}><Text size="sm" color="muted">No source differences.</Text></Row>
+      ) : (
+        <Scroll w="fill" maxH={maxH} gap={0}>
+          {hunks.map((h, hi) => (
+            <Col key={hi} w="fill" gap={0}>
+              <Row w="fill" pad={[10, 4]} bg="raised" border={hi > 0 ? 'line' : undefined} borderW={s.line} borders="tb">
+                <Text size="xs" mono color="muted" lines={1}>{h.header || `@@ -${h.old_start},${h.old_count} +${h.new_start},${h.new_count} @@`}</Text>
+              </Row>
+              {(h.lines ?? []).map((l, li) => (
+                <Row key={li} w="fill" gap={6} pad={[8, 2]} bg={lineBg(l.kind)} align="start">
+                  <Text size="xs" mono color="muted" w={30} align="end" opacity={0.75}>{l.old_line > 0 ? String(l.old_line) : ''}</Text>
+                  <Text size="xs" mono color="muted" w={30} align="end" opacity={0.75}>{l.new_line > 0 ? String(l.new_line) : ''}</Text>
+                  <Text size="xs" mono weight={600} color={lineInk(l.kind)} w={12}>{l.kind}</Text>
+                  <Text size="xs" mono color={lineInk(l.kind)} grow select>{l.text ?? ''}</Text>
+                </Row>
+              ))}
+            </Col>
+          ))}
+        </Scroll>
+      )}
+    </Col>
+  )
+}
+
+export function PreviewCard({ path, label, tone, w, view, badge }) {
+  const s = useStyle()
+  const h = Math.round(w * view[1] / view[0])
+  return (
+    <Col w="fill" gap={6}>
+      <Row w="fill" gap={6}>
+        <Badge tone={tone}>{label}</Badge>
+        {badge}
+        <Space />
+        <Text size="xs" mono color="muted" lines={1}>{path}</Text>
+      </Row>
+      <Preview page={path} w={w} view={view} radius="control" border="line" label={`${label}: ${path}`}>
+        <Stack w={w} h={h} align="center" justify="center" bg="bg" radius="control" border="line"><Spinner /></Stack>
+      </Preview>
+    </Col>
+  )
+}
+
+// Visual Before/After comparison with side-by-side <Preview>, viewport toggle, and unified code diff tab.
+export function VisualCompare({ beforePath, afterPath, beforeLabel = 'Live', afterLabel = 'Draft', diff, initialMode = 'side', actions }) {
+  const s = useStyle()
+  const [mode, setMode] = useState(initialMode)
+  const [vp, setVp] = useState('desktop')
+  const view = vp === 'phone' ? [390, 620] : [1050, 600]
+  const added = diff?.added ?? 0, removed = diff?.removed ?? 0
+  const maxW = Math.min(screen.width - 64, 720)
+  const sideW = screen.narrow ? maxW : Math.max(240, Math.floor((maxW - 14) / 2))
+  const soloW = vp === 'phone' ? Math.min(340, maxW) : maxW
+  return (
+    <Col w="fill" gap={10}>
+      <Row w="fill" gap={8} wrap>
+        <Choice size="sm" value={mode} options={[
+          { value: 'side', label: 'Side by side' },
+          { value: 'before', label: beforeLabel },
+          { value: 'after', label: afterLabel },
+          { value: 'code', label: 'Code diff' },
+        ]} onChange={setMode} />
+        {mode !== 'code' && (
+          <Choice size="sm" value={vp} options={[
+            { value: 'desktop', label: 'Desktop', icon: 'monitor' },
+            { value: 'phone', label: 'Phone', icon: 'phone' },
+          ]} onChange={setVp} />
+        )}
+        <Space />
+        {(added > 0 || removed > 0) && (
+          <Row w="hug" gap={4}>
+            <Badge tone="good">{`+${added}`}</Badge>
+            <Badge tone="bad">{`-${removed}`}</Badge>
+          </Row>
+        )}
+      </Row>
+      {mode === 'side' && (
+        screen.narrow ? (
+          <Col w="fill" gap={12}>
+            <PreviewCard path={beforePath} label={beforeLabel} w={sideW} view={view} />
+            <PreviewCard path={afterPath} label={afterLabel} tone="accent" w={sideW} view={view} />
+          </Col>
+        ) : (
+          <Grid cols={2} gap={12}>
+            <PreviewCard path={beforePath} label={beforeLabel} w={sideW} view={view} />
+            <PreviewCard path={afterPath} label={afterLabel} tone="accent" w={sideW} view={view} />
+          </Grid>
+        )
+      )}
+      {mode === 'before' && <Row w="fill" justify="center"><PreviewCard path={beforePath} label={beforeLabel} w={soloW} view={view} /></Row>}
+      {mode === 'after' && <Row w="fill" justify="center"><PreviewCard path={afterPath} label={afterLabel} tone="accent" w={soloW} view={view} /></Row>}
+      {mode === 'code' && <UnifiedCodeDiff diff={diff} title={`${beforeLabel} -> ${afterLabel}`} />}
+      {actions && <Row w="fill" gap={8} wrap>{actions}</Row>}
+    </Col>
+  )
+}
+
+// A/B/C Design Variations comparison card with live previews, code diff inspect, and one-click Apply / Dismiss.
+export function VariantPicker({ set }) {
+  const s = useStyle()
+  const active = (set.variants ?? []).filter(v => v.status !== 'dismissed')
+  const [inspectSlot, setInspectSlot] = useState('')
+  const [vp, setVp] = useState('desktop')
+  const view = vp === 'phone' ? [390, 620] : [1050, 600]
+  const inspected = active.find(v => v.slot === inspectSlot) ?? null
+  const done = set.status === 'applied' || set.status === 'dismissed'
+  const cardW = screen.narrow ? Math.min(screen.width - 56, 360) : active.length >= 3 ? 216 : 324
+  return (
+    <Col w="fill" gap={12} pad={14} bg="surface" border="line" borderW={s.line} radius="card">
+      <Row w="fill" gap={8} align="start" wrap>
+        <Icon name="columns" size={16} color="accent" />
+        <Col grow gap={2}>
+          <Row w="fill" gap={8} wrap>
+            <Text size="sm" weight={s.weights.label}>{`Design variations for ${set.title || set.page}`}</Text>
+            <Badge tone={set.status === 'applied' ? 'good' : set.status === 'dismissed' ? undefined : 'accent'}>
+              {set.status === 'applied' ? `Applied ${String(set.winner || '').toUpperCase()}` : set.status === 'generating' ? 'Generating' : set.status === 'dismissed' ? 'Dismissed' : `${active.length} options`}
+            </Badge>
+          </Row>
+          {set.prompt && <Text size="xs" color="muted" lines={2}>{set.prompt}</Text>}
+        </Col>
+        <Row w="hug" gap={4}>
+          {!inspected && active.length > 0 && (
+            <Choice size="sm" value={vp} options={[
+              { value: 'desktop', label: 'Desktop' },
+              { value: 'phone', label: 'Phone' },
+            ]} onChange={setVp} />
+          )}
+          {!done && <Button size="sm" kind="quiet" icon="close" label="Dismiss variations" tip="Dismiss variations" onPress={() => app.do('dismiss_variant', { set: set.id })} />}
+        </Row>
+      </Row>
+
+      {active.length === 0 ? (
+        <Row w="fill" gap={8} pad={[4, 6]}>
+          {set.status === 'generating' && <Spinner size={14} />}
+          <Text size="sm" color="muted">{set.status === 'generating' ? 'Preparing A/B variations…' : 'No active variations in this set.'}</Text>
+        </Row>
+      ) : inspected ? (
+        <Col w="fill" gap={10}>
+          <Row w="fill" gap={8}>
+            <Button size="sm" kind="quiet" icon="chevron-left" onPress={() => setInspectSlot('')}>All variations</Button>
+            <Text size="sm" weight={500} grow>{`${inspected.label || 'Variant ' + inspected.slot.toUpperCase()}${inspected.summary ? ' — ' + inspected.summary : ''}`}</Text>
+            {!done && <Button size="sm" kind="primary" icon="check" onPress={() => app.do('apply_variant', { set: set.id, slot: inspected.slot })}>{`Apply ${inspected.slot.toUpperCase()}`}</Button>}
+          </Row>
+          <VisualCompare beforePath={set.path} afterPath={inspected.preview_path} beforeLabel="Live" afterLabel={inspected.label || `Variant ${inspected.slot.toUpperCase()}`} diff={inspected.diff} />
+        </Col>
+      ) : (
+        <Grid cols={screen.narrow ? 1 : Math.min(active.length, 3)} gap={10}>
+          {active.map(v => {
+            const won = set.winner === v.slot
+            const ph = Math.round(cardW * view[1] / view[0])
+            return (
+              <Col key={v.slot} w="fill" gap={8} pad={10} bg="bg" border={won ? 'good' : 'line'} borderW={s.line} radius="control">
+                <Row w="fill" gap={6}>
+                  <Badge tone={won ? 'good' : 'accent'}>{v.slot.toUpperCase()}</Badge>
+                  <Text size="sm" weight={500} grow lines={1}>{v.label || `Variant ${v.slot.toUpperCase()}`}</Text>
+                  <Text size="xs" mono color="good">{`+${v.added ?? 0}`}</Text>
+                  <Text size="xs" mono color="bad">{`-${v.removed ?? 0}`}</Text>
+                </Row>
+                {v.summary && <Text size="xs" color="muted" lines={2}>{v.summary}</Text>}
+                <Preview page={v.preview_path} w={cardW} view={view} radius="control" border="line" label={v.label || `Variant ${v.slot.toUpperCase()}`}>
+                  <Stack w={cardW} h={ph} align="center" justify="center" bg="surface"><Spinner /></Stack>
+                </Preview>
+                <Row w="fill" gap={6} wrap>
+                  {!done && <Button size="sm" kind="primary" icon="check" onPress={() => app.do('apply_variant', { set: set.id, slot: v.slot })}>{`Apply ${v.slot.toUpperCase()}`}</Button>}
+                  <Button size="sm" kind="quiet" icon="columns" onPress={() => setInspectSlot(v.slot)}>Diff</Button>
+                  {!done && active.length > 1 && <Button size="sm" kind="quiet" icon="close" label={`Dismiss variant ${v.slot}`} onPress={() => app.do('dismiss_variant', { set: set.id, slot: v.slot })} />}
+                </Row>
+              </Col>
+            )
+          })}
+        </Grid>
+      )}
+    </Col>
+  )
+}
+
+export default function DiffViewPage() {
+  const sets = useRecords('variants')
+  const drafts = useRecords('drafts')
+  return (
+    <Page title="Diff & Variations" about="Compare live pages against drafts and A/B design variations">
+      {sets.length > 0 && (
+        <Section title={many(sets.length, 'variation set')}>
+          <Col w="fill" gap={12}>{sets.map(s => <VariantPicker key={s.id} set={s} />)}</Col>
+        </Section>
+      )}
+      {drafts.length > 0 && (
+        <Section title={many(drafts.length, 'pending draft')}>
+          <Col w="fill" gap={12}>
+            {drafts.map(d => (
+              <Card key={d.id} gap={12}>
+                <Row w="fill" gap={8}><Text weight={600} grow>{d.title}</Text><Text size="xs" color="muted">{`${d.who}, ${d.when}`}</Text></Row>
+                <VisualCompare beforePath={d.id} afterPath={d.id + '@draft'} beforeLabel="Live" afterLabel="Draft" diff={d.diff} />
+              </Card>
+            ))}
+          </Col>
+        </Section>
+      )}
+      {sets.length === 0 && drafts.length === 0 && <Empty icon="columns" title="Nothing to compare yet">Ask for A/B variations from any page menu, or enable draft review in Safety settings.</Empty>}
+    </Page>
+  )
+}
+
+export const samples = {
+  variants: [
+    {
+      id: 'var-1', page: 'board', path: 'apps/board', title: 'Launch board', prompt: 'Try compact cards vs spacious grid', status: 'ready', winner: '',
+      variants: [
+        {
+          slot: 'a', label: 'Compact list', summary: 'Tight single-line cards with inline status pills', preview_path: 'apps/board', status: 'ready', added: 4, removed: 2,
+          diff: {
+            added: 4, removed: 2, unchanged: 12,
+            text: '@@ -3,4 +3,6 @@\n export default function Board() {\n-  return <Col gap={16}>\n+  return <Col gap={6}>',
+            hunks: [{ old_start: 3, old_count: 3, new_start: 3, new_count: 4, header: '@@ -3,3 +3,4 @@', lines: [
+              { kind: ' ', old_line: 3, new_line: 3, text: 'export default function Board() {' },
+              { kind: '-', old_line: 4, new_line: 0, text: '  return <Col gap={16}>' },
+              { kind: '+', old_line: 0, new_line: 4, text: '  return <Col gap={6} pad={8}>' },
+              { kind: '+', old_line: 0, new_line: 5, text: '    <Badge tone="accent">Compact</Badge>' },
+            ] }],
+          },
+        },
+        {
+          slot: 'b', label: 'Visual gallery', summary: 'Two-column grid with prominent metrics header', preview_path: 'apps/board', status: 'ready', added: 7, removed: 1,
+          diff: {
+            added: 7, removed: 1, unchanged: 13,
+            text: '@@ -3,3 +3,4 @@\n export default function Board() {\n-  return <Col gap={16}>\n+  return <Grid cols={2} gap={14}>',
+            hunks: [{ old_start: 3, old_count: 2, new_start: 3, new_count: 2, header: '@@ -3,2 +3,2 @@', lines: [
+              { kind: '-', old_line: 4, new_line: 0, text: '  return <Col gap={16}>' },
+              { kind: '+', old_line: 0, new_line: 4, text: '  return <Grid cols={2} gap={14}>' },
+            ] }],
+          },
+        },
+      ],
+    },
+  ],
+  drafts: [],
+}

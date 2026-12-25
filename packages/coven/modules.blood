@@ -39,11 +39,14 @@ priv fn shipped(path: str) -> Option<Mod> needs { Shelf } {
     match Shelf.item(path) { .Some(it) => .Some(Mod { path: path.clone(), hash: it.hash.clone(), meta: std.json.Value.parse(it.meta) ?? .Null, ours: false }), .None => .None }
 }
 
-/// The module at `path`, which may end in `@12` for its version 12, or in `@draft` for the change that waits.
+/// The module at `path`, which may end in `@12` for its version 12, `@draft` for the change that waits, or `@variant:<set>:<slot>`.
 pub fn module(path: str) -> Option<Mod> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     if (try path.find("@")).ok() is .Some(at) {
-        if path.ends_with("@draft") { return match draft_module(path[0..at].clone())? { .Some(d) => .Some(Mod { path: path.clone(), ..d }), .None => .None } }
-        let v = version_of(path[0..at].clone(), std.num.parse_i64(path[at + 1..path.len()]) ?? return .None)? ?? return .None
+        let base = path[0..at].clone()
+        let tag = path[at + 1..path.len()].clone()
+        if tag == "draft" { return match draft_module(base)? { .Some(d) => .Some(Mod { path: path.clone(), ..d }), .None => .None } }
+        if tag.starts_with("variant:") { return variant_module(base, tag)? }
+        let v = version_of(base, std.num.parse_i64(tag) ?? return .None)? ?? return .None
         return .Some(Mod { path: path.clone(), ..v })
     }
     let (kind, id) = split_path(path)
@@ -277,6 +280,9 @@ priv fn drafts() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { cry
     let out: Vec<std.json.Value> = []
     for d in crypt.all("drafts")? {
         let path = veins.str_at(d, "id").replace(":", "/")
+        let live_src = match module(path)? { .Some(m) => source_of(m)? ?? "", .None => "" }
+        let draft_src = crypt.source(veins.str_at(d, "hash"))? ?? ""
+        let u = unified_diff(live_src, draft_src, 3)
         let o = std.json.object()
         o.push("id", text(path))
         o.push("title", text(title_at(path)?))
@@ -284,6 +290,9 @@ priv fn drafts() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { cry
         o.push("when", text(local(int_at(d, "at_ms"))?))
         o.push("at_ms", veins.at(d, "at_ms"))
         o.push("about", veins.at(d, "asked"))
+        o.push("added", std.json.Value.from_u64(u.added))
+        o.push("removed", std.json.Value.from_u64(u.removed))
+        o.push("diff", diff_json(u))
         out.push(o.finish())
     }
     out

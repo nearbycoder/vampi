@@ -1,0 +1,76 @@
+/// Tests for Vampi DevTools & Provenance X-Ray (`inspect` read-only made kind).
+namespace coven
+
+test "inspect returns records, module closure, provenance X-Ray, spell replay, checks, and zero secrets" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        // Open `board` with params containing both safe and secret-named fields.
+        tap(r#"[{"open":"board","params":{"filter":"blocked","api_key":"sk-super-secret-999","token":"tok-hidden-123"}}]"#, mut fx)?
+        // Store a user record with `_from` taint from `linear` and a hidden `_secret` field.
+        let _ = write("board/cards", "c1", json(r#"{"title":"Ship X-Ray","stage":"doing","_internal":"hidden"}"#), by("you"), "", ["linear"])?
+        // Store persisted `useSaved` state with a safe key and a secret-named key.
+        tap(r#"[{"keep":"board","set":{"compact":true,"password":"my-secret-password"}}]"#, mut fx)?
+        // Seed a bond with a secret API key and an allowed service-to-service flow `linear -> slack`.
+        crypt.pour("bonds", "slack", .Some(json(r#"{"id":"slack","title":"Slack","on":true,"tools":[{"name":"post","writes":true,"mode":"auto"}]}"#)))?
+        crypt.pour("bonds", "linear", .Some(json(r#"{"id":"linear","title":"Linear","on":true,"tools":[]}"#)))?
+        crypt.set_meta("bond:slack", r#"{"keys":{"bot_token":"xoxb-top-secret-slack-token-12345"},"flows":{"post":["linear"]},"flowed":{"linear":{"since":"2 Dec","uses":7}}}"#)?
+        // Seed a spell run whose output happens to echo the secret token (must be redacted!).
+        crypt.pour("spells", "c1.1", .Some(json(r#"{"id":"c1.1","chat":"c1","state":"done","started_ms":4000,"took_ms":650,"source":"call('linear','list',{})","record":{"title":"Sync Linear","output":"Synced with xoxb-top-secret-slack-token-12345","calls":[{"service":"linear","tool":"list","words":"List issues","args":"{\"team\":\"ENG\"}","state":"done","answer":"ok","from":["linear"]}]}}"#)))?
+        // Pair a device so a real device token exists in crypt meta (must never appear in `inspect`).
+        let invite_code = invite()?.typed
+        let dev_token = pair(invite_code, "Laptop")?
+
+        // Query the read-only `inspect` kind.
+        let (rows, count) = answer_now(me(), json(r#"{"kind":"inspect"}"#))?
+        assert count == 1 && rows.len() == 1
+        let doc = rows[0]
+        let encoded = doc.encode()
+
+        // Zero secrets anywhere in the inspect payload!
+        assert !encoded.contains("sk-super-secret-999")
+        assert !encoded.contains("tok-hidden-123")
+        assert !encoded.contains("my-secret-password")
+        assert !encoded.contains("xoxb-top-secret-slack-token-12345")
+        assert !encoded.contains(dev_token)
+        assert !encoded.contains("_internal")
+        assert !encoded.contains("_from")
+
+        // Active page metadata & sanitized seat/saved state.
+        assert veins.str_at(doc, "id") == "board" && veins.str_at(doc, "path") == "pages/board"
+        assert veins.str_at(veins.at(veins.at(doc, "seat"), "params"), "filter") == "blocked"
+        assert veins.truthy(veins.at(veins.at(doc, "saved"), "compact"))
+
+        // Records tab data: counts, fields, taint, and sample rows.
+        let recs = listed(veins.at(doc, "records"))
+        assert recs.len() == 1
+        assert veins.str_at(recs[0], "kind") == "board/cards"
+        assert int_at(recs[0], "count") == 1
+        assert words_in(veins.at(recs[0], "taint")).contains("linear")
+        assert listed(veins.at(recs[0], "samples")).len() == 1
+
+        // Module closure & hashes.
+        let mods = listed(veins.at(doc, "modules"))
+        assert mods.len() >= 2 && mods.any({ m => veins.str_at(m, "path") == "pages/board" && veins.str_at(m, "hash").len() > 0 })
+
+        // Provenance X-Ray: kind taint & allowed flows.
+        let prov = veins.at(doc, "provenance")
+        let flows_list = listed(veins.at(prov, "flows"))
+        assert flows_list.len() == 1 && veins.str_at(flows_list[0], "from") == "linear" && veins.str_at(flows_list[0], "to") == "slack"
+
+        // Spell Replay: runs with step-by-step calls timeline and redacted output.
+        let run_list = listed(veins.at(doc, "runs"))
+        assert run_list.len() == 1
+        assert veins.str_at(run_list[0], "result").contains("[redacted]")
+        assert listed(veins.at(run_list[0], "calls")).len() == 1
+
+        // Server-side checks metrics.
+        let checks = veins.at(doc, "checks")
+        assert veins.truthy(veins.at(checks, "ok")) && int_at(checks, "total_records") == 1
+
+        // `inspect` is strictly read-only: writes and deletes are refused.
+        assert is_refused(r#"[{"put":"inspect","id":"board","fields":{"ok":false}}]"#).contains("cannot be written")
+        assert is_refused(r#"[{"del":"inspect","id":"board"}]"#).contains("cannot be deleted")
+    }
+}

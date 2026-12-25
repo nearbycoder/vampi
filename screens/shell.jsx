@@ -5,6 +5,7 @@ import { EnvironmentMenu, EnvironmentName } from 'screens/environments'
 import { OfflineBar } from 'screens/offline'
 import { NoticeStack, PageTrouble } from 'screens/notices'
 import { TryBar } from 'screens/styles'
+import { DevToolsDrawer } from 'screens/devtools'
 import Chat from 'screens/chat'
 
 // The frame around every page. `frame` goes to every part here: what is open, and how to change it.
@@ -100,6 +101,7 @@ export default function Shell() {
   useKey('mod+,', () => frame.go('settings'))
   useKey('mod+shift+o', frame.newChat)
   useKey('mod+shift+e', frame.select)
+  useKey('mod+shift+i', () => frame.setOver(frame.over === 'devtools' ? '' : 'devtools'))
   useKey('?', () => frame.setOver('keys'))
   return (
     <Stack w="fill" h={screen.height} bg="bg">
@@ -107,6 +109,7 @@ export default function Shell() {
       <NoticeStack frame={frame} />
       {frame.over === 'search' && <SearchLayer frame={frame} onClose={() => frame.setOver('')} />}
       {frame.over === 'keys' && <ShortcutsLayer frame={frame} onClose={() => frame.setOver('')} />}
+      {frame.over === 'devtools' && <DevToolsDrawer frame={frame} onClose={() => frame.setOver('')} />}
     </Stack>
   )
 }

@@ -282,3 +282,29 @@ test "a long chat and a long answer cost no more per event than short ones" {
         assert (crypt.meta("turn:$chat")? ?? "").len() < 8_500
     }
 }
+
+test "user messages store validated attachments, reject bad hashes, and expose turn attachments" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        two_agents()?
+        let h1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let h2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        // Invalid hash is refused.
+        assert is_refused("[{\"ask\":\"Look\",\"attachments\":[{\"hash\":\"not-a-hash\",\"name\":\"x.png\"}]}]").contains("valid blob hash")
+        // Attachment-only message is allowed and deduplicates identical hashes.
+        let fx: Vec<Effect> = []
+        tap("[{\"ask\":\"\",\"chat\":\"attchat\",\"attachments\":[{\"hash\":\"$h1\",\"name\":\"../dir/shot 1.png\",\"mime\":\"image/png\",\"bytes\":2048,\"width\":800,\"height\":600},{\"hash\":\"$h1\",\"name\":\"dup.png\",\"mime\":\"image/png\",\"bytes\":2048},{\"hash\":\"$h2\",\"name\":\"data.csv\",\"mime\":\"text/csv\",\"bytes\":42,\"excerpt\":\"a,b\\n1,2\"}]}]", mut fx)?
+        let msgs = crypt.under("messages", "attchat", 10)?
+        assert msgs.len() == 1
+        let atts = listed(veins.at(msgs[0], "attachments"))
+        assert atts.len() == 2
+        assert veins.str_at(atts[0], "hash") == h1 && veins.str_at(atts[0], "name") == "shot 1.png"
+        assert int_at(atts[0], "width") == 800 && int_at(atts[0], "height") == 600
+        assert veins.str_at(atts[1], "hash") == h2 && veins.str_at(atts[1], "excerpt") == "a,b\n1,2"
+        // Safe local path strips traversal and spaces.
+        assert attachment_local_path(h1, "../../evil shot.png") == ".attachments/aaaaaaaaaaaa-evil_shot.png"
+        let turn_atts = turn_attachments("attchat")?
+        assert turn_atts.len() == 2 && turn_atts[0].hash == h1 && turn_atts[1].hash == h2
+    }
+}

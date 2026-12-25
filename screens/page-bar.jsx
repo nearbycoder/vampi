@@ -1,6 +1,7 @@
 import { footRadius } from 'kit/layout'
 import { ago } from 'kit/words'
 import { Question } from 'screens/questions'
+import { VariantPicker } from 'screens/diff-view'
 
 // What a person does with the page they are on. The bar at its foot changes it by asking, without leaving: it stands below
 // the page and never over it, so it does not cover what someone wants to select. The menu under its name does the rest.
@@ -22,6 +23,7 @@ export const canWork = agents => agents.length === 0 || agents.some(a => a.statu
 
 export function PageBar({ frame, onClose, chat: first = '' }) {
   const s = useStyle(), chats = useRecords('chats'), agents = useRecords('agents')
+  const variantSets = useRecords('variants', { where: { page: frame.at } }).filter(v => v.status === 'ready' || v.status === 'generating')
   const [words, setWords] = useState('')
   const [mine, setMine] = useState(first)
   // The chat asked here, or one that works on this page right now.
@@ -37,9 +39,15 @@ export function PageBar({ frame, onClose, chat: first = '' }) {
     app.ask(text, { chat: id, page: frame.at, quiet: true })
     setMine(id); setWords('')
   }
+  const askVariants = () => {
+    const prompt = words.trim() || `Propose 2 distinct visual design variations for ${frame.title}`
+    app.do('request_variants', { page: frame.at, prompt, count: 2, chat: chat?.id ?? '' })
+    setWords('')
+  }
   return (
     <Col w="fill" align="center" pad={frame.phone ? 8 : [8, 0, 0, 0]} enter="rise">
       <Col w="fill" maxW={760} gap={0} bg="surface" border="line" borderW={s.line} radius="card" clip>
+        {variantSets.length > 0 && <Col w="fill" pad={8} border="line" borders="b"><VariantPicker set={variantSets[0]} /></Col>}
         {chat && <PageAnswer chat={chat} frame={frame} onDone={() => setMine('')} />}
         {(picking || picked.length > 0) && <Picked picked={picked} picking={picking} />}
         {canWork(agents) ? (
@@ -47,6 +55,7 @@ export function PageBar({ frame, onClose, chat: first = '' }) {
             <Button kind="quiet" h={36} icon="target" bg={picking ? 'accent/20' : undefined} color={picking ? 'text' : 'muted'} label={picking ? 'Done selecting' : 'Select things on the page'} tip="Select things on the page (mod+shift+e)" onPress={() => app.do('pick', { on: !picking })} />
             <Entry grow focus={!picking} lines={words.length > 80 || words.includes('\n') ? 3 : 1} pad={[6, 8]} label="Change this page" value={words} onChange={setWords} onEnter={send}
               placeholder={chat?.status === 'running' ? 'Say what comes next' : picked.length ? 'What should change about it?' : frame.phone ? 'What should change?' : `What should change on ${frame.title}?`} />
+            <Button kind="quiet" h={36} icon="columns" label="Request A/B design variations" tip="Request A/B design variations" onPress={askVariants} />
             <Button kind="quiet" h={36} icon="close" label="Close" tip="Close (esc)" onPress={onClose} />
             <Button kind="primary" h={36} icon="arrow-up" label="Send" off={!words.trim()} onPress={send} />
           </Row>
@@ -118,10 +127,10 @@ export function Picked({ picked, picking }) {
 
 export function PageMenu({ frame }) {
   const s = useStyle(), pages = useRecords('pages', { sort: 'order' }), me = pages.get(frame.at) ?? { id: frame.at, title: frame.title, ships: true }
-  const close = () => frame.setMenu(''), phone = frame.phone, View = { rename: RenamePage, icon: PageIcons, versions: PageVersions, delete: DeletePage }[frame.menu] ?? PageMenuMain
+  const close = () => frame.setMenu(''), phone = frame.phone, View = { rename: RenamePage, icon: PageIcons, versions: PageVersions, variants: PageVariants, delete: DeletePage }[frame.menu] ?? PageMenuMain
   return (
     <Layer place={phone ? 'bottom' : 'under'} dim={phone} onClose={close}>
-      <Col w={phone ? screen.width : frame.menu === 'versions' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" color="text" border="line" borderW={s.line} radius={phone ? footRadius(s) : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
+      <Col w={phone ? screen.width : frame.menu === 'versions' || frame.menu === 'variants' ? 382 : 280} gap={1} pad={phone ? [14, 12, 28, 12] : 5} bg="raised" color="text" border="line" borderW={s.line} radius={phone ? footRadius(s) : 'card'} shadow="pop" frost={28} enter={phone ? 'rise' : 'fade'}>
         <View frame={frame} page={me} pages={pages} onClose={close} />
       </Col>
     </Layer>
@@ -150,7 +159,9 @@ export function PageMenuMain({ frame, page, pages, onClose }) {
   return (
     <>
       <MenuRow icon="edit" title="Change this page" end={!frame.phone && <Kbd plain>mod E</Kbd>} onPress={do_(() => frame.setBar(true))} />
+      <MenuRow icon="columns" title="A/B variations" onPress={() => frame.setMenu('variants')} />
       <MenuRow icon="history" title="Versions" onPress={() => frame.setMenu('versions')} />
+      <MenuRow icon="terminal" title="Inspect page" end={!frame.phone && <Kbd plain>mod shift I</Kbd>} onPress={do_(() => frame.setOver?.(frame.over === 'devtools' ? '' : 'devtools'))} />
       {!page.ships && <MenuRow icon="copy" title="Copy page" onPress={do_(() => app.do('copy_out', { page: page.id }))} />}
       <MenuRow icon="layers" title="Duplicate" onPress={do_(() => pages.add({ copy: page.id, title: `${page.title} copy`, icon: page.icon, order: (page.order ?? 0) + 0.5 }))} />
       {!page.ships && (
@@ -225,6 +236,41 @@ export function VersionRow({ version, page, open, onPress }) {
           <Text size="xs" color="muted">What the page keeps, such as cards and notes, stays as it is now.</Text>
           <Row><Trusted do={{ restore: version.of, version: version.n }} size="sm" kind="primary" label="Put it back" /></Row>
         </>
+      )}
+    </Col>
+  )
+}
+
+export function PageVariants({ page, frame, onClose }) {
+  const s = useStyle()
+  const sets = useRecords('variants', { where: { page: page.id } }).filter(v => v.status !== 'dismissed')
+  const [goal, setGoal] = useState('')
+  const [count, setCount] = useState('2')
+  const go = () => {
+    const prompt = goal.trim() || `Explore ${count} distinct visual layout variations for ${page.title}`
+    app.do('request_variants', { page: page.id, prompt, count: Number(count) })
+    onClose()
+    frame.setBar(true)
+  }
+  return (
+    <Col w="fill" gap={10} pad={8}>
+      <Row w="fill" h={32} gap={4}>
+        <Button size="sm" kind="quiet" icon="chevron-left" label="Back" onPress={() => frame.setMenu('main')} />
+        <Text size="sm" weight={s.weights.title} grow>A/B design variations</Text>
+      </Row>
+      <Field label="What to explore">
+        <Input focus label="What to explore" placeholder="e.g. Compact table vs visual card grid" value={goal} onChange={setGoal} onEnter={go} />
+      </Field>
+      <Row w="fill" gap={8}>
+        <Choice size="sm" value={count} options={[{ value: '2', label: 'A / B (2)' }, { value: '3', label: 'A / B / C (3)' }]} onChange={setCount} />
+        <Space />
+        <Button size="sm" kind="primary" icon="columns" onPress={go}>Create</Button>
+      </Row>
+      {sets.length > 0 && (
+        <Col w="fill" gap={4} pad={[4, 0, 0, 0]} border="line" borders="t">
+          <Text size="xs" color="muted">{`${sets.length} active set${sets.length === 1 ? '' : 's'} — open Change bar to compare`}</Text>
+          <Button size="sm" kind="quiet" icon="eye" onPress={() => { onClose(); frame.setBar(true) }}>Compare active variations</Button>
+        </Col>
       )}
     </Col>
   )

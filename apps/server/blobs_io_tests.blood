@@ -115,3 +115,27 @@ test "server import and export endpoints round-trip CSV, JSON, Markdown, ICS, an
         }
     }
 }
+
+test "materialize_chat_attachments copies blob files safely into chat cwd .attachments" {
+    provide { std.sys.Host } {
+        let temp = std.fs_ops.TempFile.create("vampi-mat")?
+        defer temp.remove()
+        let dir = "${temp.path()}-nest"
+        let cwd = "${temp.path()}-cwd"
+        defer { let _ = try std.sys.Fs.remove_tree(dir); let _ = try std.sys.Fs.remove_tree(cwd) }
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir(cwd)?
+
+        let body = std.bytes.of_str("id,val\n1,hello\n")
+        let up = blob_upload_in(dir, mk_req(.Post, "/api/blobs?name=report.csv", [("content-type", "text/csv")], body)?)?
+        let .Reply(up_res) = up else { assert false; return }
+        let hash = veins.str_at(std.json.Value.parse(body_str(up_res.body)) ?? .Null, "hash")
+
+        let mats = materialize_chat_attachments(dir, cwd, [
+            coven.Attachment { hash: hash.clone(), name: "../../report.csv", mime: "text/csv", bytes: body.len() }
+        ])?
+        assert mats.len() == 1 && mats[0].starts_with(".attachments/") && mats[0].ends_with("-report.csv")
+        let disk = std.sys.Fs.read(std.path.join(cwd, mats[0]))?
+        assert std.text.from_utf8_lossy(disk.view_of()) == "id,val\n1,hello\n"
+    }
+}

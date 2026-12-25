@@ -1,0 +1,107 @@
+/// File, screenshot, and image attachment flow on `Core`.
+///
+/// Pages invoke `app.do('attach_file', { accept, multiple })` after a user press. `Core` validates the press,
+/// emits [[Order.Attach]], and stores uploaded blob metadata in the local `attachments` device kind when the
+/// shell calls [[Core.attached]]. Sending a prompt via `app.ask(...)` automatically attaches and clears pending
+/// attachments unless the caller supplied `attachments` explicitly.
+namespace vampi_client.core
+
+priv const MAX_PENDING_ATTACHMENTS: u64 = 12
+priv const MAX_LOCAL_EXCERPT: u64 = 8_000
+
+priv fn is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64u64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Emits [[Order.Attach]] only after a real user press.
+fn Core.ask_attach(mut c: Core, accept: str, multiple: bool) {
+    if !(c.hand_at > 0.0 && c.desk.now - c.hand_at < 120.0) {
+        c.notify("Attaching files needs a press.", "bad", "")
+        return
+    }
+    let filter = accept.trim()
+    c.desk.out.push(Order.Attach { accept: if filter.len() > 0 { filter } else { "*/*".clone() }, multiple })
+}
+
+/// Delivers uploaded blob metadata from the shell (file picker, drag-drop, or clipboard image paste)
+/// into the local `attachments` device kind.
+pub fn Core.attached(mut c: Core, payload: str, now: f64) {
+    c.at(now)
+    let v = parsed(payload)
+    if field_in(payload, "cancelled") == "true" { return }
+    let error = text_in(v, "error")
+    let hash = text_in(v, "hash").trim()
+    if error.len() > 0 && hash.len() == 0 {
+        c.notify(error, "bad", "")
+        return
+    }
+    if !is_hex64(hash) {
+        c.notify("Could not attach file: invalid blob hash.", "bad", "")
+        return
+    }
+    for existing in c.attachments {
+        if existing.hash == hash { return }
+    }
+    if c.attachments.len() >= MAX_PENDING_ATTACHMENTS {
+        c.notify("At most $MAX_PENDING_ATTACHMENTS attachments can be queued at once.", "bad", "")
+        return
+    }
+    let name = text_in(v, "name").trim()
+    if name.len() == 0 { name = "file-${hash[0..12]}" }
+    let mime = text_in(v, "mime").trim()
+    if mime.len() == 0 { mime = "application/octet-stream" }
+    let bytes = int_in(v, "bytes")
+    let width = int_in(v, "width").to_u32()
+    let height = int_in(v, "height").to_u32()
+    let excerpt = text_in(v, "excerpt")
+    if excerpt.len() > MAX_LOCAL_EXCERPT { excerpt = excerpt[0..MAX_LOCAL_EXCERPT].clone() }
+    let url = text_in(v, "url").trim()
+    if url.len() == 0 { url = "/api/blobs/$hash" }
+
+    c.attach_seq += 1
+    let seq = c.attach_seq
+    c.attachments.push(PendingAttachment {
+        id: "a$seq", hash, name, mime, bytes, width, height, excerpt, url, at_ms: c.wall()
+    })
+    c.desk.links = true
+    let _ = c.after(true)
+}
+
+/// Removes one pending attachment by `id` or `hash`, or clears all when `id` is empty.
+fn Core.remove_attachment(mut c: Core, id: str) {
+    if id.len() == 0 {
+        if c.attachments.len() == 0 { return }
+        c.attachments = []
+    } else {
+        c.attachments = c.attachments.filter({ a => a.id != id && a.hash != id })
+    }
+    c.desk.links = true
+}
+
+priv fn attachment_wire_json(a: PendingAttachment) -> str {
+    "{\"hash\":${q(a.hash)},\"name\":${q(a.name)},\"mime\":${q(a.mime)},\"bytes\":${a.bytes},\"width\":${a.width},\"height\":${a.height},\"excerpt\":${q(a.excerpt)}}"
+}
+
+/// Serializes pending attachments as a wire JSON array and clears the pending list.
+fn Core.take_attachments_json(mut c: Core) -> str {
+    if c.attachments.len() == 0 { return "" }
+    let items = [attachment_wire_json(a) for a in c.attachments]
+    c.attachments = []
+    c.desk.links = true
+    "[${joined(items)}]"
+}
+
+/// Rows JSON for the local `attachments` device kind shown in the chat composer.
+fn Core.attachments_rows(c: Core) -> str {
+    if c.attachments.len() == 0 { return "[]" }
+    let rows: Vec<str> = []
+    for a in c.attachments {
+        rows.push("{\"id\":${q(a.id)},\"hash\":${q(a.hash)},\"name\":${q(a.name)},\"mime\":${q(a.mime)},\"bytes\":${a.bytes},\"width\":${a.width},\"height\":${a.height},\"excerpt\":${q(a.excerpt)},\"url\":${q(a.url)},\"at_ms\":${a.at_ms}}")
+    }
+    "[${joined(rows)}]"
+}

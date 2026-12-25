@@ -53,6 +53,43 @@ class Client extends View {
     if (!url || !token) return
     try { this.auth = { origin: new URL(url, location.href).origin, token } } catch {}
   }
+  image(src) {
+    if (typeof src !== 'string' || !src.startsWith('/api/blobs/') || !this.auth?.token) return super.image(src)
+    let i = this.images.get(src)
+    if (!i) {
+      if (this.images.size > 300) this.images.clear()
+      this.images.set(src, i = new Image())
+      i.decoding = 'async'
+      i.onload = () => { i.ready = true; this.repaint() }
+      fetch(`${this.auth.origin}${src}`, { headers: { Authorization: `Bearer ${this.auth.token}` }, cache: 'force-cache' })
+        .then(r => r.ok ? r.blob() : null)
+        .then(b => { if (!b) return; const fr = new FileReader(); fr.onload = () => { i.src = fr.result }; fr.readAsDataURL(b) })
+        .catch(() => {})
+    }
+    return i
+  }
+  async uploadBlobFile(file) {
+    if (!file) return
+    if (!this.auth?.token) { this.core.attached({ error: 'Not connected to a Vampi server.' }); this.after(); return }
+    const name = file.name || `paste-${Date.now()}.${(file.type || 'bin').split('/')[1] || 'bin'}`
+    const mime = file.type || ''
+    const isText = mime.startsWith('text/') || /json|xml|csv|javascript|yaml|svg/.test(mime) || /\.(txt|md|csv|json|js|jsx|ts|tsx|css|html|xml|yml|yaml|sql|py|sh|blood)$/i.test(name)
+    let excerpt = ''
+    if (isText) { try { excerpt = (await file.slice(0, 6144).text()).slice(0, 4000) } catch {} }
+    try {
+      const url = `${this.auth.origin}/api/blobs?name=${encodeURIComponent(name)}`
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.auth.token}`, 'Content-Type': mime || 'application/octet-stream' },
+        body: file,
+        cache: 'no-store',
+      })
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok || !data.hash) { this.core.attached({ error: data.error || `Upload failed (${r.status})` }); this.after(); return }
+      this.core.attached({ ...data, name: data.name || name, excerpt })
+    } catch { this.core.attached({ error: 'Could not upload attachment.' }) }
+    this.after()
+  }
   composerField() {
     const active = this.of(document.activeElement)
     if (active) return active
@@ -149,6 +186,15 @@ class Client extends View {
       else if (kind === 'voice_stop') this.voice.stop()
     },
     scan({ mode }) { openScanner(mode).then(res => { this.core.scanned(res); this.after() }) },
+    attach({ accept, multiple }) {
+      const input = document.createElement('input')
+      input.type = 'file'; input.accept = accept || '*/*'; input.multiple = multiple !== false; input.hidden = true
+      document.body.appendChild(input)
+      const done = () => input.remove()
+      input.onchange = () => { const files = [...(input.files ?? [])]; done(); for (const f of files) this.uploadBlobFile(f) }
+      input.oncancel = done
+      input.click()
+    },
   }
 }
 
@@ -223,11 +269,22 @@ const start = async () => {
   if (first.startsWith('pair=')) history.replaceState(null, '', location.pathname)
   view.begin(first)
 
-  // Pasted with the keys, with the menu of the browser or of a phone: in a field it goes on as text when the core has no use for it.
+  // Pasted with the keys, with the menu of the browser or of a phone: images/files upload as attachments; text goes to core when used.
   addEventListener('paste', e => {
+    if (!e.isTrusted) return
+    const files = [...(e.clipboardData?.items ?? [])].filter(it => it.kind === 'file').map(it => it.getAsFile()).filter(Boolean)
+    if (files.length > 0 && files.some(f => f.type.startsWith('image/'))) {
+      e.preventDefault(); for (const f of files) view.uploadBlobFile(f); return
+    }
     const text = e.clipboardData?.getData('text/plain') ?? ''
-    if (e.isTrusted && text && core.pasted(text)) { e.preventDefault(); view.after() }
+    if (text && core.pasted(text)) { e.preventDefault(); view.after() }
   }, { capture: true })
+  addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault() })
+  addEventListener('drop', e => {
+    const files = [...(e.dataTransfer?.files ?? [])]
+    if (!files.length) return
+    e.preventDefault(); for (const f of files) view.uploadBlobFile(f)
+  })
   addEventListener('popstate', () => { core.visit(location.hash.slice(1)); view.after() })
   addEventListener('online', () => { core.online(); view.fonts.again(); view.after() })
   document.addEventListener('visibilitychange', () => { core.clock(); core.asleep(document.hidden); view.hear(); if (document.hidden) Store.flush(); view.stop(); view.soon() })

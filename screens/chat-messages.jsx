@@ -1,6 +1,7 @@
 // The conversation. It is drawn in turns: a prompt, the steps taken, the answer, and what changed. Of a long chat only the
 // newest messages are asked for, and more on request, so a chat of 2,000 costs no more than a short one.
 import { StepLine, StepMark, Details, CodeBlock, CopyButton, Run, took, many, samples as programs } from 'screens/run'
+import { VariantPicker } from 'screens/diff-view'
 import { samples as pickers } from 'screens/model-picker'
 import { samples as lists } from 'screens/chat-list'
 export const page = { title: 'Conversation', icon: 'chat', about: 'What was said, done and changed in a chat' }
@@ -28,11 +29,68 @@ export const turnsOf = said => {
 
 // ---- What a person said
 
+const formatBytes = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b >= 1024 ? Math.round(b / 1024) + ' KB' : (b ?? 0) + ' B'
+
+export function PromptAttachments({ list }) {
+  const s = useStyle()
+  const [preview, setPreview] = useState(null)
+  const [expanded, setExpanded] = useState('')
+  const images = list.filter(a => (a.mime ?? '').startsWith('image/'))
+  const files = list.filter(a => !(a.mime ?? '').startsWith('image/'))
+  return (
+    <Col w="hug" align="end" gap={6} pad={[8, 0]}>
+      {images.length > 0 && (
+        <Row w="hug" gap={8} wrap justify="end">
+          {images.map((a, i) => (
+            <Col key={a.hash ?? i} w="hug" gap={4} pad={4} bg="surface" border="line" borderW={s.line} radius="control" label={'Preview ' + a.name} hover={{ border: 'muted' }} onPress={() => setPreview(a)}>
+              <Image src={'/api/blobs/' + a.hash} w={132} h={88} radius={Math.max(0, s.radius.control - 2)} fit="cover" label={a.name} />
+              <Row w={132} gap={4}>
+                <Text size="xs" lines={1} grow>{a.name}</Text>
+                <Text size="xs" color="muted" lines={1}>{a.width > 0 && a.height > 0 ? `${a.width}x${a.height}` : formatBytes(a.bytes)}</Text>
+              </Row>
+            </Col>
+          ))}
+        </Row>
+      )}
+      {files.length > 0 && (
+        <Row w="hug" gap={6} wrap justify="end">
+          {files.map((a, i) => {
+            const key = a.hash ?? String(i), open = expanded === key && !!a.excerpt
+            return (
+              <Col key={key} w="hug" maxW={360} gap={4} pad={[8, 6]} bg="surface" border="line" borderW={s.line} radius="control" onPress={a.excerpt ? () => setExpanded(open ? '' : key) : undefined}>
+                <Row w="hug" gap={6}>
+                  <Icon name="paperclip" size={13} color="muted" />
+                  <Text size="xs" weight={500} lines={1}>{a.name}</Text>
+                  <Badge>{formatBytes(a.bytes)}</Badge>
+                  {a.excerpt && <Icon name={open ? 'chevron-up' : 'chevron-down'} size={12} color="muted" />}
+                </Row>
+                {open && <Code w="fill" text={a.excerpt} lines={8} />}
+              </Col>
+            )
+          })}
+        </Row>
+      )}
+      {preview && (
+        <Layer dim place="center" onClose={() => setPreview(null)}>
+          <Col w={Math.min(screen.width - 32, 720)} gap={10} pad={14} bg="surface" border="line" borderW={s.line} radius="card" shadow="pop">
+            <Row w="fill" gap={8}>
+              <Text weight={s.weights.label} grow lines={1}>{preview.name}</Text>
+              <Text size="xs" color="muted">{[preview.mime, preview.width > 0 && preview.height > 0 ? `${preview.width}x${preview.height}` : '', formatBytes(preview.bytes)].filter(Boolean).join(' · ')}</Text>
+              <Button kind="quiet" size="sm" icon="close" label="Close preview" onPress={() => setPreview(null)} />
+            </Row>
+            <Image src={'/api/blobs/' + preview.hash} w={Math.min(screen.width - 60, 692)} h={Math.min(screen.height - 140, 440)} fit="contain" radius="control" />
+          </Col>
+        </Layer>
+      )}
+    </Col>
+  )
+}
+
 export function Prompt({ message, last, docked, onEdit }) {
   const s = useStyle(), text = message.text ?? '', long = text.length > 1200 || text.split('\n').length > 16
   const [all, setAll] = useState(false)
   const [copied, setCopied] = useState(false)
-  const about = message.about ?? []
+  const about = message.about ?? [], attachments = message.attachments ?? []
   return (
     <Col w="fill" align="end" gap={6}>
       {(about.length > 0 || message.page) && (
@@ -40,12 +98,15 @@ export function Prompt({ message, last, docked, onEdit }) {
           {about.length ? about.map((a, i) => <PromptAbout key={i} icon="target">{a.words}</PromptAbout>) : <PromptAbout icon="file" onPress={() => app.open(message.page.id)}>{message.page.title}</PromptAbout>}
         </Row>
       )}
-      <Col w="hug" maxW={docked || screen.narrow ? '90%' : 576} pad={[8, 0]}>
-        <Col w="hug" pad={[16, 9]} gap={6} bg="raised" radius="card">
-          <Text select lines={long && !all ? 12 : undefined}>{text}</Text>
-          {long && <Text size="sm" color="muted" onPress={() => setAll(!all)}>{all ? 'Show less' : 'Show all of it'}</Text>}
+      {attachments.length > 0 && <PromptAttachments list={attachments} />}
+      {text.length > 0 && (
+        <Col w="hug" maxW={docked || screen.narrow ? '90%' : 576} pad={[8, 0]}>
+          <Col w="hug" pad={[16, 9]} gap={6} bg="raised" radius="card">
+            <Text select lines={long && !all ? 12 : undefined}>{text}</Text>
+            {long && <Text size="sm" color="muted" onPress={() => setAll(!all)}>{all ? 'Show less' : 'Show all of it'}</Text>}
+          </Col>
         </Col>
-      </Col>
+      )}
       {last && (
         <Row w="hug" gap={2} pad={[screen.narrow ? 0 : 4, 0]}>
           <CopyButton copied={copied} label="Copy your message" onCopy={() => { app.copy(text); setCopied(true) }} />
@@ -316,6 +377,7 @@ export function Conversation({ chat, docked, onModel }) {
   const said = useRecords('messages', { where: { chat: chat.id }, sort: 'n', limit: -limit }), agent = useRecord('agents', chat.agent)
   const turns = turnsOf(said.filter(m => m.status !== 'queued'))
   const changes = useRecords('changes', { where: { chat: chat.id, turn: turns.map(t => t.id) } }), runs = useRecords('runs', { where: { id: said.filter(m => m.run).map(m => m.run) } })
+  const variants = useRecords('variants', { where: { chat: chat.id } }).filter(v => v.status !== 'dismissed')
   const ask = (text, instead) => app.ask(text, { chat: chat.id, instead })
   const undo = (list, undone) => { for (const c of list) changes.put(c.id, { undone }) }
   let day = ''
@@ -333,6 +395,7 @@ export function Conversation({ chat, docked, onModel }) {
               </Col>
             )
           })}
+          {variants.map(v => <VariantPicker key={v.id} set={v} />)}
         </Col>
       </Row>
     </Scroll>
