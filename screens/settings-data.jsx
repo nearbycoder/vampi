@@ -1,7 +1,7 @@
-// Data: what changed and taking it back, earlier versions, and copies of everything.
-import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingLine, SettingMore, sizeWords, count } from 'screens/settings-parts'
+// Data: what changed and taking it back, earlier versions, import/export, and copies of everything.
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingLine, SettingMore, SettingAsk, sizeWords, count } from 'screens/settings-parts'
 
-export const page = { title: 'Data', icon: 'database', about: 'Activity, versions, copies' }
+export const page = { title: 'Data', icon: 'database', about: 'Activity, versions, import/export, copies' }
 
 const SORTS = { page: 'layout', screen: 'sidebar', style: 'palette' }
 
@@ -12,7 +12,9 @@ export default function SettingsData() {
       <SpaceUsed machine={machine} />
       <Activity changes={changes} />
       <History modules={modules} />
+      <ImportExport modules={modules} machine={machine} />
       <Copies copies={copies} machine={machine} />
+      <OffsiteBackups />
       <Limits />
     </SettingsColumn>
   )
@@ -121,6 +123,147 @@ export function VersionRow({ version: v, of: m, open, onPress }) {
       </Row>
       {open && !v.now && <Row w="fill" gap={8} pad={[4, 8, 12, screen.narrow ? 8 : 42]} wrap enter="fade"><Trusted do={{ restore: m.id, version: v.n }} kind="primary" />{m.sort === 'page' && <Button kind="quiet" icon="eye" onPress={() => app.open(m.id.split('/')[1], { version: v.n })}>Look at it</Button>}</Row>}
     </Col>
+  )
+}
+
+const IMPORT_FORMATS = [
+  { value: 'csv', label: 'CSV' },
+  { value: 'json', label: 'JSON' },
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'ics', label: 'ICS' },
+]
+
+const FORMAT_HINTS = {
+  csv: 'id,title,status\nt1,Ship release,open',
+  json: '[{"id":"t1","title":"Ship release","status":"open"}]',
+  markdown: '- [ ] Ship release\n- [x] Verify tests',
+  ics: 'BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Launch\nEND:VEVENT\nEND:VCALENDAR',
+}
+
+export const exportUrlFor = (kind, format = 'json') => {
+  const safeKind = String(kind ?? '').trim().replace(/^\/+|\/+$/g, '').replace(/[^a-zA-Z0-9_./-]/g, '')
+  const safeFmt = String(format || 'json').replace(/[^a-zA-Z0-9_-]/g, '')
+  return safeKind ? `/api/export/${safeKind}?format=${safeFmt}` : ''
+}
+
+export function ImportExport({ modules, machine }) {
+  const s = useStyle()
+  const pageKinds = modules.filter(m => m.sort === 'page' && !m.gone).map(m => ({ id: m.id.replace(/^pages\//, ''), title: m.title }))
+  const [kind, setKind] = useState(pageKinds[0]?.id || 'tasks')
+  const [format, setFormat] = useState('csv')
+  const [raw, setRaw] = useState('')
+  const [feedback, setFeedback] = useState(null)
+
+  const cleanKind = kind.trim().replace(/^\/+|\/+$/g, '')
+  const expPath = cleanKind ? exportUrlFor(cleanKind, format) : ''
+
+  const runImport = () => {
+    if (!cleanKind || !raw.trim()) return
+    app.do('import', { kind: cleanKind, format, data: raw })
+    setFeedback({ tone: 'good', text: `Imported ${format.toUpperCase()} data into "${cleanKind}".` })
+    app.notify(`Imported into ${cleanKind}`)
+  }
+
+  return (
+    <SettingGroup title="Import & Export" about="Bring records in from CSV, JSON, Markdown, or ICS, or download any user kind in one click.">
+      <Col w="fill" gap={14} pad={16}>
+        <Row w="fill" gap={10} wrap={screen.narrow} align="end">
+          <Field label="Target kind or page" grow>
+            <Input
+              value={kind}
+              onChange={v => { setKind(v); if (feedback) setFeedback(null) }}
+              placeholder="tasks or board/cards"
+              label="Target kind"
+            />
+          </Field>
+          <Field label="Format" w={screen.narrow ? 'fill' : 'hug'}>
+            <Choice size="sm" wide={screen.narrow} value={format} options={IMPORT_FORMATS} onChange={v => { setFormat(v); if (feedback) setFeedback(null) }} />
+          </Field>
+        </Row>
+        {pageKinds.length > 0 && (
+          <Row w="fill" gap={6} wrap>
+            <Text size="xs" color="muted">Pages:</Text>
+            {pageKinds.slice(0, 6).map(p => (
+              <Button key={p.id} size="sm" kind={cleanKind === p.id ? 'plain' : 'quiet'} onPress={() => { setKind(p.id); if (feedback) setFeedback(null) }}>{p.title}</Button>
+            ))}
+          </Row>
+        )}
+        <Field label="Paste data to import">
+          <Input
+            lines={4}
+            mono
+            value={raw}
+            onChange={v => { setRaw(v); if (feedback) setFeedback(null) }}
+            placeholder={FORMAT_HINTS[format] ?? FORMAT_HINTS.csv}
+            label="Paste import data"
+          />
+        </Field>
+        <Row w="fill" gap={8} wrap>
+          <Button kind="primary" size="sm" icon="upload" off={!cleanKind || !raw.trim()} onPress={runImport}>Import data</Button>
+          {raw.trim().length > 0 && <Button kind="quiet" size="sm" onPress={() => { setRaw(''); setFeedback(null) }}>Clear</Button>}
+        </Row>
+        {feedback && (
+          <Row w="fill" gap={8} pad={[10, 8]} radius="control" bg="good/10" border="good/35" borderW={s.line} enter="fade">
+            <Icon name="check" size={15} color="good" />
+            <Text size="sm" grow>{feedback.text}</Text>
+          </Row>
+        )}
+      </Col>
+      <Col w="fill" gap={12} pad={16}>
+        <Row w="fill" gap={8} align="center">
+          <Icon name="download" size={16} color="muted" />
+          <Col grow gap={1}>
+            <Text size="sm" weight={500}>1-click export</Text>
+            <Text size="xs" color="muted">{cleanKind ? `Download "${cleanKind}" directly from the authenticated export endpoint.` : 'Enter a user kind above to export.'}</Text>
+          </Col>
+        </Row>
+        {expPath && <SettingLine>{expPath}</SettingLine>}
+        <Row w="fill" gap={6} wrap>
+          {IMPORT_FORMATS.map(f => (
+            <Button
+              key={f.value}
+              size="sm"
+              kind={f.value === format ? 'plain' : 'quiet'}
+              icon="download"
+              off={!cleanKind}
+              label={`Export ${cleanKind || 'kind'} as ${f.label}`}
+              onPress={() => {
+                const href = machine?.address ? `${String(machine.address).replace(/\/+$/, '')}${exportUrlFor(cleanKind, f.value)}` : exportUrlFor(cleanKind, f.value)
+                app.link(href)
+              }}
+            >{`Export ${f.label}`}</Button>
+          ))}
+        </Row>
+      </Col>
+    </SettingGroup>
+  )
+}
+
+const OFFSITE_TARGETS = [
+  { icon: 'cloud', title: 'S3 / R2 / Backblaze B2', about: 'AWS SigV4 signed uploads to any S3-compatible bucket.' },
+  { icon: 'folder', title: 'Cloud Folder', about: 'Encrypted .vampibk files in a synced folder (iCloud, Dropbox, Syncthing).' },
+  { icon: 'git-merge', title: 'Git Remote', about: 'Encrypted backup snapshots pushed to a private Git repository.' },
+]
+
+export function OffsiteBackups() {
+  return (
+    <SettingGroup title="Off-site encrypted backups" about="Sealed on this machine before upload. Encryption keys and target credentials live only in private server metadata and are never exposed to pages.">
+      <SettingRow
+        icon="shield"
+        title="Client-side authenticated encryption"
+        about="VAMPIBK1 chunked ChaCha20-Poly1305 AEAD with HKDF-SHA256 / Argon2id key derivation."
+        end={<Badge tone="good">VAMPIBK1 · ChaCha20-Poly1305</Badge>}
+        under
+      />
+      {OFFSITE_TARGETS.map(t => (
+        <SettingRow key={t.title} icon={t.icon} title={t.title} about={t.about} />
+      ))}
+      <Col w="fill" gap={12} pad={16}>
+        <Text size="sm" color="muted">Secret keys are never displayed in records. To restore an encrypted off-site copy on a new machine, pass it to the server at startup:</Text>
+        <SettingLine>vampi --from /path/to/backup.vampibk</SettingLine>
+        <SettingAsk placeholder="Configure an S3, R2, B2, Cloud Folder, or Git Remote target…" ask={w => `Set up encrypted off-site backups: ${w}`} button="Set up" />
+      </Col>
+    </SettingGroup>
   )
 }
 

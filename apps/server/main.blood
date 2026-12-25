@@ -21,17 +21,17 @@ priv const SIGNERS: u64 = 3
 @derive(cli.Command)
 priv struct Args {
     @cli.Command(last_wins: true, default: "1897", value_name: "PORT", help: "port to serve on") port: u16,
-    @cli.Command(last_wins: true, default: "127.0.0.1", value_name: "IP", help: "address to listen on; 0.0.0.0 lets other devices in") listen: str,
-    @cli.Command(last_wins: true, value_name: "URL", help: "address your devices reach this machine at, for pairing links") url: Option<str>,
+    @cli.Command(last_wins: true, default: "127.0.0.1", value_name: "IP", help: "address to listen on (0.0.0.0 lets LAN and Tailscale devices in)") listen: str,
+    @cli.Command(last_wins: true, value_name: "URL", help: "public or Tailscale URL your devices reach this machine at, for pairing links") url: Option<str>,
     @cli.Command(last_wins: true, value_name: "DIR", help: "where Vampi keeps its data (default ~/.local/share/vampi)") data: Option<str>,
     @cli.Command(last_wins: true, default: "dist/web", value_name: "DIR", help: "the built web client") web: str,
     @cli.Command(last_wins: true, default: "dist/vampi.pack", value_name: "FILE", help: "what ships with Vampi, as scripts/pack.mjs makes it") pack: str,
     @cli.Command(last_wins: true, value_name: "NAME", help: "what your devices call this machine") name: Option<str>,
-    @cli.Command(help: "print a pairing code even when devices are already paired") pair: bool,
+    @cli.Command(help: "print a one-time pairing link and code even when devices are already paired") pair: bool,
     @cli.Command(help: "stop when standard input ends, as it does with the program that started Vampi") attached: bool,
-    @cli.Command(last_wins: true, value_name: "FILE", help: "put this copy in the place of everything first; what there was is copied, or set aside if it is damaged") from: Option<str>,
-    @cli.Command(help: "check for and apply a signed vampi-server update") update: bool,
-    @cli.Command(last_wins: true, value_name: "ACTION", help: "manage background daemon mode: enable, disable, or status") daemon: Option<str>,
+    @cli.Command(last_wins: true, value_name: "FILE", help: "restore a backup copy (.db or encrypted .vampibk) before starting; existing data is copied first") from: Option<str>,
+    @cli.Command(help: "check for and apply a signed vampi-server self-update") update: bool,
+    @cli.Command(last_wins: true, value_name: "enable|disable|status", help: "manage background daemon mode: enable, disable, or status") daemon: Option<str>,
 }
 
 /// Of the thread that asks when `which` and `who` are 0. Linux only: elsewhere it would be the whole program.
@@ -221,8 +221,9 @@ priv fn run(args: Args, from: str) -> bool needs { Threads, std.sys.Host, std.ta
             defer { signals.close() ?? () }
             let (server, handle) = http.BoundServer.bind(config)?
             defer handle.release()
-            greet(args, handle.port(), code)
-            coven.at_address(args.url ?? "http://${reach(args.listen)}:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
+            let lan = reach(args.listen)
+            greet(args, handle.port(), dir, lan, code)
+            coven.at_address(args.url ?? "http://$lan:${handle.port()}", args.url is .Some(_) || !is_loopback(args.listen), handle.port()) ?? ()
             // Agents run on this machine, so they come in at whatever address we took.
             let here = if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }
             let nest = Nest { dir: dir.clone(), host: if args.url is .Some(u) { host_in(u) } else { "" }, work: std.path.join(dir, "work"), web: args.web.clone(), mcp_url: "http://$here:${handle.port()}/mcp" }
@@ -244,9 +245,25 @@ priv fn run(args: Args, from: str) -> bool needs { Threads, std.sys.Host, std.ta
     }
 }
 
-priv fn greet(args: Args, port: u16, code: Option<coven.Invite>) needs { std.sys.Stdio } {
+/// Formats the startup diagnostic lines summarizing reachable URLs and the data directory.
+pub fn startup_lines(listen: str, explicit_url: Option<str>, port: u16, dir: str, lan_ip: str) -> Vec<str> {
+    let local_url = "http://${if listen == "0.0.0.0" { "127.0.0.1" } else { listen.clone() }}:$port"
+    let primary = explicit_url ?? local_url.clone()
+    let lines: Vec<str> = ["Vampi is running at $primary"]
+    if explicit_url is .Some(_) && primary != local_url {
+        lines.push("  local:   $local_url")
+    }
+    if listen == "0.0.0.0" && lan_ip.len() > 0 && !is_loopback(lan_ip) {
+        let lan_url = "http://$lan_ip:$port"
+        if lan_url != primary { lines.push("  network: $lan_url") }
+    }
+    lines.push("  data:    $dir")
+    lines
+}
+
+priv fn greet(args: Args, port: u16, dir: str, lan_ip: str, code: Option<coven.Invite>) needs { std.sys.Stdio } {
     let url = args.url ?? "http://${if args.listen == "0.0.0.0" { "127.0.0.1" } else { args.listen.clone() }}:$port"
-    say("Vampi is running at $url")
+    for line in startup_lines(args.listen, args.url, port, dir, lan_ip) { say(line) }
     if !is_loopback(args.listen) && !url.starts_with("https://") {
         say("\nOther devices can reach it, and nothing between them is encrypted: whoever can read along on the network sees")
         say("what you see, and can take over a device. Use it only on a network you trust, through a tunnel such as Tailscale")
@@ -258,6 +275,31 @@ priv fn greet(args: Args, port: u16, code: Option<coven.Invite>) needs { std.sys
         say("  or enter the code ${c.typed} in a Vampi app")
         if args.url is .None && args.listen == "0.0.0.0" { say("  From another device, use this machine's own address in place of 127.0.0.1.") }
     }
+}
+
+test "server CLI --help documents update, daemon, listen, url, pair, and from" {
+    let err = try { let _ = cli.parse_versioned<Args>("vampi", VERSION, ["--help"])?; "" } catch { u => cli.show(u) }
+    assert err.contains("--update")
+    assert err.contains("--daemon")
+    assert err.contains("enable") && err.contains("disable") && err.contains("status")
+    assert err.contains("--listen")
+    assert err.contains("--url")
+    assert err.contains("--pair")
+    assert err.contains("--from")
+}
+
+test "startup_lines summarizes primary, local, network URLs and data path" {
+    let local_only = startup_lines("127.0.0.1", .None, 1897, "/tmp/vampi", "127.0.0.1")
+    assert local_only.len() == 2
+    assert local_only[0] == "Vampi is running at http://127.0.0.1:1897"
+    assert local_only[1] == "  data:    /tmp/vampi"
+
+    let lan = startup_lines("0.0.0.0", .Some("https://studio.tail.ts.net"), 1897, "/home/u/.local/share/vampi", "192.168.1.20")
+    assert lan.len() == 4
+    assert lan[0] == "Vampi is running at https://studio.tail.ts.net"
+    assert lan[1] == "  local:   http://127.0.0.1:1897"
+    assert lan[2] == "  network: http://192.168.1.20:1897"
+    assert lan[3] == "  data:    /home/u/.local/share/vampi"
 }
 
 /// As a person would write it in a report.

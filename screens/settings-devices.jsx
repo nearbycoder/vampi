@@ -1,19 +1,21 @@
-// Devices: what is paired with this machine, pairing another, and what the machine is called.
+// Devices: what is paired with this machine, active page shares, remote access, and what the machine is called.
 import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingStatus, SettingActs, SettingFact, SettingLine, count } from 'screens/settings-parts'
 
-export const page = { title: 'Devices', icon: 'phone', about: 'Pair and remove devices' }
+export const page = { title: 'Devices', icon: 'phone', about: 'Pair devices, page shares, remote access' }
 
 const ICONS = { phone: 'phone', tablet: 'tablet', laptop: 'laptop', desktop: 'monitor', browser: 'globe' }
 
 export default function SettingsDevices() {
-  const devices = useRecords('devices'), machine = useMachine(), order = d => d.this ? 0 : d.here ? 1 : 2
+  const devices = useRecords('devices'), shares = useRecords('shares'), machine = useMachine(), order = d => d.this ? 0 : d.here ? 1 : 2
   return (
     <SettingsColumn title="Devices" about={`Everything lives on ${machine.name}. A paired device can do all that you can.`}>
       <PairDevice machine={machine} />
       <SettingGroup title={count(devices.length, 'device')}>
         {[...devices].sort((a, b) => order(a) - order(b)).map(d => <DeviceRow key={d.id} device={d} />)}
       </SettingGroup>
+      <SharedPages shares={shares} />
       <MachineName machine={machine} />
+      <RemoteAccess machine={machine} />
     </SettingsColumn>
   )
 }
@@ -69,6 +71,62 @@ export function PairingCode({ machine: m, left }) {
   )
 }
 
+export function SharedPages({ shares }) {
+  return (
+    <SettingGroup
+      title="Shared pages"
+      about="Scoped guest links limited to one page and its own records. Guests cannot see other pages, chats, settings, or keys."
+      action={<Button size="sm" kind="quiet" icon="users" onPress={() => app.open('share')}>Manage shares</Button>}
+    >
+      {!shares.length ? (
+        <Empty icon="users" title="No active page shares">Share a single page as Read-only or Can edit from any page or the Share screen.</Empty>
+      ) : (
+        shares.map(s => (
+          <SettingRow
+            key={s.id}
+            icon="users"
+            title={s.label || 'Guest'}
+            about={s.page_title || s.page}
+            under
+            end={
+              <Row gap={8} wrap>
+                <Badge tone={s.mode === 'edit' ? 'accent' : undefined}>{s.mode === 'edit' ? 'Can edit' : 'Read-only'}</Badge>
+                <Trusted do={{ revoke_share: s.id }} size="sm" kind="danger" label={`Revoke ${s.label || 'Guest'}`} />
+              </Row>
+            }
+          />
+        ))
+      )}
+    </SettingGroup>
+  )
+}
+
+export function RemoteAccess({ machine: m }) {
+  const addr = String(m.address ?? '')
+  const isTailscale = Boolean(m.tailscale || addr.includes('.ts.net') || addr.startsWith('https://'))
+  const portMatch = addr.match(/:(\d+)/)
+  const port = portMatch ? portMatch[1] : '1897'
+  const statusTone = isTailscale || m.open ? 'good' : 'muted/50'
+  const statusWords = isTailscale ? 'Tailscale HTTPS active' : m.open ? 'Private network reachable' : 'This machine only'
+  return (
+    <SettingGroup title="Remote access" about="Reach Vampi from phones and laptops over Tailscale, WireGuard, or a trusted local network without exposing it to the open internet.">
+      <SettingRow
+        icon="globe"
+        title="Network status"
+        about={isTailscale ? 'Encrypted over your tailnet.' : m.open ? 'Listening on your private network. Use Tailscale Serve for zero-config HTTPS.' : 'Bind to your private interface or expose over Tailscale Serve.'}
+        end={<SettingStatus tone={statusTone}>{statusWords}</SettingStatus>}
+        under
+      />
+      <Col w="fill" gap={10} pad={16}>
+        <Text size="xs" color="muted">Listen on your local or Tailscale network and print a pairing link:</Text>
+        <SettingLine>{`vampi --listen 0.0.0.0 --port ${port} --pair`}</SettingLine>
+        <Text size="xs" color="muted">Publish a private HTTPS URL on your tailnet with Tailscale Serve:</Text>
+        <SettingLine>{`tailscale serve --bg ${port}`}</SettingLine>
+      </Col>
+    </SettingGroup>
+  )
+}
+
 export function MachineName({ machine: m }) {
   const rows = useRecords('machine'), [name, setName] = useState(null)
   const save = () => { if (name?.trim()) rows.put('here', { name: name.trim() }); setName(null) }
@@ -91,6 +149,10 @@ export const samples = {
   devices: [
     { id: 'd1', name: 'MacBook', sort: 'laptop', app: 'Vampi for macOS 0.6', this: true, here: true, paired: '4 November, first' }, { id: 'd2', name: 'Pixel 9', sort: 'phone', app: 'Vampi for Android 0.6', here: true, paired: '6 November, by MacBook' },
     { id: 'd3', name: 'Kitchen tablet', sort: 'tablet', app: 'Safari on iPad', seen: 'yesterday at 19:20', paired: '1 December, by Pixel 9' }, { id: 'd4', name: 'Work computer', sort: 'browser', app: 'Firefox on Windows', seen: '3 weeks ago', paired: '20 November, by MacBook' },
+  ],
+  shares: [
+    { id: 'sh-1', page: 'board', page_title: 'Launch board', label: 'Alex', mode: 'edit' },
+    { id: 'sh-2', page: 'reading', page_title: 'Reading list', label: 'Sam', mode: 'read' },
   ],
 }
 const inviting = f => ({ records: { machine: [{ ...samples.machine[0], inviting_ms: NOW + 522e3, ...f }] } })

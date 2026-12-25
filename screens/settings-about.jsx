@@ -1,9 +1,12 @@
-// About: the version, what it is made of, and where to look for help.
-import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingFact } from 'screens/settings-parts'
+// About: the version, background service & audio status, what it is made of, and where to look for help.
+import { useMachine, SettingsColumn, SettingGroup, SettingRow, SettingFact, SettingLine } from 'screens/settings-parts'
 
-export const page = { title: 'About', icon: 'info', about: 'Version, licence, source' }
+export const page = { title: 'About', icon: 'info', about: 'Version, daemon, audio, source' }
 
 const SITE = 'https://github.com/nearbycoder/vampi'
+const NEUTTS_MODEL_DIR = '~/.local/share/vampi/models/neutts-mini-1'
+const NEUTTS_MODEL_FILE = 'neutts-mini-1-q8_0.gguf'
+const NEUTTS_SETUP_CMD = `mkdir -p ${NEUTTS_MODEL_DIR} && curl -fL -H "Authorization: Bearer $HF_TOKEN" "https://huggingface.co/neuphonic/neutts-mini-1/resolve/main/${NEUTTS_MODEL_FILE}" -o ${NEUTTS_MODEL_DIR}/${NEUTTS_MODEL_FILE}`
 const PARTS = [['Blood', 'The language of the server and every client'], ['psychoscript', 'Runs pages on your device, away from everything else'], ['bsqlite', 'Keeps your records'], ['Lucide', 'Icons, ISC licence']]
 
 export default function SettingsAbout() {
@@ -12,6 +15,7 @@ export default function SettingsAbout() {
     <SettingsColumn title="About">
       <AboutVampi machine={machine} own={own} />
       {own && <AboutUpdates own={own} />}
+      <AboutRuntime />
       <AboutLinks machine={machine} own={own} />
       <AboutParts />
     </SettingsColumn>
@@ -62,6 +66,48 @@ export function AboutUpdates({ own: u }) {
     <SettingGroup title="Updates">
       <SettingRow icon={now.icon} title={now.title} about={now.about} tone={now.tone} end={end} under={!now.busy && !now.look} />
       {u.can && <SettingRow icon="refresh" title="Update by itself" about="Vampi gets a new version while you work, and changes to it the next time you open the app." end={<Switch label="Update by itself" checked={u.auto} off={!!u.step} onChange={auto => app.do('updates', { auto })} />} />}
+    </SettingGroup>
+  )
+}
+
+export function AboutRuntime() {
+  return (
+    <SettingGroup title="Background service & Audio" about="Keep Vampi running unattended, update the server binary, or enable local neural speech.">
+      <Col w="fill" gap={12} pad={16}>
+        <Row w="fill" gap={10} align="center">
+          <Icon name="server" size={16} color="muted" />
+          <Col grow gap={1}>
+            <Text size="sm" weight={500}>Background daemon</Text>
+            <Text size="xs" color="muted">Install as a user service (systemd / launchd / scheduled task) or check its live status.</Text>
+          </Col>
+        </Row>
+        <SettingLine>vampi --daemon enable</SettingLine>
+        <SettingLine>vampi --daemon status</SettingLine>
+      </Col>
+      <Col w="fill" gap={10} pad={16}>
+        <Row w="fill" gap={10} align="center">
+          <Icon name="download" size={16} color="muted" />
+          <Col grow gap={1}>
+            <Text size="sm" weight={500}>Server self-update</Text>
+            <Text size="xs" color="muted">Download, verify, and swap in the latest signed vampi-server release.</Text>
+          </Col>
+        </Row>
+        <SettingLine>vampi --update</SettingLine>
+      </Col>
+      <Col w="fill" gap={12} pad={16}>
+        <Row w="fill" gap={10} align="center">
+          <Icon name="volume" size={16} color="muted" />
+          <Col grow gap={1}>
+            <Row gap={6} wrap>
+              <Text size="sm" weight={500}>Local TTS (neuphonic/neutts-mini-1)</Text>
+              <Badge>~80 MB Q8_0 GGUF</Badge>
+            </Row>
+            <Text size="xs" color="muted">On-device speech synthesis across 9 languages. Accept the NeuTTS Open License 1.1 on Hugging Face, then download into the model directory.</Text>
+          </Col>
+        </Row>
+        <SettingFact label="Model path"><Text size="xs" mono select>{`${NEUTTS_MODEL_DIR}/${NEUTTS_MODEL_FILE}`}</Text></SettingFact>
+        <SettingLine>{NEUTTS_SETUP_CMD}</SettingLine>
+      </Col>
     </SettingGroup>
   )
 }

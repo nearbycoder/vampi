@@ -1,4 +1,4 @@
-// Structured rich-text block editor with slash commands, inline formatting toolbar, and Markdown round-trip.
+// Structured rich-text block editor with slash commands, inline formatting toolbar, undo/redo history, live stats, and Markdown round-trip.
 
 export const BLOCK_TYPES = [
   { type: 'paragraph', label: 'Paragraph', about: 'Plain body text', icon: 'note', keys: ['p', 'text', 'paragraph'] },
@@ -201,6 +201,31 @@ export function applyInlineFormat(text, kind, url = 'https://') {
   return s
 }
 
+// Pure helper: insert a soft newline inside a block's text.
+export function insertSoftBreak(text) {
+  return `${String(text ?? '')}\n`
+}
+
+// Pure helper: live word count, character count, and reading time across editor blocks.
+export function editorStats(blocks) {
+  const list = Array.isArray(blocks) ? blocks : []
+  let words = 0
+  let chars = 0
+  for (const b of list) {
+    if (!b || b.type === 'divider') continue
+    const t = String(b.text ?? '')
+    chars += t.length
+    const trimmed = t.trim()
+    if (trimmed) words += trimmed.split(/\s+/).length
+  }
+  const minutes = words === 0 ? 0 : Math.max(1, Math.ceil(words / 200))
+  const readTime = words === 0 ? '0 min read' : `${minutes} min read`
+  return { words, chars, blocks: list.length, minutes, readTime }
+}
+
+const MAX_HISTORY = 50
+const cloneBlocks = list => (Array.isArray(list) ? list.map(b => ({ ...b })) : [])
+
 function detectShortcut(text) {
   if (text.startsWith('### ')) return { type: 'h3', text: text.slice(4) }
   if (text.startsWith('## ')) return { type: 'h2', text: text.slice(3) }
@@ -265,6 +290,7 @@ export function Editor({
   placeholder = "Type '/' for commands…",
   readOnly = false,
   showToolbar = true,
+  showFooter = true,
   initialPreview = false,
   ...rest
 }) {
@@ -286,13 +312,59 @@ export function Editor({
   const [preview, setPreview] = useState(initialPreview)
   const [linking, setLinking] = useState(false)
   const [linkUrl, setLinkUrl] = useState('https://')
+  const [history, setHistory] = useState({ past: [], future: [] })
 
-  const commit = next => {
+  const applyBlocks = next => {
     const safe = next.length ? next : [makeBlock('paragraph', '', { id: nextId() })]
     if (!Array.isArray(controlledBlocks)) setInternal(safe)
     onChangeBlocks?.(safe)
     if (onChange) onChange(blocksToMarkdown(safe))
+    return safe
   }
+
+  const commit = next => {
+    const prevSnap = cloneBlocks(blocks)
+    setHistory(h => ({
+      past: [...h.past.slice(-(MAX_HISTORY - 1)), prevSnap],
+      future: [],
+    }))
+    applyBlocks(next)
+  }
+
+  const undo = () => {
+    if (history.past.length === 0) return
+    const prev = history.past[history.past.length - 1]
+    const curSnap = cloneBlocks(blocks)
+    setHistory({
+      past: history.past.slice(0, -1),
+      future: [curSnap, ...history.future.slice(0, MAX_HISTORY - 1)],
+    })
+    const restored = applyBlocks(cloneBlocks(prev))
+    if (restored.length && !restored.some(b => b.id === activeId)) setActiveId(restored[0].id)
+    setSlash(null)
+  }
+
+  const redo = () => {
+    if (history.future.length === 0) return
+    const next = history.future[0]
+    const curSnap = cloneBlocks(blocks)
+    setHistory({
+      past: [...history.past.slice(-(MAX_HISTORY - 1)), curSnap],
+      future: history.future.slice(1),
+    })
+    const restored = applyBlocks(cloneBlocks(next))
+    if (restored.length && !restored.some(b => b.id === activeId)) setActiveId(restored[0].id)
+    setSlash(null)
+  }
+
+  useKey('mod+z', () => { if (!readOnly) undo() })
+  useKey(['mod+shift+z', 'mod+y'], () => { if (!readOnly) redo() })
+  useKey('shift+enter', () => {
+    if (readOnly || preview) return
+    const target = blocks.find(b => b.id === activeId) ?? blocks[0]
+    if (!target || target.type === 'divider') return
+    updateBlock(target.id, { text: insertSoftBreak(target.text) })
+  })
 
   const updateBlock = (id, patch) => {
     commit(blocks.map(b => (b.id === id ? { ...b, ...patch } : b)))
@@ -380,6 +452,8 @@ export function Editor({
 
   const activeBlock = blocks.find(b => b.id === activeId) ?? blocks[0]
   const activeMeta = BLOCK_TYPES.find(t => t.type === activeBlock?.type) ?? BLOCK_TYPES[0]
+  const stats = editorStats(blocks)
+  const softLines = text => (String(text ?? '').includes('\n') ? Math.min(8, Math.max(2, String(text).split('\n').length)) : undefined)
 
   // Pre-compute list indices for numbered blocks
   let orderNum = 0
@@ -394,6 +468,9 @@ export function Editor({
       {showToolbar && !readOnly && (
         <Col w="fill" gap={8}>
           <Row w="fill" gap={6} wrap border="line" borders="b" pad={[0, 0, 10, 0]}>
+            <Button size="sm" kind="quiet" icon="undo" label="Undo" tip="Undo (mod+z)" off={history.past.length === 0} onPress={undo} />
+            <Button size="sm" kind="quiet" icon="redo" label="Redo" tip="Redo (mod+shift+z)" off={history.future.length === 0} onPress={redo} />
+            <Divider vertical h={20} />
             <Button size="sm" kind="plain" label="Bold" tip="Bold (**text**)" onPress={() => formatActive('bold')}>B</Button>
             <Button size="sm" kind="plain" label="Italic" tip="Italic (*text*)" onPress={() => formatActive('italic')}>I</Button>
             <Button size="sm" kind="plain" icon="code" label="Inline code" tip="Inline code (`text`)" onPress={() => formatActive('code')} />
@@ -461,6 +538,7 @@ export function Editor({
                       <Entry
                         grow
                         value={block.text}
+                        lines={softLines(block.text)}
                         off={readOnly}
                         color={block.checked ? 'muted' : 'text'}
                         placeholder="To-do item…"
@@ -475,6 +553,7 @@ export function Editor({
                       <Entry
                         grow
                         value={block.text}
+                        lines={softLines(block.text)}
                         off={readOnly}
                         placeholder="List item…"
                         label={`Bullet ${idx + 1}`}
@@ -488,6 +567,7 @@ export function Editor({
                       <Entry
                         grow
                         value={block.text}
+                        lines={softLines(block.text)}
                         off={readOnly}
                         placeholder="Numbered item…"
                         label={`Numbered item ${numberedAt[idx]}`}
@@ -541,6 +621,7 @@ export function Editor({
                     <Entry
                       grow
                       value={block.text}
+                      lines={softLines(block.text)}
                       off={readOnly}
                       font={block.type === 'h1' || block.type === 'h2' ? 'title' : undefined}
                       size={block.type === 'h1' ? 'xl' : block.type === 'h2' ? 'lg' : block.type === 'h3' ? 'md' : 'md'}
@@ -572,6 +653,17 @@ export function Editor({
             )
           })}
         </Col>
+      )}
+      {showFooter && (
+        <Row w="fill" gap={8} pad={[8, 0, 0, 0]} border="line" borders="t" wrap>
+          <Text size="xs" color="muted">{`${stats.words} ${stats.words === 1 ? 'word' : 'words'}`}</Text>
+          <Text size="xs" color="muted">·</Text>
+          <Text size="xs" color="muted">{`${stats.chars} ${stats.chars === 1 ? 'char' : 'chars'}`}</Text>
+          <Text size="xs" color="muted">·</Text>
+          <Text size="xs" color="muted">{stats.readTime}</Text>
+          <Space />
+          <Text size="xs" color="muted">{`${stats.blocks} ${stats.blocks === 1 ? 'block' : 'blocks'}`}</Text>
+        </Row>
       )}
     </Col>
   )
