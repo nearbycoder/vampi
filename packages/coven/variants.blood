@@ -10,7 +10,10 @@
 namespace coven
 
 priv const MAX_VARIANTS: u64 = 3
-priv const DIFF_DP_CELL_LIMIT: u64 = 250_000
+priv const DIFF_PATIENCE_THRESHOLD: u64 = 64_000
+priv const DIFF_HIRSCHBERG_CELL_LIMIT: u64 = 4_000_000
+priv const VARIANT_DIFF_CACHE_META: str = "cache:vdiff"
+priv const VARIANT_DIFF_CACHE_MAX: u64 = 256
 
 /// One line inside a unified diff hunk (`kind` is `"+"`, `"-"`, or `" "`).
 pub struct DiffLine {
@@ -75,6 +78,13 @@ pub struct VariantInput {
 
 // --- Unified Line-by-Line Diff Engine ---
 
+priv fn count_diff_lines(s: str) -> u64 {
+    if s.len() == 0 { return 0 }
+    let n: u64 = 0
+    for _ in s.lines() { n += 1 }
+    n
+}
+
 priv fn split_diff_lines(s: str) -> Vec<str> {
     if s.len() == 0 { return [] }
     let out: Vec<str> = []
@@ -85,9 +95,200 @@ priv fn split_diff_lines(s: str) -> Vec<str> {
     out
 }
 
+priv struct DiffOut {
+    ops: Vec<DiffLine> = [],
+    added: u64 = 0,
+    removed: u64 = 0,
+    unchanged: u64 = 0,
+}
+
+priv fn emit_eq(a: Vec<str>, prefix: u64, ai: u64, bi: u64, mut out: DiffOut) {
+    out.unchanged += 1
+    out.ops.push(DiffLine { kind: " ", old_line: (prefix + ai + 1).to_i64(), new_line: (prefix + bi + 1).to_i64(), text: a[prefix + ai].clone() })
+}
+
+priv fn emit_del(a: Vec<str>, prefix: u64, ai: u64, mut out: DiffOut) {
+    out.removed += 1
+    out.ops.push(DiffLine { kind: "-", old_line: (prefix + ai + 1).to_i64(), new_line: 0, text: a[prefix + ai].clone() })
+}
+
+priv fn emit_add(b: Vec<str>, prefix: u64, bi: u64, mut out: DiffOut) {
+    out.added += 1
+    out.ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + bi + 1).to_i64(), text: b[prefix + bi].clone() })
+}
+
+/// Forward linear-space LCS score row (2 flat `Vec<u32>` rows, O(b1 - b0) memory).
+priv fn lcs_row_fwd(a_ids: Vec<u32>, a0: u64, a1: u64, b_ids: Vec<u32>, b0: u64, b1: u64) -> Vec<u32> {
+    let lb = b1 - b0
+    let prev: Vec<u32> = Vec.with_capacity(lb + 1)
+    let curr: Vec<u32> = Vec.with_capacity(lb + 1)
+    for _ in 0..=lb { prev.push(0u32); curr.push(0u32) }
+    for i in a0..a1 {
+        let ai = a_ids[i]
+        curr[0] = 0u32
+        for j in 0..lb {
+            if ai == b_ids[b0 + j] {
+                curr[j + 1] = prev[j] + 1u32
+            } else {
+                let up = prev[j + 1]
+                let left = curr[j]
+                curr[j + 1] = if up >= left { up } else { left }
+            }
+        }
+        std.mem.swap(mut prev, mut curr)
+    }
+    prev
+}
+
+/// Reverse linear-space LCS score row (2 flat `Vec<u32>` rows, O(b1 - b0) memory).
+priv fn lcs_row_rev(a_ids: Vec<u32>, a0: u64, a1: u64, b_ids: Vec<u32>, b0: u64, b1: u64) -> Vec<u32> {
+    let lb = b1 - b0
+    let prev: Vec<u32> = Vec.with_capacity(lb + 1)
+    let curr: Vec<u32> = Vec.with_capacity(lb + 1)
+    for _ in 0..=lb { prev.push(0u32); curr.push(0u32) }
+    let i = a1
+    while i > a0 {
+        i -= 1
+        let ai = a_ids[i]
+        curr[0] = 0u32
+        for j in 0..lb {
+            if ai == b_ids[b1 - 1 - j] {
+                curr[j + 1] = prev[j] + 1u32
+            } else {
+                let up = prev[j + 1]
+                let left = curr[j]
+                curr[j + 1] = if up >= left { up } else { left }
+            }
+        }
+        std.mem.swap(mut prev, mut curr)
+    }
+    prev
+}
+
+/// Linear-space Hirschberg exact LCS edit script on interned `u32` line IDs.
+priv fn hirschberg_diff(
+    a: Vec<str>, b: Vec<str>, a_ids: Vec<u32>, b_ids: Vec<u32>, prefix: u64,
+    a0: u64, a1: u64, b0: u64, b1: u64, mut out: DiffOut
+) {
+    // Inner prefix/suffix trim shrinks unchanged edges in O(k).
+    let p: u64 = 0
+    while a0 + p < a1 && b0 + p < b1 && a_ids[a0 + p] == b_ids[b0 + p] { p += 1 }
+    let s: u64 = 0
+    while a0 + p + s < a1 && b0 + p + s < b1 && a_ids[a1 - 1 - s] == b_ids[b1 - 1 - s] { s += 1 }
+
+    for k in 0..p { emit_eq(a, prefix, a0 + k, b0 + k, mut out) }
+
+    let lo_a = a0 + p
+    let hi_a = a1 - s
+    let lo_b = b0 + p
+    let hi_b = b1 - s
+    let la = hi_a - lo_a
+    let lb = hi_b - lo_b
+
+    if la == 0 {
+        for j in lo_b..hi_b { emit_add(b, prefix, j, mut out) }
+    } else if lb == 0 {
+        for i in lo_a..hi_a { emit_del(a, prefix, i, mut out) }
+    } else if la == 1 {
+        let want = a_ids[lo_a]
+        let hit = hi_b
+        for j in lo_b..hi_b { if b_ids[j] == want { hit = j; break } }
+        if hit < hi_b {
+            for j in lo_b..hit { emit_add(b, prefix, j, mut out) }
+            emit_eq(a, prefix, lo_a, hit, mut out)
+            for j in (hit + 1)..hi_b { emit_add(b, prefix, j, mut out) }
+        } else {
+            emit_del(a, prefix, lo_a, mut out)
+            for j in lo_b..hi_b { emit_add(b, prefix, j, mut out) }
+        }
+    } else if lb == 1 {
+        let want = b_ids[lo_b]
+        let hit = hi_a
+        for i in lo_a..hi_a { if a_ids[i] == want { hit = i; break } }
+        if hit < hi_a {
+            for i in lo_a..hit { emit_del(a, prefix, i, mut out) }
+            emit_eq(a, prefix, hit, lo_b, mut out)
+            for i in (hit + 1)..hi_a { emit_del(a, prefix, i, mut out) }
+        } else {
+            for i in lo_a..hi_a { emit_del(a, prefix, i, mut out) }
+            emit_add(b, prefix, lo_b, mut out)
+        }
+    } else if la * lb > DIFF_HIRSCHBERG_CELL_LIMIT {
+        for i in lo_a..hi_a { emit_del(a, prefix, i, mut out) }
+        for j in lo_b..hi_b { emit_add(b, prefix, j, mut out) }
+    } else {
+        let mid = lo_a + la / 2
+        let fwd = lcs_row_fwd(a_ids, lo_a, mid, b_ids, lo_b, hi_b)
+        let rev = lcs_row_rev(a_ids, mid, hi_a, b_ids, lo_b, hi_b)
+        let best_k: u64 = 0
+        let best_score: u32 = 0u32
+        for k in 0..=lb {
+            let score = fwd[k] + rev[lb - k]
+            if k == 0 || score > best_score {
+                best_score = score
+                best_k = k
+            }
+        }
+        hirschberg_diff(a, b, a_ids, b_ids, prefix, lo_a, mid, lo_b, lo_b + best_k, mut out)
+        hirschberg_diff(a, b, a_ids, b_ids, prefix, mid, hi_a, lo_b + best_k, hi_b, mut out)
+    }
+
+    for k in 0..s { emit_eq(a, prefix, hi_a + k, hi_b + k, mut out) }
+}
+
+/// Computes the longest strictly increasing chain of unique common-line anchors `(ai, bi)` in O(U log U).
+priv fn patience_anchors(a_ids: Vec<u32>, b_ids: Vec<u32>, vocab: u64) -> Vec<(u64, u64)> {
+    let cnt_a: Vec<u32> = Vec.with_capacity(vocab)
+    let cnt_b: Vec<u32> = Vec.with_capacity(vocab)
+    let pos_b: Vec<u32> = Vec.with_capacity(vocab)
+    for _ in 0..vocab { cnt_a.push(0u32); cnt_b.push(0u32); pos_b.push(0u32) }
+    for id in a_ids { cnt_a[id.to_u64()] += 1u32 }
+    for j in 0..b_ids.len() {
+        let idx = b_ids[j].to_u64()
+        cnt_b[idx] += 1u32
+        pos_b[idx] = j.to_u32()
+    }
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..a_ids.len() {
+        let idx = a_ids[i].to_u64()
+        if cnt_a[idx] == 1u32 && cnt_b[idx] == 1u32 {
+            pairs.push((i, pos_b[idx].to_u64()))
+        }
+    }
+    if pairs.len() == 0 { return [] }
+
+    // Patience LIS over `pairs[k].1`.
+    let tails_idx: Vec<u64> = []
+    let prev_link: Vec<i64> = Vec.with_capacity(pairs.len())
+    for _ in 0..pairs.len() { prev_link.push(-1) }
+    for k in 0..pairs.len() {
+        let bv = pairs[k].1
+        let (lo, hi) = (0u64, tails_idx.len())
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if pairs[tails_idx[mid]].1 < bv { lo = mid + 1 } else { hi = mid }
+        }
+        if lo > 0 { prev_link[k] = tails_idx[lo - 1].to_i64() }
+        if lo == tails_idx.len() { tails_idx.push(k) } else { tails_idx[lo] = k }
+    }
+    let chain: Vec<(u64, u64)> = Vec.with_capacity(tails_idx.len())
+    let cur = tails_idx[tails_idx.len() - 1].to_i64()
+    while cur >= 0 {
+        chain.push(pairs[cur.to_u64()])
+        cur = prev_link[cur.to_u64()]
+    }
+    chain.reverse()
+    chain
+}
+
 /// Computes a unified line-by-line diff between `before` and `after`, returning hunks with 1-based
 /// line numbers, `+`/`-`/` ` stats, and standard unified diff text.
 pub fn unified_diff(before: str, after: str, context: u64 = 3) -> UnifiedDiff {
+    // Fast short-circuit for byte-identical inputs.
+    if before == after {
+        return UnifiedDiff { added: 0, removed: 0, unchanged: count_diff_lines(before), hunks: [], text: "" }
+    }
+
     let a = split_diff_lines(before)
     let b = split_diff_lines(after)
     let na = a.len()
@@ -101,97 +302,95 @@ pub fn unified_diff(before: str, after: str, context: u64 = 3) -> UnifiedDiff {
 
     let mid_a = na - prefix - suffix
     let mid_b = nb - prefix - suffix
+    if mid_a == 0 && mid_b == 0 {
+        return UnifiedDiff { added: 0, removed: 0, unchanged: na, hunks: [], text: "" }
+    }
 
-    let ops: Vec<DiffLine> = []
-    let added: u64 = 0
-    let removed: u64 = 0
-    let unchanged: u64 = 0
-
-    for i in 0..prefix {
-        unchanged += 1
-        ops.push(DiffLine { kind: " ", old_line: (i + 1).to_i64(), new_line: (i + 1).to_i64(), text: a[i].clone() })
+    let out = DiffOut { unchanged: prefix }
+    // Cap unchanged head to at most `context` lines so huge unchanged prefixes never bloat `ops`.
+    let keep_pre = std.num.min<u64>(prefix, context)
+    for i in (prefix - keep_pre)..prefix {
+        out.ops.push(DiffLine { kind: " ", old_line: (i + 1).to_i64(), new_line: (i + 1).to_i64(), text: a[i].clone() })
     }
 
     if mid_a == 0 {
-        for j in 0..mid_b {
-            added += 1
-            ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + j + 1).to_i64(), text: b[prefix + j].clone() })
-        }
+        for j in 0..mid_b { emit_add(b, prefix, j, mut out) }
     } else if mid_b == 0 {
+        for i in 0..mid_a { emit_del(a, prefix, i, mut out) }
+    } else {
+        // Intern changed-window lines into compact `u32` IDs for fast integer comparisons.
+        let intern: Map<str, u32> = Map.new()
+        let a_ids: Vec<u32> = Vec.with_capacity(mid_a)
+        let b_ids: Vec<u32> = Vec.with_capacity(mid_b)
+        let next_id: u32 = 0u32
         for i in 0..mid_a {
-            removed += 1
-            ops.push(DiffLine { kind: "-", old_line: (prefix + i + 1).to_i64(), new_line: 0, text: a[prefix + i].clone() })
-        }
-    } else if mid_a * mid_b <= DIFF_DP_CELL_LIMIT {
-        // Classic bottom-up LCS DP on the changed window.
-        let cols = mid_b + 1
-        let dp: Vec<u32> = []
-        let total = (mid_a + 1) * cols
-        for _ in 0..total { dp.push(0u32) }
-        let i = mid_a
-        while i > 0 {
-            i -= 1
-            let j = mid_b
-            while j > 0 {
-                j -= 1
-                let idx = i * cols + j
-                if a[prefix + i] == b[prefix + j] {
-                    dp[idx] = dp[(i + 1) * cols + (j + 1)] + 1u32
-                } else {
-                    let down = dp[(i + 1) * cols + j]
-                    let right = dp[i * cols + (j + 1)]
-                    dp[idx] = if down >= right { down } else { right }
+            let line = a[prefix + i].clone()
+            match intern.lookup(line) {
+                .Some(id) => a_ids.push(id),
+                .None => {
+                    let id = next_id
+                    next_id += 1u32
+                    intern.insert(line, id)
+                    a_ids.push(id)
                 }
             }
         }
-        let ai: u64 = 0
-        let bi: u64 = 0
-        while ai < mid_a || bi < mid_b {
-            if ai < mid_a && bi < mid_b && a[prefix + ai] == b[prefix + bi] {
-                unchanged += 1
-                ops.push(DiffLine { kind: " ", old_line: (prefix + ai + 1).to_i64(), new_line: (prefix + bi + 1).to_i64(), text: a[prefix + ai].clone() })
-                ai += 1
-                bi += 1
-            } else if ai < mid_a && (bi == mid_b || dp[(ai + 1) * cols + bi] >= dp[ai * cols + (bi + 1)]) {
-                removed += 1
-                ops.push(DiffLine { kind: "-", old_line: (prefix + ai + 1).to_i64(), new_line: 0, text: a[prefix + ai].clone() })
-                ai += 1
-            } else {
-                added += 1
-                ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + bi + 1).to_i64(), text: b[prefix + bi].clone() })
-                bi += 1
+        for j in 0..mid_b {
+            let line = b[prefix + j].clone()
+            match intern.lookup(line) {
+                .Some(id) => b_ids.push(id),
+                .None => {
+                    let id = next_id
+                    next_id += 1u32
+                    intern.insert(line, id)
+                    b_ids.push(id)
+                }
             }
         }
-    } else {
-        // Bounded fallback for very large diffs.
-        for i in 0..mid_a {
-            removed += 1
-            ops.push(DiffLine { kind: "-", old_line: (prefix + i + 1).to_i64(), new_line: 0, text: a[prefix + i].clone() })
+        let anchors: Vec<(u64, u64)> = if mid_a * mid_b > DIFF_PATIENCE_THRESHOLD {
+            patience_anchors(a_ids, b_ids, next_id.to_u64())
+        } else {
+            []
         }
-        for j in 0..mid_b {
-            added += 1
-            ops.push(DiffLine { kind: "+", old_line: 0, new_line: (prefix + j + 1).to_i64(), text: b[prefix + j].clone() })
+        if anchors.len() > 0 {
+            let prev_a: u64 = 0
+            let prev_b: u64 = 0
+            for anc in anchors {
+                if anc.0 > prev_a || anc.1 > prev_b {
+                    hirschberg_diff(a, b, a_ids, b_ids, prefix, prev_a, anc.0, prev_b, anc.1, mut out)
+                }
+                emit_eq(a, prefix, anc.0, anc.1, mut out)
+                prev_a = anc.0 + 1
+                prev_b = anc.1 + 1
+            }
+            if prev_a < mid_a || prev_b < mid_b {
+                hirschberg_diff(a, b, a_ids, b_ids, prefix, prev_a, mid_a, prev_b, mid_b, mut out)
+            }
+        } else {
+            hirschberg_diff(a, b, a_ids, b_ids, prefix, 0, mid_a, 0, mid_b, mut out)
         }
     }
 
-    for k in 0..suffix {
+    // Cap unchanged tail to at most `context` lines.
+    out.unchanged += suffix
+    let keep_suf = std.num.min<u64>(suffix, context)
+    for k in 0..keep_suf {
         let oa = na - suffix + k
         let ob = nb - suffix + k
-        unchanged += 1
-        ops.push(DiffLine { kind: " ", old_line: (oa + 1).to_i64(), new_line: (ob + 1).to_i64(), text: a[oa].clone() })
+        out.ops.push(DiffLine { kind: " ", old_line: (oa + 1).to_i64(), new_line: (ob + 1).to_i64(), text: a[oa].clone() })
     }
 
     // Group changed indices into unified hunks with `context` lines around each change.
     let changed_idx: Vec<u64> = []
-    for i in 0..ops.len() { if ops[i].kind != " " { changed_idx.push(i) } }
+    for i in 0..out.ops.len() { if out.ops[i].kind != " " { changed_idx.push(i) } }
     if changed_idx.len() == 0 {
-        return UnifiedDiff { added: 0, removed: 0, unchanged, hunks: [], text: "" }
+        return UnifiedDiff { added: 0, removed: 0, unchanged: out.unchanged, hunks: [], text: "" }
     }
 
     let ranges: Vec<(u64, u64)> = []
     for ci in changed_idx {
         let lo = if ci > context { ci - context } else { 0 }
-        let hi = std.num.min<u64>(ops.len(), ci + context + 1)
+        let hi = std.num.min<u64>(out.ops.len(), ci + context + 1)
         if ranges.len() > 0 && lo <= ranges[ranges.len() - 1].1 {
             ranges[ranges.len() - 1].1 = std.num.max<u64>(ranges[ranges.len() - 1].1, hi)
         } else {
@@ -208,7 +407,7 @@ pub fn unified_diff(before: str, after: str, context: u64 = 3) -> UnifiedDiff {
         let old_count: i64 = 0
         let new_count: i64 = 0
         for idx in r.0..r.1 {
-            let line = ops[idx].clone()
+            let line = out.ops[idx].clone()
             if line.old_line > 0 {
                 if old_start == 0 { old_start = line.old_line }
                 old_count += 1
@@ -230,7 +429,7 @@ pub fn unified_diff(before: str, after: str, context: u64 = 3) -> UnifiedDiff {
         hunks.push(DiffHunk { old_start, old_count, new_start, new_count, header, lines: hlines })
     }
 
-    UnifiedDiff { added, removed, unchanged, hunks, text: out_text.trim_end().clone() }
+    UnifiedDiff { added: out.added, removed: out.removed, unchanged: out.unchanged, hunks, text: out_text.trim_end().clone() }
 }
 
 /// Encodes a [[UnifiedDiff]] as a `std.json.Value`.
@@ -563,21 +762,98 @@ pub fn dismiss_variant(set_id: str, slot: str = "") needs { crypt.Crypt } fails 
     save_variant_set(set)?
 }
 
-/// The made kind `variants`, newest first, enriched with live preview paths and unified diffs.
+priv struct CachedVariantDiff {
+    added: u64,
+    removed: u64,
+    diff: std.json.Value,
+}
+
+priv struct VariantDiffCache {
+    entries: Map<str, CachedVariantDiff> = Map.new(),
+    hits: u64 = 0,
+    misses: u64 = 0,
+}
+
+priv fn variant_diff_cache_lookup(key: str) -> Option<CachedVariantDiff> needs { crypt.Crypt } fails { crypt.Broken } {
+    let h = std.num.parse_u64(crypt.meta(VARIANT_DIFF_CACHE_META)? ?? "") ?? 0u64
+    if h == 0u64 { return .None }
+    match std.hot.try_box_claim<VariantDiffCache>(h) {
+        .Claimed { value } => {
+            let c = move value
+            let found = c.entries.lookup(key)
+            if found is .Some(_) { c.hits += 1 }
+            std.hot.box_put<VariantDiffCache>(h, move c)
+            found
+        }
+        _ => .None,
+    }
+}
+
+priv fn variant_diff_cache_store(key: str, entry: CachedVariantDiff) needs { crypt.Crypt } fails { crypt.Broken } {
+    let h = std.num.parse_u64(crypt.meta(VARIANT_DIFF_CACHE_META)? ?? "") ?? 0u64
+    if h != 0u64 {
+        match std.hot.try_box_claim<VariantDiffCache>(h) {
+            .Claimed { value } => {
+                let c = move value
+                if c.entries.len() >= VARIANT_DIFF_CACHE_MAX { c.entries.clear() }
+                c.entries.insert(key.clone(), entry.clone())
+                c.misses += 1
+                std.hot.box_put<VariantDiffCache>(h, move c)
+                return
+            }
+            .Busy => return,
+            .Invalid => {}
+        }
+    }
+    let fresh = VariantDiffCache { misses: 1 }
+    fresh.entries.insert(key.clone(), entry.clone())
+    if std.hot.try_box_new_shared<VariantDiffCache>(move fresh) is .Ok(new_h) {
+        crypt.set_meta(VARIANT_DIFF_CACHE_META, "$new_h")?
+    }
+}
+
+/// Returns `(hits, misses)` for the `(live_hash, variant_hash)` diff cache (for tests).
+priv fn variant_diff_cache_stats() -> (u64, u64) needs { crypt.Crypt } fails { crypt.Broken } {
+    let h = std.num.parse_u64(crypt.meta(VARIANT_DIFF_CACHE_META)? ?? "") ?? 0u64
+    if h == 0u64 { return (0, 0) }
+    std.hot.try_with_box<VariantDiffCache, (u64, u64)>(h) { c => (c.hits, c.misses) } ?? (0, 0)
+}
+
+/// The made kind `variants`, newest first, enriched with live preview paths and cached unified diffs.
 priv fn variants_rows() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let all = crypt.all("variants")?
     all.reverse()
     let out: Vec<std.json.Value> = []
     for raw in all {
         let .Some(set) = variant_set_from_json(raw) else { continue }
-        let live_src = match module(set.path)? {
-            .Some(m) => source_of(m)? ?? "",
-            .None => match module(path_of(set.page)?)? { .Some(m) => source_of(m)? ?? "", .None => "" },
+        let live_mod: Option<Mod> = match module(set.path)? {
+            .Some(m) => .Some(m),
+            .None => module(path_of(set.page)?)?,
         }
+        let live_hash = match live_mod { .Some(m) => m.hash.clone(), .None => "" }
+        let live_loaded = false
+        let live_src = ""
         let vlist: Vec<std.json.Value> = []
         for v in set.variants {
-            let vsrc = if v.hash.len() > 0 { crypt.source(v.hash)? ?? "" } else { "" }
-            let d = unified_diff(live_src, vsrc, 3)
+            let cache_key = "$live_hash:${v.hash}"
+            let cached = match variant_diff_cache_lookup(cache_key)? {
+                .Some(hit) => hit,
+                .None => {
+                    if !live_loaded {
+                        live_src = match live_mod { .Some(m) => source_of(m)? ?? "", .None => "" }
+                        live_loaded = true
+                    }
+                    let d = if live_hash.len() > 0 && live_hash == v.hash {
+                        UnifiedDiff { added: 0, removed: 0, unchanged: count_diff_lines(live_src), hunks: [], text: "" }
+                    } else {
+                        let vsrc = if v.hash.len() > 0 { crypt.source(v.hash)? ?? "" } else { "" }
+                        unified_diff(live_src, vsrc, 3)
+                    }
+                    let entry = CachedVariantDiff { added: d.added, removed: d.removed, diff: diff_json(d) }
+                    variant_diff_cache_store(cache_key, entry)?
+                    entry
+                }
+            }
             let vo = std.json.object()
             vo.push("slot", text(v.slot))
             vo.push("label", text(v.label))
@@ -585,9 +861,9 @@ priv fn variants_rows() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fail
             vo.push("hash", text(v.hash))
             vo.push("status", text(v.status))
             vo.push("preview_path", text("${set.path}@variant:${set.id}:${v.slot}"))
-            vo.push("added", std.json.Value.from_u64(d.added))
-            vo.push("removed", std.json.Value.from_u64(d.removed))
-            vo.push("diff", diff_json(d))
+            vo.push("added", std.json.Value.from_u64(cached.added))
+            vo.push("removed", std.json.Value.from_u64(cached.removed))
+            vo.push("diff", cached.diff)
             vlist.push(vo.finish())
         }
         let o = std.json.object()

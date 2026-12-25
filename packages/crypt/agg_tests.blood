@@ -68,3 +68,51 @@ test "cross-kind joins resolve shorthand, explicit, array, and one-to-many inclu
         assert pc == 2 && get_path(people[0], "tasks").len() == 1
     }
 }
+
+test "5,000-row streaming aggregation and zero-copy one-to-many join are accurate and fast" {
+    provide { std.sys.Clock.Live, InMemory, Indexed } {
+        // Seed 50 groups ("g0".."g49") and 5,000 rows (100 rows per group) with nested fields.
+        let rows: Vec<std.json.Value> = Vec.with_capacity(5000)
+        for g in 0u64..50u64 {
+            pour("groups", "g$g", .Some(obj("{\"name\":\"Group $g\"}")))?
+        }
+        for i in 0u64..5000u64 {
+            let g = i % 50
+            let k = (i / 50).to_i64() + 1
+            let half = k.to_f64() + 0.5
+            let row = obj("{\"id\":\"r$i\",\"group_id\":\"g$g\",\"meta\":{\"bucket\":\"b$g\",\"region\":\"r${g % 5}\"},\"score\":$k,\"weight\":$half}")
+            rows.push(row.clone())
+            pour("items", "r$i", .Some(row))?
+        }
+
+        // 1. Single-pass streaming aggregation over 5,000 rows with dotted groupBy + count/sum/min/max/avg.
+        let agg_specs = parse_agg(obj(r#"{"n":["count"],"non_null":["count","meta.bucket"],"sum_i":["sum","score"],"sum_f":["sum","weight"],"lo":["min","score"],"hi":["max","score"],"avg_s":["avg","score"]}"#))?
+        let t_agg = std.sys.Clock.now()
+        let grouped = aggregate_rows(rows, ["meta.bucket", "meta.region"], agg_specs)
+        let agg_ms = (std.sys.Clock.now() - t_agg) / 1_000_000
+        assert grouped.len() == 50
+        for row in grouped {
+            // Each bucket has k = 1..=100 -> count=100, sum_i=5050, sum_f=5100.0, lo=1, hi=100, avg=50.5
+            assert get_path(row, "n").as_i64() == .Some(100)
+            assert get_path(row, "non_null").as_i64() == .Some(100)
+            assert get_path(row, "sum_i").as_i64() == .Some(5050)
+            assert get_path(row, "sum_f").as_f64() == .Some(5100.0)
+            assert get_path(row, "lo").as_i64() == .Some(1)
+            assert get_path(row, "hi").as_i64() == .Some(100)
+            assert get_path(row, "avg_s").as_f64() == .Some(50.5)
+        }
+        assert agg_ms < 5_000
+
+        // 2. Zero-copy one-to-many join over 5,000 foreign items into 50 parent groups.
+        let parents = all("groups")?
+        let inc = parse_include(obj(r#"{"items":{"kind":"items","field":"id","target":"group_id","many":true}}"#))?
+        let t_join = std.sys.Clock.now()
+        let joined = join_rows(parents, inc, true)?
+        let join_ms = (std.sys.Clock.now() - t_join) / 1_000_000
+        assert joined.len() == 50
+        for p in joined {
+            assert get_path(p, "items").len() == 100
+        }
+        assert join_ms < 5_000
+    }
+}

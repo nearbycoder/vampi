@@ -72,6 +72,7 @@ priv struct EvalState {
     node_count: u64 = 0,
     interactive_count: u64 = 0,
     content_count: u64 = 0,
+    size_memo: Map<u64, (f64, f64)> = Map.new(),
 }
 
 /// MCP `screenshot` tool entrypoint.
@@ -336,8 +337,17 @@ priv fn dim_is_fill(n: stage.Node, prop: stage.Name) -> bool {
     n.word(prop) == "fill"
 }
 
-/// Estimates intrinsic (w, h) of a node within `avail_w`.
-priv fn estimate_size(w: stage.World, id: u32, avail_w: f64) -> (f64, f64) {
+/// Packs `(node_id, avail_w_tenths)` into a single `u64` memoization key.
+priv fn size_memo_key(id: u32, avail_w: f64) -> u64 {
+    let tenths = std.num.max<i64>(0, (avail_w * 10.0 + 0.5).to_i64()).to_u64() & 0xFFFF_FFFFu64
+    (id.to_u64() << 32u64) | tenths
+}
+
+/// Estimates intrinsic (w, h) of a node within `avail_w`, memoized per `(id, avail_w_tenths)` so
+/// each node is measured at most once per width even on deeply nested trees.
+priv fn estimate_size(w: stage.World, id: u32, avail_w: f64, mut memo: Map<u64, (f64, f64)>) -> (f64, f64) {
+    let mkey = size_memo_key(id, avail_w)
+    if memo.lookup(mkey) is .Some(cached) { return cached }
     let n = w.node(id)
     let ew = dim_explicit(n, .W)
     let eh = dim_explicit(n, .H)
@@ -376,7 +386,7 @@ priv fn estimate_size(w: stage.World, id: u32, avail_w: f64) -> (f64, f64) {
             let max_h: f64 = 0.0
             let inner = std.num.max<f64>(avail_w - pl - pr, 0.0)
             for i in 0u64..n.kids.len() {
-                let (cw, ch) = estimate_size(w, n.kids[i], inner)
+                let (cw, ch) = estimate_size(w, n.kids[i], inner, mut memo)
                 sum_w += cw
                 if i > 0u64 { sum_w += gx }
                 if ch > max_h { max_h = ch }
@@ -390,7 +400,7 @@ priv fn estimate_size(w: stage.World, id: u32, avail_w: f64) -> (f64, f64) {
             let sum_h: f64 = 0.0
             let inner = std.num.max<f64>((ew ?? avail_w) - pl - pr, 0.0)
             for i in 0u64..n.kids.len() {
-                let (cw, ch) = estimate_size(w, n.kids[i], inner)
+                let (cw, ch) = estimate_size(w, n.kids[i], inner, mut memo)
                 if cw > max_w { max_w = cw }
                 if n.kind == .Stack {
                     if ch > sum_h { sum_h = ch }
@@ -414,7 +424,7 @@ priv fn estimate_size(w: stage.World, id: u32, avail_w: f64) -> (f64, f64) {
             let cell_w = (inner - gx * (col_count - 1).to_f64()) / col_count.to_f64()
             let rows_n = if n.kids.len() == 0u64 { 0 } else { (n.kids.len().to_i64() + col_count - 1) / col_count }
             let row_h = 44.0
-            for k in n.kids { let (_, ch) = estimate_size(w, k, cell_w); if ch > row_h { row_h = ch } }
+            for k in n.kids { let (_, ch) = estimate_size(w, k, cell_w, mut memo); if ch > row_h { row_h = ch } }
             (ew ?? avail_w, eh ?? (rows_n.to_f64() * row_h + std.num.max<i64>(0, rows_n - 1).to_f64() * gy + pt + pb))
         }
         _ => (ew ?? 0.0, eh ?? 0.0),
@@ -423,7 +433,9 @@ priv fn estimate_size(w: stage.World, id: u32, avail_w: f64) -> (f64, f64) {
     final_w = match n.num(.MaxW) { .Some(mw) => std.num.min<f64>(final_w, mw), .None => final_w }
     let final_h = match n.num(.MinH) { .Some(mh) => std.num.max<f64>(ih, mh), .None => ih }
     final_h = match n.num(.MaxH) { .Some(mh) => std.num.min<f64>(final_h, mh), .None => final_h }
-    (final_w, final_h)
+    let res = (final_w, final_h)
+    memo.insert(mkey, res)
+    res
 }
 
 priv fn layout_subtree(
@@ -433,7 +445,7 @@ priv fn layout_subtree(
     let n = w.node(id)
     if n.kind == .Run { return }
     st.node_count += 1
-    let (est_w, est_h) = estimate_size(w, id, avail_w)
+    let (est_w, est_h) = estimate_size(w, id, avail_w, mut st.size_memo)
     let bx = match n.num(.X) { .Some(px) => ox + px, .None => ox }
     let by = match n.num(.Y) { .Some(py) => oy + py, .None => oy }
     let bw = if n.kind == .Page { avail_w } else { est_w }
@@ -486,7 +498,7 @@ priv fn layout_subtree(
         let fixed_w = 0.0
         for i in 0u64..n.kids.len() {
             let kn = w.node(n.kids[i])
-            if !kn.has(.Grow) { fixed_w += estimate_size(w, n.kids[i], inner_w).0 }
+            if !kn.has(.Grow) { fixed_w += estimate_size(w, n.kids[i], inner_w, mut st.size_memo).0 }
             if i > 0u64 { fixed_w += gx }
         }
         let grow_w = if grow_count > 0u64 && inner_w > fixed_w { (inner_w - fixed_w) / grow_count.to_f64() } else { 0.0 }
@@ -494,7 +506,7 @@ priv fn layout_subtree(
         for i in 0u64..n.kids.len() {
             let kid = n.kids[i]
             let kn = w.node(kid)
-            let (kw, kh) = estimate_size(w, kid, if kn.has(.Grow) && grow_w > 0.0 { grow_w } else { inner_w })
+            let (kw, kh) = estimate_size(w, kid, if kn.has(.Grow) && grow_w > 0.0 { grow_w } else { inner_w }, mut st.size_memo)
             let use_w = if kn.has(.Grow) && grow_w > 0.0 { grow_w } else { kw }
             if wrap && cx > inner_x && cx + use_w > inner_x + inner_w + 1.0 {
                 cx = inner_x
@@ -538,7 +550,7 @@ priv fn layout_subtree(
         let cy = inner_y
         for i in 0u64..n.kids.len() {
             let kid = n.kids[i]
-            let (_, kh) = estimate_size(w, kid, inner_w)
+            let (_, kh) = estimate_size(w, kid, inner_w, mut st.size_memo)
             layout_subtree(w, kid, inner_x, cy, inner_w, inner_h, eff_bg, eff_fg, scroll_x, next_clip, mut st)
             cy += kh + gy
         }

@@ -169,15 +169,37 @@ pub fn parse_query_ext(raw: std.json.Value) -> QueryExt fails { AggError } {
     }
 }
 
+/// Pre-splits a dotted field path once so row loops never re-allocate via `split(".")`.
+priv fn split_field_path(path: str) -> Vec<str> {
+    if path.len() == 0 { return [] }
+    if !path.contains(".") { return [path.clone()] }
+    path.split(".")
+}
+
+/// Reads a field or pre-split dotted path from a JSON object without cloning parent objects.
+priv fn get_path_parts(v: std.json.Value, full: str, parts: Vec<str>) -> std.json.Value {
+    if v.get_view(full) is .Some(x) { return x.to_owned() }
+    let n = parts.len()
+    if n <= 1 { return .Null }
+    let .Some(v0) = v.get_view(parts[0]) else { return .Null }
+    if n == 2 { return match v0.get_view(parts[1]) { .Some(x) => x.to_owned(), .None => .Null } }
+    let .Some(v1) = v0.get_view(parts[1]) else { return .Null }
+    if n == 3 { return match v1.get_view(parts[2]) { .Some(x) => x.to_owned(), .None => .Null } }
+    let .Some(v2) = v1.get_view(parts[2]) else { return .Null }
+    if n == 4 { return match v2.get_view(parts[3]) { .Some(x) => x.to_owned(), .None => .Null } }
+    let cur = v2.to_owned()
+    for i in 3..n {
+        cur = match cur.get_view(parts[i]) { .Some(x) => x.to_owned(), .None => return .Null }
+    }
+    cur
+}
+
 /// Reads a field or dotted path (e.g. `owner.name`) from a JSON object.
 pub fn get_path(v: std.json.Value, path: str) -> std.json.Value {
     if v.get_view(path) is .Some(x) { return x.to_owned() }
     if !path.contains(".") { return .Null }
-    let cur = v.clone()
-    for part in path.split(".") {
-        cur = match cur.get_view(part) { .Some(x) => x.to_owned(), .None => return .Null }
-    }
-    cur
+    let parts = path.split(".")
+    get_path_parts(v, path, parts)
 }
 
 /// Strips `_`-prefixed internal fields from a JSON object when `strip_private` is set.
@@ -185,7 +207,7 @@ priv fn clean_joined(v: std.json.Value, strip_private: bool) -> std.json.Value {
     if !strip_private { return v.clone() }
     let .Object { keys, values } = v else { return v.clone() }
     let hidden = false
-    for i in 0..keys.len() { if keys.get(i).starts_with("_") { hidden = true } }
+    for i in 0..keys.len() { if keys.get(i).starts_with("_") { hidden = true; break } }
     if !hidden { return v.clone() }
     let o = std.json.object()
     for i in 0..keys.len() { if !keys.get(i).starts_with("_") { o.push(keys.get(i), values.get(i).clone()) } }
@@ -202,6 +224,18 @@ priv fn key_token(v: std.json.Value) -> str {
     }
 }
 
+/// Appends `item` into the indexed bucket for `k` without copying existing bucket vectors.
+priv fn push_bucket(mut buckets: Vec<Vec<std.json.Value>>, mut by_target: Map<str, u64>, k: str, move item: std.json.Value) {
+    match by_target.lookup(k) {
+        .Some(idx) => buckets[idx].push(move item),
+        .None => {
+            let idx = buckets.len()
+            by_target.insert(k.clone(), idx)
+            buckets.push([move item])
+        }
+    }
+}
+
 /// Resolves `includes` cross-kind joins onto `rows`.
 pub fn join_rows(rows: Vec<std.json.Value>, includes: Vec<JoinSpec>, strip_private: bool = false) -> Vec<std.json.Value>
     needs { Store } fails { Broken }
@@ -209,13 +243,16 @@ pub fn join_rows(rows: Vec<std.json.Value>, includes: Vec<JoinSpec>, strip_priva
     if includes.len() == 0 || rows.len() == 0 { return rows.clone() }
     let out = rows.clone()
     for spec in includes {
+        let field_parts = split_field_path(spec.field)
+        let alias_fallback = spec.field == "${spec.alias}_id"
+        let alias_parts = if alias_fallback { split_field_path(spec.alias) } else { [] }
         if spec.target == "id" && !spec.many {
             let cache: Map<str, Option<std.json.Value>> = Map.new()
             for i in 0..out.len() {
-                let fk = get_path(out[i], spec.field)
+                let fk = get_path_parts(out[i], spec.field, field_parts)
                 // Shorthand `{ owner: "people" }` defaults to `owner_id`, falling back to `owner` if absent.
-                if fk.is_null() && spec.field == "${spec.alias}_id" {
-                    let alt = get_path(out[i], spec.alias)
+                if fk.is_null() && alias_fallback {
+                    let alt = get_path_parts(out[i], spec.alias, alias_parts)
                     if alt is .Str { .. } || alt is .List { .. } { fk = alt }
                 }
                 let attached: std.json.Value = match fk {
@@ -234,48 +271,50 @@ pub fn join_rows(rows: Vec<std.json.Value>, includes: Vec<JoinSpec>, strip_priva
                 out[i] = set_field(out[i], spec.alias, attached)
             }
         } else {
-            // Non-id target or one-to-many join: index foreign kind once.
+            // Non-id target or one-to-many join: index foreign kind once using zero-copy index buckets.
+            let target_parts = split_field_path(spec.target)
             let foreign = all(spec.kind)?
-            let by_target: Map<str, Vec<std.json.Value>> = Map.new()
+            let buckets: Vec<Vec<std.json.Value>> = []
+            let by_target: Map<str, u64> = Map.new()
             for f in foreign {
                 let cleaned = clean_joined(f, strip_private)
-                let tv = get_path(cleaned, spec.target)
+                let tv = get_path_parts(cleaned, spec.target, target_parts)
                 if tv.is_null() { continue }
                 match tv {
                     .List { items } => {
                         for j in 0..items.len() {
                             let k = key_token(items.get(j).clone())
-                            let bucket = by_target.lookup(k) ?? []
-                            bucket.push(cleaned.clone())
-                            by_target.insert(k, bucket)
+                            push_bucket(mut buckets, mut by_target, k, cleaned.clone())
                         }
                     }
                     _ => {
                         let k = key_token(tv)
-                        let bucket = by_target.lookup(k) ?? []
-                        bucket.push(cleaned)
-                        by_target.insert(k, bucket)
+                        push_bucket(mut buckets, mut by_target, k, move cleaned)
                     }
                 }
             }
             for i in 0..out.len() {
-                let fk = get_path(out[i], spec.field)
-                if fk.is_null() && spec.field == "${spec.alias}_id" {
-                    let alt = get_path(out[i], spec.alias)
+                let fk = get_path_parts(out[i], spec.field, field_parts)
+                if fk.is_null() && alias_fallback {
+                    let alt = get_path_parts(out[i], spec.alias, alias_parts)
                     if !alt.is_null() { fk = alt }
                 }
                 let attached: std.json.Value = if fk.is_null() {
                     if spec.many { std.json.Value.List { items: std.buf.new<std.json.Value>() } } else { std.json.Value.Null }
                 } else {
-                    let hits = by_target.lookup(key_token(fk)) ?? []
-                    if spec.many {
-                        let resolved: buf<std.json.Value> = std.buf.new<std.json.Value>()
-                        for h in hits { resolved.push(h.clone()) }
-                        std.json.Value.List { items: move resolved }
-                    } else if hits.len() > 0 {
-                        hits[0].clone()
-                    } else {
-                        std.json.Value.Null
+                    match by_target.lookup(key_token(fk)) {
+                        .Some(idx) => {
+                            if spec.many {
+                                let resolved: buf<std.json.Value> = std.buf.new<std.json.Value>()
+                                for h in buckets[idx] { resolved.push(h.clone()) }
+                                std.json.Value.List { items: move resolved }
+                            } else if buckets[idx].len() > 0 {
+                                buckets[idx][0].clone()
+                            } else {
+                                std.json.Value.Null
+                            }
+                        }
+                        .None => if spec.many { std.json.Value.List { items: std.buf.new<std.json.Value>() } } else { std.json.Value.Null },
                     }
                 }
                 out[i] = set_field(out[i], spec.alias, attached)
@@ -294,114 +333,189 @@ priv fn lookup_cached(kind: str, id: str, strip_private: bool, mut cache: Map<st
     found
 }
 
+@derive(Copy, Eq)
+priv enum CompiledOp { CountAll, CountField, Sum, Min, Max, Avg }
+
+priv struct CompiledAgg {
+    name: str
+    op: CompiledOp
+    field: str
+    parts: Vec<str>
+}
+
+priv struct AggAcc {
+    count: u64 = 0
+    sum_i: i64 = 0
+    sum_f: f64 = 0.0
+    all_int: bool = true
+    avg_sum: f64 = 0.0
+    avg_n: u64 = 0
+    extremum: Option<std.json.Value> = .None
+}
+
 priv struct Bucket {
     id: str
     group_vals: Vec<std.json.Value>
-    rows: Vec<std.json.Value>
+    row_count: u64 = 0
+    accs: Vec<AggAcc>
 }
 
-/// Groups `rows` by `group_by` and evaluates `aggs` (`count`, `sum`, `min`, `max`, `avg`).
+priv fn compile_aggs(aggs: Vec<AggSpec>) -> Vec<CompiledAgg> {
+    let out: Vec<CompiledAgg> = Vec.with_capacity(aggs.len())
+    for spec in aggs {
+        match spec.op {
+            .Count { field } => {
+                if field.len() == 0 {
+                    out.push(CompiledAgg { name: spec.name.clone(), op: .CountAll, field: "", parts: [] })
+                } else {
+                    out.push(CompiledAgg { name: spec.name.clone(), op: .CountField, field: field.clone(), parts: split_field_path(field) })
+                }
+            }
+            .Sum { field } => out.push(CompiledAgg { name: spec.name.clone(), op: .Sum, field: field.clone(), parts: split_field_path(field) }),
+            .Min { field } => out.push(CompiledAgg { name: spec.name.clone(), op: .Min, field: field.clone(), parts: split_field_path(field) }),
+            .Max { field } => out.push(CompiledAgg { name: spec.name.clone(), op: .Max, field: field.clone(), parts: split_field_path(field) }),
+            .Avg { field } => out.push(CompiledAgg { name: spec.name.clone(), op: .Avg, field: field.clone(), parts: split_field_path(field) }),
+        }
+    }
+    out
+}
+
+priv fn make_accs(n: u64) -> Vec<AggAcc> {
+    let out: Vec<AggAcc> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(AggAcc {}) }
+    out
+}
+
+priv fn update_bucket(mut b: Bucket, r: std.json.Value, compiled: Vec<CompiledAgg>) {
+    b.row_count += 1
+    for j in 0..compiled.len() {
+        let op = compiled[j].op
+        if op == .CountAll {
+            b.accs[j].count += 1
+            continue
+        }
+        let v = get_path_parts(r, compiled[j].field, compiled[j].parts)
+        match op {
+            .CountAll => { b.accs[j].count += 1 }
+            .CountField => { if !v.is_null() { b.accs[j].count += 1 } }
+            .Sum => {
+                if v.as_i64() is .Some(n) {
+                    b.accs[j].sum_i += n
+                    b.accs[j].sum_f += n.to_f64()
+                } else if v.as_f64() is .Some(f) {
+                    b.accs[j].all_int = false
+                    b.accs[j].sum_f += f
+                }
+            }
+            .Avg => {
+                if v.as_f64() is .Some(f) {
+                    b.accs[j].avg_sum += f
+                    b.accs[j].avg_n += 1
+                }
+            }
+            .Min => {
+                if !v.is_null() {
+                    match b.accs[j].extremum {
+                        .None => b.accs[j].extremum = .Some(v),
+                        .Some(cur) => if cmp_json(v, cur) is .Less { b.accs[j].extremum = .Some(v) },
+                    }
+                }
+            }
+            .Max => {
+                if !v.is_null() {
+                    match b.accs[j].extremum {
+                        .None => b.accs[j].extremum = .Some(v),
+                        .Some(cur) => if cmp_json(v, cur) is .Greater { b.accs[j].extremum = .Some(v) },
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn finish_acc(op: CompiledOp, acc: AggAcc) -> std.json.Value {
+    match op {
+        .CountAll | .CountField => std.json.Value.from_u64(acc.count),
+        .Sum => if acc.all_int { std.json.Value.from_i64(acc.sum_i) } else { std.json.Value.from_f64(acc.sum_f) },
+        .Avg => if acc.avg_n == 0 { .Null } else { std.json.Value.from_f64(acc.avg_sum / acc.avg_n.to_f64()) },
+        .Min | .Max => acc.extremum.clone() ?? .Null,
+    }
+}
+
+/// Groups `rows` by `group_by` and evaluates `aggs` (`count`, `sum`, `min`, `max`, `avg`) in a single streaming O(N) pass.
 pub fn aggregate_rows(rows: Vec<std.json.Value>, group_by: Vec<str>, aggs: Vec<AggSpec>) -> Vec<std.json.Value> {
     if group_by.len() == 0 && aggs.len() == 0 { return rows.clone() }
+    let compiled = compile_aggs(aggs)
+    let gb_parts: Vec<Vec<str>> = [split_field_path(f) for f in group_by]
     let buckets: Vec<Bucket> = []
     let index: Map<str, u64> = Map.new()
 
     if group_by.len() == 0 {
-        buckets.push(Bucket { id: "all", group_vals: [], rows: rows.clone() })
-    } else {
+        buckets.push(Bucket { id: "all", group_vals: [], row_count: 0, accs: make_accs(compiled.len()) })
         for r in rows {
-            let vals: Vec<std.json.Value> = []
-            let key_parts: Vec<str> = []
-            let id_parts: Vec<str> = []
-            for f in group_by {
-                let v = get_path(r, f)
-                key_parts.push(v.encode())
-                id_parts.push(key_token(v))
-                vals.push(v)
-            }
-            let key = std.text.join(key_parts, "\u{1f}")
+            update_bucket(mut buckets[0], r, compiled)
+        }
+    } else if group_by.len() == 1 {
+        let gf = group_by[0].clone()
+        let gp = gb_parts[0].clone()
+        for r in rows {
+            let v = get_path_parts(r, gf, gp)
+            let key = v.encode()
             match index.lookup(key) {
-                .Some(at) => buckets[at].rows.push(r.clone()),
+                .Some(at) => update_bucket(mut buckets[at], r, compiled),
                 .None => {
                     let at = buckets.len()
                     index.insert(key, at)
-                    let id = std.text.join(id_parts, "|")
-                    buckets.push(Bucket { id, group_vals: vals, rows: [r.clone()] })
+                    let id = key_token(v)
+                    buckets.push(Bucket { id, group_vals: [v], row_count: 0, accs: make_accs(compiled.len()) })
+                    update_bucket(mut buckets[at], r, compiled)
+                }
+            }
+        }
+    } else {
+        for r in rows {
+            let vals: Vec<std.json.Value> = Vec.with_capacity(group_by.len())
+            let key = ""
+            for i in 0..group_by.len() {
+                let v = get_path_parts(r, group_by[i], gb_parts[i])
+                if i > 0 { key.push("\u{1f}") }
+                key.push(v.encode())
+                vals.push(v)
+            }
+            match index.lookup(key) {
+                .Some(at) => update_bucket(mut buckets[at], r, compiled),
+                .None => {
+                    let at = buckets.len()
+                    index.insert(key, at)
+                    let id = ""
+                    for i in 0..vals.len() {
+                        if i > 0 { id.push("|") }
+                        id.push(key_token(vals[i]))
+                    }
+                    buckets.push(Bucket { id, group_vals: vals, row_count: 0, accs: make_accs(compiled.len()) })
+                    update_bucket(mut buckets[at], r, compiled)
                 }
             }
         }
     }
 
     let out: Vec<std.json.Value> = Vec.with_capacity(buckets.len())
-    for b in buckets {
+    for b in move buckets {
         let o = std.json.object()
-        o.push("id", .Str { value: b.id.clone() })
+        o.push("id", .Str { value: b.id })
         for i in 0..group_by.len() {
             o.push(group_by[i], b.group_vals[i].clone())
         }
-        if aggs.len() == 0 {
-            o.push("count", std.json.Value.from_u64(b.rows.len()))
+        if compiled.len() == 0 {
+            o.push("count", std.json.Value.from_u64(b.row_count))
         } else {
-            for spec in aggs {
-                o.push(spec.name, eval_agg(spec.op, b.rows))
+            for j in 0..compiled.len() {
+                o.push(compiled[j].name, finish_acc(compiled[j].op, b.accs[j].clone()))
             }
         }
         out.push(o.finish())
     }
     out
-}
-
-priv fn eval_agg(op: AggOp, rows: Vec<std.json.Value>) -> std.json.Value {
-    match op {
-        .Count { field } => {
-            if field.len() == 0 { return std.json.Value.from_u64(rows.len()) }
-            let n: u64 = 0
-            for r in rows { if !get_path(r, field).is_null() { n += 1 } }
-            std.json.Value.from_u64(n)
-        }
-        .Sum { field } => {
-            let sum_i: i64 = 0
-            let sum_f: f64 = 0.0
-            let all_int = true
-            for r in rows {
-                let v = get_path(r, field)
-                if v.as_i64() is .Some(n) {
-                    sum_i += n
-                    sum_f += n.to_f64()
-                } else if v.as_f64() is .Some(f) {
-                    all_int = false
-                    sum_f += f
-                }
-            }
-            if all_int { std.json.Value.from_i64(sum_i) } else { std.json.Value.from_f64(sum_f) }
-        }
-        .Avg { field } => {
-            let sum: f64 = 0.0
-            let n: u64 = 0
-            for r in rows {
-                if get_path(r, field).as_f64() is .Some(f) { sum += f; n += 1 }
-            }
-            if n == 0 { .Null } else { std.json.Value.from_f64(sum / n.to_f64()) }
-        }
-        .Min { field } => extremum(rows, field, false),
-        .Max { field } => extremum(rows, field, true),
-    }
-}
-
-priv fn extremum(rows: Vec<std.json.Value>, field: str, want_max: bool) -> std.json.Value {
-    let best: Option<std.json.Value> = .None
-    for r in rows {
-        let v = get_path(r, field)
-        if v.is_null() { continue }
-        match best {
-            .None => best = .Some(v),
-            .Some(cur) => {
-                let cmp = cmp_json(v, cur)
-                if (want_max && cmp is .Greater) || (!want_max && cmp is .Less) { best = .Some(v) }
-            }
-        }
-    }
-    best ?? .Null
 }
 
 priv fn cmp_json(a: std.json.Value, b: std.json.Value) -> std.Ordering {
@@ -433,9 +547,10 @@ pub fn ask_ext(q: Query, ext: QueryExt, strip_private: bool = false) -> (Vec<std
         rows = aggregate_rows(rows, ext.group_by, ext.agg)
         if q.sort.len() > 0 {
             let field = q.sort.clone()
+            let sort_parts = split_field_path(field)
             let down = q.down
             rows.sort_by({ (a: std.json.Value, b: std.json.Value) -> std.Ordering => {
-                let c = cmp_json(get_path(a, field), get_path(b, field))
+                let c = cmp_json(get_path_parts(a, field, sort_parts), get_path_parts(b, field, sort_parts))
                 if down { match c { .Less => .Greater, .Greater => .Less, .Equal => .Equal } } else { c }
             } })
         }

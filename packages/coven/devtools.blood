@@ -25,9 +25,32 @@ priv fn is_secret_key(key: str) -> bool {
     false
 }
 
+priv fn needs_sanitize(v: std.json.Value, depth: u64) -> bool {
+    if depth > 10 { return true }
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if is_secret_key(keys.get(i)) { return true }
+                let child = values.get(i)
+                if (child is .Object { .. } || child is .List { .. }) && needs_sanitize(child, depth + 1) { return true }
+            }
+            false
+        }
+        .List { items } => {
+            for i in 0..items.len() {
+                let child = items.get(i)
+                if (child is .Object { .. } || child is .List { .. }) && needs_sanitize(child, depth + 1) { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Recursively removes `_`-prefixed internal fields and secret-named fields from any JSON value.
 pub fn sanitize_inspect_value(v: std.json.Value, depth: u64 = 0) -> std.json.Value {
     if depth > 10 { return .Null }
+    if depth == 0 && !needs_sanitize(v, 0) { return v.clone() }
     match v {
         .Object { keys, values } => {
             let o = std.json.object()
@@ -61,6 +84,7 @@ priv fn all_bond_secrets() -> Vec<str> needs { crypt.Crypt } fails { crypt.Broke
 }
 
 priv fn redact_text(raw: str, secrets: Vec<str>) -> str {
+    if secrets.len() == 0 || raw.len() < 6 { return raw.clone() }
     let out = raw.clone()
     for s in secrets {
         if s.len() >= 6 && out.contains(s) { out = out.replace(s, "[redacted]") }
@@ -70,6 +94,7 @@ priv fn redact_text(raw: str, secrets: Vec<str>) -> str {
 
 priv fn redact_value(v: std.json.Value, secrets: Vec<str>, depth: u64 = 0) -> std.json.Value {
     if depth > 10 { return .Null }
+    if secrets.len() == 0 { return sanitize_inspect_value(v, depth) }
     match v {
         .Str { value } => text(redact_text(value, secrets)),
         .Object { keys, values } => {
@@ -205,13 +230,13 @@ pub fn inspect_page(who: Who, requested_page: str = "") -> std.json.Value
     // 3. Safe seat state & persisted `useSaved` state (zero secrets).
     let seat_obj = std.json.object()
     seat_obj.push("page", text(active_page))
-    seat_obj.push("params", redact_value(sanitize_inspect_value(veins.at(s, "params")), secrets))
+    seat_obj.push("params", redact_value(veins.at(s, "params"), secrets))
     seat_obj.push("width", veins.at(s, "width"))
     seat_obj.push("height", veins.at(s, "height"))
     seat_obj.push("back_depth", std.json.Value.from_u64(listed(veins.at(s, "back")).len()))
 
     let saved_raw = crypt.get("kept", page_id)? ?? empty()
-    let saved_clean = redact_value(sanitize_inspect_value(outward(saved_raw)), secrets)
+    let saved_clean = redact_value(outward(saved_raw), secrets)
 
     // 4. Provenance X-Ray (`_from` taint badges + allowed `flows`).
     let held_list: Vec<std.json.Value> = []
