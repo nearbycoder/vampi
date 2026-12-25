@@ -325,12 +325,27 @@ export function Working({ chat }) {
 
 export function TurnFoot({ turn, last, onRetry }) {
   const [copied, setCopied] = useState(false)
-  const said = turn.blocks.map(b => b.message).filter(m => m?.role === 'agent'), end = said[said.length - 1]
+  const [speaking, setSpeaking] = useState(false)
+  const said = turn.blocks.map(b => b.message).filter(m => m?.role === 'agent' && !busyNow(m)), end = said[said.length - 1]
   if (!end) return null
+  const fullText = said.map(m => m.text ?? '').filter(Boolean).join('\n\n')
   const time = turn.prompt && turn.last.at_ms ? turn.last.at_ms - turn.prompt.at_ms : 0, small = { size: 'sm', h: screen.narrow ? 36 : 24, minW: screen.narrow ? 32 : 24 }
+  const toggleSpeak = () => {
+    if (!fullText) return
+    if (speaking) {
+      app.do('audio_stop', {})
+      setSpeaking(false)
+    } else {
+      app.speak(fullText, { language: 'en' })
+      setSpeaking(true)
+    }
+  }
   return (
-    <Row w="fill" gap={2} pad={[screen.narrow ? 0 : 4, 0]}>
-      <CopyButton copied={copied} label="Copy the answer" onCopy={() => { app.copy(said.map(m => m.text).join('\n\n')); setCopied(true) }} />
+    <Row w="fill" gap={4} pad={[screen.narrow ? 0 : 4, 0]} wrap>
+      <Button kind="quiet" {...small} icon={copied ? 'check' : 'copy'} label={copied ? 'Copied answer' : 'Copy answer'} tip={copied ? 'Copied' : 'Copy answer'}
+        onPress={() => { app.copy(fullText); setCopied(true) }}>{screen.narrow ? undefined : (copied ? 'Copied' : 'Copy answer')}</Button>
+      <Button kind="quiet" {...small} icon={speaking ? 'stop' : 'volume'} color={speaking ? 'accent' : 'muted'} label={speaking ? 'Stop reading aloud' : 'Read aloud'} tip={speaking ? 'Stop reading aloud' : 'Read aloud (NeuTTS Mini 1)'}
+        onPress={toggleSpeak}>{screen.narrow ? undefined : (speaking ? 'Stop' : 'Read aloud')}</Button>
       {last && turn.prompt && <Button kind="quiet" {...small} icon="refresh" label="Ask again" tip="Ask again" onPress={onRetry} />}
       <Text size="xs" color="muted" opacity={0.88}>{'  ' + [end.model, time > 0 ? took(time) : ''].filter(Boolean).join(' · ')}</Text>
     </Row>

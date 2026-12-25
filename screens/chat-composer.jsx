@@ -74,16 +74,68 @@ export function SendButton({ busy, stopping, ready, onSend, onStop }) {
   return <Button kind={ready ? 'primary' : 'plain'} h={h} minW={h} icon="arrow-up" off={!ready} label={busy ? 'Add to the queue' : 'Send'} tip={busy ? 'Add to the queue' : 'Send'} onPress={onSend} />
 }
 
+export const SLASH_COMMANDS = [
+  { cmd: '/council', icon: 'users', title: 'Agent council', about: 'Run 2 agents in parallel and compare answers', template: 'Run a 2-agent council in parallel and compare the best approach for: ' },
+  { cmd: '/variants', icon: 'columns', title: 'A/B/C layout variants', about: 'Ask for A/B/C design variations of this page', template: 'Create 3 distinct A/B/C layout variations for this page focusing on: ' },
+  { cmd: '/screenshot', icon: 'camera', title: 'Visual self-check', about: 'Visually self-check this page at desktop and phone sizes', template: 'Visually self-check this page on desktop and phone sizes and fix any layout, contrast, or clipping issues.' },
+  { cmd: '/remember', icon: 'bookmark', title: 'Remember preference', about: 'Save a personal preference for future chats', template: 'Remember this personal preference for future work: ' },
+  { cmd: '/export', icon: 'download', title: 'Export page data', about: 'Export current page data as CSV or JSON', template: 'Export the current page data as CSV and JSON with a concise summary.' },
+]
+
+export function SlashPopover({ items, active, onPick, onClose }) {
+  const s = useStyle()
+  return (
+    <Col w="fill" gap={2} pad={6} bg="surface" border="line" borderW={s.line} radius="card" shadow="pop" enter="fade">
+      <Row w="fill" pad={[6, 2]} gap={6}>
+        <Text size="xs" weight={600} color="muted" grow>Slash commands</Text>
+        {!screen.narrow && <Kbd plain>enter</Kbd>}
+        <Button kind="quiet" size="sm" h={24} minW={24} icon="close" label="Dismiss slash commands" tip="Dismiss (esc)" onPress={onClose} />
+      </Row>
+      {items.map((c, i) => {
+        const on = i === active
+        return (
+          <Row key={c.cmd} w="fill" minH={screen.narrow ? 42 : 34} pad={[8, 4]} gap={10} radius="control" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={`${c.cmd}: ${c.about}`} onPress={() => onPick(c)}>
+            <Icon name={c.icon} size={14} color={on ? 'accent' : 'muted'} />
+            <Text size="sm" mono weight={600} color={on ? 'text' : 'accent'}>{c.cmd}</Text>
+            <Text size="xs" color="muted" grow lines={1}>{c.about}</Text>
+          </Row>
+        )
+      })}
+    </Col>
+  )
+}
+
+const attachmentType = item => {
+  const mime = String(item?.mime ?? '').toLowerCase()
+  const name = String(item?.name ?? '')
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toUpperCase() : ''
+  if (mime.startsWith('image/')) return (mime.slice(6).replace('jpeg', 'jpg').replace('svg+xml', 'svg') || ext || 'IMG').toUpperCase()
+  if (mime === 'application/pdf') return 'PDF'
+  if (mime === 'application/json') return 'JSON'
+  if (mime === 'text/csv') return 'CSV'
+  if (mime === 'text/markdown') return 'MD'
+  if (mime === 'text/plain') return ext || 'TXT'
+  return ext || 'FILE'
+}
+
+const attachmentIcon = type => {
+  if (['CSV', 'TSV', 'XLS', 'XLSX'].includes(type)) return 'table'
+  if (['JSON', 'JS', 'JSX', 'TS', 'TSX', 'HTML', 'CSS'].includes(type)) return 'code'
+  return 'paperclip'
+}
+
 // `chat` is its record, or nothing for a new one. `use` is who answers, `off` that nobody can yet. `choosing` says whether the choice of a model is open.
 export function AttachmentChip({ item, onDrop }) {
   const s = useStyle(), isImg = (item.mime ?? '').startsWith('image/')
+  const type = attachmentType(item)
   const size = item.bytes >= 1048576 ? (item.bytes / 1048576).toFixed(1) + ' MB' : item.bytes >= 1024 ? Math.round(item.bytes / 1024) + ' KB' : (item.bytes ?? 0) + ' B'
+  const meta = [type, item.width > 0 && item.height > 0 ? `${item.width}x${item.height}` : '', size].filter(Boolean).join(' · ')
   return (
-    <Row w="hug" h={screen.narrow ? 40 : 32} maxW={260} pad={[0, 6, 0, isImg ? 4 : 8]} gap={6} radius={Math.max(0, s.radius.control - 2)} bg="raised" border="line" borderW={s.line} label={'Remove attachment ' + item.name} tip="Remove attachment" hover={{ border: 'muted' }} onPress={onDrop}>
-      {isImg ? <Image src={item.url || '/api/blobs/' + item.hash} w={24} h={24} radius={4} fit="cover" /> : <Icon name="paperclip" size={12} color="muted" />}
-      <Col w="hug" maxW={170} gap={0}>
+    <Row w="hug" h={screen.narrow ? 42 : 34} maxW={276} pad={[0, 6, 0, isImg ? 4 : 8]} gap={6} radius={Math.max(0, s.radius.control - 2)} bg="raised" border="line" borderW={s.line} label={'Remove attachment ' + item.name} tip="Remove attachment" hover={{ border: 'muted' }} onPress={onDrop}>
+      {isImg ? <Image src={item.url || '/api/blobs/' + item.hash} w={24} h={24} radius={4} fit="cover" /> : <Icon name={attachmentIcon(type)} size={13} color="muted" />}
+      <Col w="hug" maxW={184} gap={0}>
         <Text size="xs" lines={1}>{item.name}</Text>
-        <Text size="xs" color="muted" lines={1}>{item.width > 0 && item.height > 0 ? `${item.width}x${item.height} · ${size}` : size}</Text>
+        <Text size="xs" color="muted" lines={1}>{meta}</Text>
       </Col>
       <Icon name="close" size={12} color="muted" />
     </Row>
@@ -97,6 +149,8 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
   const agent = useRecord('agents', use.agent), chats = useRecords('chats', { where: { id: chat?.id ?? '' } })
   const audio = useAudio()
   const [text, setText] = useState('')
+  const [slashDismissed, setSlashDismissed] = useState(false)
+  const [slashIdx, setSlashIdx] = useState(0)
   const [aboutOff, setAboutOff] = useState('')
   const [listening, setListening] = useState(false)
   const [readAloud, setReadAloud] = useSaved('read_aloud', false)
@@ -119,6 +173,25 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
     if (next) audio.playSound('tick')
     else audio.stop()
   }
+  const slashQuery = !off && !slashDismissed && /^\/[a-z]*$/i.test(text) ? text.toLowerCase() : ''
+  const slashMatches = useMemo(() => {
+    if (!slashQuery) return []
+    const needle = slashQuery.slice(1)
+    return SLASH_COMMANDS.filter(c => c.cmd.startsWith(slashQuery) || c.title.toLowerCase().includes(needle) || c.about.toLowerCase().includes(needle))
+  }, [slashQuery])
+  const slashOpen = slashMatches.length > 0
+  const safeSlashIdx = slashOpen ? Math.min(slashIdx, slashMatches.length - 1) : 0
+  const applySlash = c => {
+    if (!c) return
+    setText(c.template)
+    setSlashIdx(0)
+    setSlashDismissed(false)
+  }
+  const onChangeText = v => {
+    setText(v)
+    setSlashIdx(0)
+    if (!v.startsWith('/')) setSlashDismissed(false)
+  }
   // A key that bounces sends once: the second press comes before the field is drawn empty.
   const sent = useRef({ words: '', at: 0 })
   const send = words => {
@@ -128,9 +201,12 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
     if (listening) stopVoice()
     onSend(clean, on)
     setText('')
+    setSlashDismissed(false)
     onChoose(false)
   }
-  useKey('escape', () => { if (listening) stopVoice(); else if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
+  useKey('up', () => { if (slashOpen) setSlashIdx(safeSlashIdx <= 0 ? slashMatches.length - 1 : safeSlashIdx - 1) })
+  useKey('down', () => { if (slashOpen) setSlashIdx(safeSlashIdx >= slashMatches.length - 1 ? 0 : safeSlashIdx + 1) })
+  useKey('escape', () => { if (slashOpen) setSlashDismissed(true); else if (listening) stopVoice(); else if (choosing) onChoose(false); else if (picking) app.do('pick', { on: false }) })
   useKey('mod+.', () => { if (busy) chats.put(chat.id, { status: 'stopping' }) })
   useKey('mod+shift+m', () => startVoice('hold'), () => stopVoice())
   const picker = <ModelPicker use={use} onUse={onUse} running={busy} flat={tight} onClose={() => onChoose(false)} h={screen.narrow ? Math.min(420, screen.height * 0.55) : tight ? 300 : 380} />
@@ -140,7 +216,27 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
         {asks.length > 0 && <Ask key={asks[0].id} ask={asks[0]} of={asks.length} />}
         {!asks.length && <LimitNotice agent={agent} />}
         {queue.length > 0 && <Queue list={queue} onDrop={m => queue.remove(m.id)} onEdit={m => { setText(text.trim() ? text + '\n' + m.text : m.text); queue.remove(m.id) }} onNow={m => { queue.remove(m.id); app.ask(m.text, { chat: chat.id, now: true }) }} />}
+        {slashOpen && <SlashPopover items={slashMatches} active={safeSlashIdx} onPick={applySlash} onClose={() => setSlashDismissed(true)} />}
         <Col w="fill" gap={4} pad={7} bg="surface" border="line" borderW={s.line} radius="card">
+          {(listening || readAloud) && (
+            <Row w="fill" gap={6} pad={[6, 2]} wrap>
+              {listening && (
+                <Row w="hug" h={24} pad={[8, 0]} gap={6} radius="pill" bg="raised" border="bad/50" borderW={s.line} label="Stop voice dictation" hover={{ border: 'bad' }} onPress={stopVoice}>
+                  <Dot tone="bad" size={7} />
+                  <Icon name="mic" size={11} color="bad" />
+                  <Text size="xs" weight={500} color="text" lines={1}>{tight ? 'Listening…' : 'Listening · Voice-to-Vampi'}</Text>
+                  <Icon name="close" size={11} color="muted" />
+                </Row>
+              )}
+              {readAloud && (
+                <Row w="hug" h={24} pad={[8, 0]} gap={6} radius="pill" bg="raised" border="accent/50" borderW={s.line} label="Disable NeuTTS Mini 1 read-aloud" hover={{ border: 'accent' }} onPress={toggleReadAloud}>
+                  <Icon name="volume" size={11} color="accent" />
+                  <Text size="xs" weight={500} color="text" lines={1}>{tight ? 'NeuTTS read aloud' : 'NeuTTS Mini 1 · Read aloud'}</Text>
+                  <Icon name="close" size={11} color="muted" />
+                </Row>
+              )}
+            </Row>
+          )}
           {(picked.length > 0 || picking) && <Selected picked={picked} picking={picking} />}
           {attachments.length > 0 && (
             <Row w="fill" gap={6} pad={[6, 4]} wrap>
@@ -148,8 +244,8 @@ export function Composer({ chat, use, onUse, onSend, docked, about, choosing, on
             </Row>
           )}
           <Row w="fill" pad={[7, 5]}>
-            <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width - 32, CHAT_WIDE) - 36)} value={text} onChange={setText} onEnter={v => send(v)} focus={focus && !screen.narrow} label="Message"
-              placeholder={off ? 'Set up an agent first' : busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change' : 'Ask for a change'} />
+            <Entry grow lines={linesOf(text, docked ? 330 : Math.min(screen.width - 32, CHAT_WIDE) - 36)} value={text} onChange={onChangeText} onEnter={v => (slashOpen ? applySlash(slashMatches[safeSlashIdx]) : send(v))} focus={focus && !screen.narrow} label="Message"
+              placeholder={off ? 'Set up an agent first' : busy ? 'Add to the queue' : picked.length ? 'What should change here?' : chat ? 'Ask for another change, or type /' : 'Ask for a change, or type /'} />
           </Row>
           <Row w="fill" gap={4}>
             {!off && <Stack w="hug">

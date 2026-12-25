@@ -101,6 +101,12 @@ export function wcagContrast(hexA, hexB) {
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
 }
 
+export function contrastGrade(ratio) {
+  if (ratio >= 7) return { grade: 'AAA', tone: 'good' }
+  if (ratio >= 4.5) return { grade: 'AA', tone: 'good' }
+  return { grade: 'Low', tone: 'bad' }
+}
+
 // Guarantees a foreground colour meets `minRatio` WCAG contrast against `bgHex`.
 export function autoPairContrast(bgHex, preferredHex, minRatio = 4.5) {
   const bg = normalizeHex(bgHex) ?? '#0c0b0b'
@@ -285,6 +291,110 @@ export function slugifyStyleId(name) {
   return String(name ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'custom-style'
 }
 
+// Pure-JS UTF-8 + SHA-256 for genuine signed `// vampi 1` style bundles (matches docs/COPY.md & copied.blood).
+function utf8Bytes(str) {
+  const bytes = []
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const lo = str.charCodeAt(i + 1)
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00)
+        i++
+      }
+    }
+    if (code < 0x80) bytes.push(code)
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f))
+    else if (code < 0x10000) bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+    else bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f))
+  }
+  return bytes
+}
+
+function sha256Hex(text) {
+  const primes = []
+  const frac = x => ((x - Math.floor(x)) * 4294967296) | 0
+  for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n)
+  const K = primes.map(p => frac(Math.cbrt(p)))
+  const H = primes.slice(0, 8).map(p => frac(Math.sqrt(p)))
+  const data = utf8Bytes(text)
+  const bitLen = data.length * 8
+  const padded = data.slice()
+  padded.push(0x80)
+  while (padded.length % 64 !== 56) padded.push(0)
+  const hi = Math.floor(bitLen / 4294967296), lo = bitLen >>> 0
+  padded.push((hi >>> 24) & 0xff, (hi >>> 16) & 0xff, (hi >>> 8) & 0xff, hi & 0xff, (lo >>> 24) & 0xff, (lo >>> 16) & 0xff, (lo >>> 8) & 0xff, lo & 0xff)
+  const w = new Array(64).fill(0)
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n))
+  for (let at = 0; at < padded.length; at += 64) {
+    for (let i = 0; i < 16; i++) {
+      const o = at + i * 4
+      w[i] = ((padded[o] << 24) | (padded[o + 1] << 16) | (padded[o + 2] << 8) | padded[o + 3]) | 0
+    }
+    for (let i = 16; i < 64; i++) {
+      w[i] = ((rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)) + w[i - 7] + (rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)) + w[i - 16]) | 0
+    }
+    let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7]
+    for (let i = 0; i < 64; i++) {
+      const t = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0
+      const u = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0
+      h = g; g = f; f = e; e = (d + t) | 0; d = c; c = b; b = a; a = (t + u) | 0
+    }
+    H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0
+    H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0
+  }
+  return H.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('')
+}
+
+export function buildStyleBundle(id, title, source) {
+  const safeId = slugifyStyleId(id)
+  const label = String(title || safeId).replace(/\s+/g, ' ').trim()
+  const own = String(source ?? '').replace(/\r\n?/g, '\n').replace(/^(?=\/\/@ (page|style|part|end)\b)/gm, ' ').replace(/\n*$/, '\n')
+  const body = `//@ style ${safeId}\n${own}`
+  return `// vampi 1 · ${label}\n// Paste this into Vampi to add it.\n${body}//@ end ${sha256Hex(body).slice(0, 16)}\n`
+}
+
+// Flips a style cleanly between Dark and Light while preserving accent hue and WCAG contrast.
+export function invertStyleTokens(styleObj) {
+  const cur = mergeStyle(styleObj, {})
+  const c = cur.colors
+  const nextDark = !cur.dark
+  const [br, bgg, bb] = hexToRgb(c.bg)
+  const bgHsl = rgbToHsl(br, bgg, bb)
+  const [nbr, nbg, nbb] = hslToRgb(bgHsl.h, Math.min(bgHsl.s, nextDark ? 0.24 : 0.2), nextDark ? 0.06 : 0.965)
+  const bg = rgbToHex(nbr, nbg, nbb)
+  const lift = nextDark ? '#ffffff' : '#18181b'
+  const surface = nextDark ? mixHex(bg, lift, 0.055) : mixHex(bg, '#ffffff', 0.65)
+  const raised = nextDark ? mixHex(bg, lift, 0.11) : mixHex(bg, lift, 0.065)
+  const line = nextDark ? mixHex(bg, lift, 0.2) : mixHex(bg, lift, 0.16)
+
+  const [ar, ag, ab] = hexToRgb(c.accent)
+  const accHsl = rgbToHsl(ar, ag, ab)
+  const targetAccL = nextDark ? Math.max(0.52, Math.min(0.68, accHsl.l < 0.45 ? 1 - accHsl.l : accHsl.l)) : Math.max(0.32, Math.min(0.48, accHsl.l > 0.55 ? 1 - accHsl.l : accHsl.l))
+  const [nar, nag, nab] = hslToRgb(accHsl.h, accHsl.s, targetAccL)
+  let accent = rgbToHex(nar, nag, nab)
+  if (wcagContrast(accent, bg) < 3.2) accent = autoPairContrast(bg, accent, 3.2)
+
+  const [tr, tg, tb] = hexToRgb(c.text)
+  const textHsl = rgbToHsl(tr, tg, tb)
+  const [ntr, ntg, ntb] = hslToRgb(textHsl.h, Math.min(textHsl.s, 0.16), nextDark ? 0.93 : 0.11)
+  const text = autoPairContrast(bg, rgbToHex(ntr, ntg, ntb), 7)
+  const muted = autoPairContrast(bg, mixHex(text, bg, 0.38), 4.5)
+  const onAccent = autoPairContrast(accent, wcagContrast('#ffffff', accent) >= wcagContrast('#111113', accent) ? '#ffffff' : '#111113', 4.5)
+
+  const adapt = (hex, fallback) => {
+    const [r, g, b] = hexToRgb(hex)
+    const hsl = rgbToHsl(r, g, b)
+    const [nr, ng, nb] = hslToRgb(hsl.h, Math.max(0.35, Math.min(0.75, hsl.s)), nextDark ? 0.68 : 0.34)
+    return autoPairContrast(bg, rgbToHex(nr, ng, nb) || fallback, 4.5)
+  }
+  const good = adapt(c.good, nextDark ? '#6ec492' : '#256c44')
+  const warn = adapt(c.warn, nextDark ? '#e0ae56' : '#8a590a')
+  const bad = adapt(c.bad, nextDark ? '#f07b72' : '#b42620')
+
+  return { ...cur, dark: nextDark, colors: { bg, surface, raised, line, text, muted, accent, onAccent, good, warn, bad } }
+}
+
 // Deterministic `styles/<id>.jsx` module source generator.
 export function generateStyleSource(id, meta, styleObj) {
   const safeId = slugifyStyleId(id)
@@ -407,12 +517,51 @@ export default function StyleStudio() {
   const [previewKind, setPreviewKind] = useState('home')
   const [name, setName] = useState('Custom Studio')
   const [about, setAbout] = useState('Designed in Style Studio')
-  const [draft, setDraft] = useState(() => mergeStyle(baseRec?.style, { dark: baseRec?.dark ?? true }))
+  const [history, setHistory] = useState(() => ({ past: [], present: mergeStyle(baseRec?.style, { dark: baseRec?.dark ?? true }), future: [] }))
   const [openToken, setOpenToken] = useState('accent')
   const [paletteInput, setPaletteInput] = useState('#141824, #1e2638, #6366f1, #38bdf8, #34d399, #f43f5e')
   const [extractMode, setExtractMode] = useState('auto')
   const [extracted, setExtracted] = useState([])
   const [status, setStatus] = useState('')
+  const [copiedBundle, setCopiedBundle] = useState(false)
+
+  const draft = history.present
+  const canUndo = history.past.length > 0
+  const canRedo = history.future.length > 0
+  const setDraft = updater => {
+    setCopiedBundle(false)
+    setHistory(prev => {
+      const next = typeof updater === 'function' ? updater(prev.present) : updater
+      if (next === prev.present) return prev
+      return { past: [...prev.past.slice(-49), prev.present], present: next, future: [] }
+    })
+  }
+  const undoDraft = () => {
+    if (!canUndo) return
+    setHistory(prev => {
+      if (!prev.past.length) return prev
+      const previous = prev.past[prev.past.length - 1]
+      return { past: prev.past.slice(0, -1), present: previous, future: [prev.present, ...prev.future.slice(0, 49)] }
+    })
+    setStatus('Undid last token change.')
+  }
+  const redoDraft = () => {
+    if (!canRedo) return
+    setHistory(prev => {
+      if (!prev.future.length) return prev
+      const [next, ...rest] = prev.future
+      return { past: [...prev.past.slice(-49), prev.present], present: next, future: rest }
+    })
+    setStatus('Redid token change.')
+  }
+  useKey('mod+z', undoDraft)
+  useKey('mod+shift+z', redoDraft)
+
+  const invertTheme = () => {
+    const target = draft.dark ? 'Light' : 'Dark'
+    setDraft(prev => invertStyleTokens(prev))
+    setStatus(`Inverted to ${target} theme while preserving accent hue and WCAG contrast.`)
+  }
 
   const setColor = (key, hex) => {
     setDraft(prev => {
@@ -479,6 +628,13 @@ export default function StyleStudio() {
 
   const styleId = slugifyStyleId(name)
   const source = useMemo(() => generateStyleSource(styleId, { title: name, about }, draft), [styleId, name, about, draft])
+  const bundle = useMemo(() => buildStyleBundle(styleId, name, source), [styleId, name, source])
+
+  const copyStyleBundle = () => {
+    app.copy(bundle)
+    setCopiedBundle(true)
+    setStatus(`Copied signed // vampi 1 bundle for "${name.trim() || styleId}".`)
+  }
 
   const saveStyle = apply => {
     styles.put(styleId, { title: name.trim() || styleId, about: about.trim() || 'Created in Style Studio', own: true, dark: !!draft.dark, style: draft, source, parts: [] })
@@ -495,6 +651,9 @@ export default function StyleStudio() {
   const textContrast = wcagContrast(draft.colors.text, draft.colors.bg)
   const accentContrast = wcagContrast(draft.colors.onAccent, draft.colors.accent)
   const mutedContrast = wcagContrast(draft.colors.muted, draft.colors.bg)
+  const textGrade = contrastGrade(textContrast)
+  const accentGrade = contrastGrade(accentContrast)
+  const mutedGrade = contrastGrade(mutedContrast)
   const shadowOn = !!draft.card.shadow
   const shadowBlur = draft.card.shadow?.blur ?? 12
   const shadowY = draft.card.shadow?.y ?? 4
@@ -517,9 +676,13 @@ export default function StyleStudio() {
       about="Edit every token live, extract palettes from images or hexes, and save as a Vampi style."
       maxW={1280}
       actions={
-        <Row gap={8} wrap>
+        <Row gap={6} wrap>
           <Button size="sm" kind="quiet" icon="arrow-left" onPress={() => app.open('screens/styles')}>All styles</Button>
-          <Button size="sm" kind="plain" icon="undo" onPress={() => { setDraft(mergeStyle(NIGHT, { dark: true })); setStatus('Reset to Night defaults.') }}>Reset</Button>
+          <Button size="sm" kind="quiet" icon="undo" off={!canUndo} label="Undo token edit" tip="Undo (mod+z)" onPress={undoDraft} />
+          <Button size="sm" kind="quiet" icon="redo" off={!canRedo} label="Redo token edit" tip="Redo (mod+shift+z)" onPress={redoDraft} />
+          <Button size="sm" kind="plain" icon={draft.dark ? 'sun' : 'moon'} onPress={invertTheme}>{draft.dark ? 'Invert Light' : 'Invert Dark'}</Button>
+          <Button size="sm" kind="plain" icon="refresh" onPress={() => { setDraft(mergeStyle(NIGHT, { dark: true })); setStatus('Reset to Night defaults.') }}>Reset</Button>
+          <Button size="sm" kind="plain" icon={copiedBundle ? 'check' : 'copy'} tip="Copy signed // vampi 1 style bundle" onPress={copyStyleBundle}>{copiedBundle ? 'Copied bundle' : 'Copy bundle'}</Button>
           <Button size="sm" kind="plain" icon="eye" onPress={() => saveStyle(false)}>Try</Button>
           <Button size="sm" kind="primary" icon="save" onPress={() => saveStyle(true)}>Save & Apply</Button>
         </Row>
@@ -563,6 +726,7 @@ export default function StyleStudio() {
                 const refBg = key === 'onAccent' ? draft.colors.accent : draft.colors.bg
                 const showContrast = ['text', 'muted', 'onAccent', 'good', 'warn', 'bad'].includes(key) && isHex(hex) && isHex(refBg)
                 const ratio = showContrast ? wcagContrast(hex, refBg) : null
+                const grade = ratio !== null ? contrastGrade(ratio) : null
                 const isOpen = openToken === key
                 return (
                   <Col key={key} w="fill" gap={8} border="line" borders="t" pad={[8, 0, 0, 0]}>
@@ -572,7 +736,12 @@ export default function StyleStudio() {
                         <Text size="sm" weight={600}>{title}</Text>
                         <Text size="xs" color="muted">{desc}</Text>
                       </Col>
-                      {ratio !== null && <Badge tone={ratio >= 4.5 ? 'good' : ratio >= 3 ? 'warn' : 'bad'}>{`${ratio.toFixed(1)}:1`}</Badge>}
+                      {grade && (
+                        <Row w="hug" gap={4}>
+                          <Badge tone={grade.tone}>{grade.grade}</Badge>
+                          <Text size="xs" mono color="muted">{`${ratio.toFixed(1)}:1`}</Text>
+                        </Row>
+                      )}
                       <Text size="xs" mono color="muted">{hex}</Text>
                     </Row>
                     {isOpen && (
@@ -700,9 +869,10 @@ export default function StyleStudio() {
 
           {tab === 'source' && (
             <Card gap={10}>
-              <Row w="fill" gap={8}>
+              <Row w="fill" gap={8} wrap>
                 <Text weight={600} grow>{`styles/${styleId}.jsx`}</Text>
-                <Button size="sm" kind="plain" icon="copy" onPress={() => { app.copy(source); setStatus(`Copied styles/${styleId}.jsx to clipboard.`) }}>Copy source</Button>
+                <Button size="sm" kind="plain" icon="copy" onPress={copyStyleBundle}>Copy // vampi 1 bundle</Button>
+                <Button size="sm" kind="quiet" icon="code" onPress={() => { app.copy(source); setStatus(`Copied styles/${styleId}.jsx to clipboard.`) }}>Copy source</Button>
               </Row>
               <Code text={source} lang="jsx" w="fill" />
             </Card>
@@ -739,21 +909,21 @@ export default function StyleStudio() {
                 <Text size="xs" color="muted">Text / Bg</Text>
                 <Row gap={6}>
                   <Text weight={600} mono>{`${textContrast.toFixed(1)}:1`}</Text>
-                  <Badge tone={textContrast >= 4.5 ? 'good' : 'bad'}>{textContrast >= 7 ? 'AAA' : textContrast >= 4.5 ? 'AA' : 'Low'}</Badge>
+                  <Badge tone={textGrade.tone}>{textGrade.grade}</Badge>
                 </Row>
               </Col>
               <Col pad={10} radius="control" bg="raised" gap={4}>
-                <Text size="xs" color="muted">OnAccent</Text>
+                <Text size="xs" color="muted">OnAccent / Accent</Text>
                 <Row gap={6}>
                   <Text weight={600} mono>{`${accentContrast.toFixed(1)}:1`}</Text>
-                  <Badge tone={accentContrast >= 4.5 ? 'good' : 'bad'}>{accentContrast >= 4.5 ? 'AA' : 'Low'}</Badge>
+                  <Badge tone={accentGrade.tone}>{accentGrade.grade}</Badge>
                 </Row>
               </Col>
               <Col pad={10} radius="control" bg="raised" gap={4}>
                 <Text size="xs" color="muted">Muted / Bg</Text>
                 <Row gap={6}>
                   <Text weight={600} mono>{`${mutedContrast.toFixed(1)}:1`}</Text>
-                  <Badge tone={mutedContrast >= 4.5 ? 'good' : mutedContrast >= 3 ? 'warn' : 'bad'}>{mutedContrast >= 4.5 ? 'AA' : 'Low'}</Badge>
+                  <Badge tone={mutedGrade.tone}>{mutedGrade.grade}</Badge>
                 </Row>
               </Col>
             </Grid>

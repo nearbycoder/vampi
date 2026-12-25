@@ -65,7 +65,7 @@ export function FilterPills({ items, value, onChange }) {
   )
 }
 
-export function GalleryAppCard({ item, w, onInstall, onRemix }) {
+export function GalleryAppCard({ item, w, copied, onInstall, onRemix, onCopyBundle }) {
   const s = useStyle(), h = Math.round(w * 0.62)
   const previewPath = item.installed ? `pages/${item.id}` : item.in_pack ? item.path : ''
   return (
@@ -88,12 +88,13 @@ export function GalleryAppCard({ item, w, onInstall, onRemix }) {
           <Button size="sm" kind="primary" grow icon="download" onPress={() => onInstall(item)}>Install</Button>
         )}
         <Button size="sm" kind="plain" icon="bolt" tip="Install and open an agent chat to customize" onPress={() => onRemix(item)}>Remix</Button>
+        <Button size="sm" kind="quiet" icon={copied ? 'check' : 'copy'} label={`Copy bundle for ${item.title}`} tip={copied ? 'Copied bundle' : 'Copy bundle'} onPress={() => onCopyBundle(item)} />
       </Row>
     </Col>
   )
 }
 
-export function GalleryStyleCard({ item, w, onInstall, onRemix }) {
+export function GalleryStyleCard({ item, w, copied, onInstall, onRemix, onCopyBundle }) {
   const s = useStyle(), h = Math.round(w * 0.56)
   return (
     <Col w={w} gap={10} pad={12} radius="card" bg="surface" border="line" borderW={s.line}>
@@ -114,12 +115,13 @@ export function GalleryStyleCard({ item, w, onInstall, onRemix }) {
           <Button size="sm" kind="primary" grow icon="download" onPress={() => onInstall(item)}>Install</Button>
         )}
         <Button size="sm" kind="plain" icon="bolt" tip="Install and customize with an agent" onPress={() => onRemix(item)}>Remix</Button>
+        <Button size="sm" kind="quiet" icon={copied ? 'check' : 'copy'} label={`Copy bundle for ${item.title}`} tip={copied ? 'Copied bundle' : 'Copy bundle'} onPress={() => onCopyBundle(item)} />
       </Row>
     </Col>
   )
 }
 
-export function RemixModal({ item, kind, onClose }) {
+export function RemixModal({ item, kind, copied, onCopyBundle, onClose }) {
   const s = useStyle(), phone = screen.narrow
   const [prompt, setPrompt] = useState('')
   const run = () => {
@@ -138,7 +140,9 @@ export function RemixModal({ item, kind, onClose }) {
         <Field label="What should the agent customize?" help="Optional — leave blank for smart suggestions.">
           <Input focus lines={3} label="Remix instructions" placeholder={`e.g. Add weekly summary charts and dark mode tweaks to ${item.title}`} value={prompt} onChange={setPrompt} onEnter={run} />
         </Field>
-        <Row w="fill" gap={8} justify="end">
+        <Row w="fill" gap={8} wrap>
+          <Button kind="quiet" icon={copied ? 'check' : 'copy'} onPress={() => onCopyBundle(item)}>{copied ? 'Copied bundle' : 'Copy bundle'}</Button>
+          <Space />
           <Button kind="quiet" onPress={onClose}>Cancel</Button>
           <Button kind="primary" icon="bolt" onPress={run}>Install & Remix</Button>
         </Row>
@@ -209,24 +213,35 @@ export function PublishModal({ pages, onClose }) {
   )
 }
 
+const sortGallery = (list, sortBy) => {
+  const out = [...list]
+  if (sortBy === 'az') out.sort((a, b) => String(a.title || a.id).localeCompare(String(b.title || b.id)))
+  else if (sortBy === 'topic') out.sort((a, b) => String(a.topic || a.tags?.[0] || '').localeCompare(String(b.topic || b.tags?.[0] || '')) || String(a.title || a.id).localeCompare(String(b.title || b.id)))
+  return out
+}
+
 export default function Gallery() {
   const s = useStyle(), phone = screen.narrow, pad = phone ? 16 : 32
   const [tab, setTab] = useState(app.params?.tab === 'styles' ? 'styles' : 'apps')
   const [search, setSearch] = useState('')
+  const [searchFocus, setSearchFocus] = useState(false)
   const [topic, setTopic] = useState('all')
   const [styleTag, setStyleTag] = useState('all')
+  const [installedFilter, setInstalledFilter] = useState('all')
+  const [sortBy, setSortBy] = useState('featured')
+  const [copiedId, setCopiedId] = useState('')
   const [remixing, setRemixing] = useState(null)
   const [showPublish, setShowPublish] = useState(false)
 
   const pages = useRecords('pages', { sort: 'order' })
   const appQuery = useMemo(() => {
-    const q = { sort: 'title', limit: 240 }
+    const q = { limit: 240 }
     if (search.trim()) q.find = search.trim()
     if (topic !== 'all') q.where = { topic }
     return q
   }, [search, topic])
   const styleQuery = useMemo(() => {
-    const q = { sort: 'title', limit: 200 }
+    const q = { limit: 200 }
     if (search.trim()) q.find = search.trim()
     if (styleTag !== 'all') q.where = { tag: styleTag }
     return q
@@ -234,37 +249,104 @@ export default function Gallery() {
 
   const apps = useRecords('gallery_apps', appQuery)
   const styles = useRecords('gallery_styles', styleQuery)
-  const items = tab === 'apps' ? apps : styles
+  const rawItems = tab === 'apps' ? apps : styles
+  const items = useMemo(() => {
+    const narrowed = rawItems.filter(x => installedFilter === 'all' ? true : installedFilter === 'installed' ? !!x.installed : !x.installed)
+    return sortGallery(narrowed, sortBy)
+  }, [rawItems, installedFilter, sortBy])
+
+  const hasFilter = search.trim().length > 0 || installedFilter !== 'all' || (tab === 'apps' ? topic !== 'all' : styleTag !== 'all')
+  const resetFilters = () => {
+    setSearch('')
+    setInstalledFilter('all')
+    setTopic('all')
+    setStyleTag('all')
+    setSearchFocus(false)
+  }
+
+  useKey('/', () => { if (!remixing && !showPublish) setSearchFocus(true) })
+  useKey('escape', () => {
+    if (remixing) setRemixing(null)
+    else if (showPublish) setShowPublish(false)
+    else if (search.trim()) { setSearch(''); setSearchFocus(false) }
+    else if (installedFilter !== 'all') setInstalledFilter('all')
+    else if (tab === 'apps' && topic !== 'all') setTopic('all')
+    else if (tab === 'styles' && styleTag !== 'all') setStyleTag('all')
+    else setSearchFocus(false)
+  })
 
   const installApp = item => app.do('gallery_install', { id: item.id, kind: 'app' })
   const installStyle = item => app.do('gallery_install', { id: item.id, kind: 'style' })
+  const copyItemBundle = item => {
+    setCopiedId(item.id)
+    if (item.bundle) {
+      app.copy(item.bundle)
+      app.notify(`Copied bundle for ${item.title}`)
+      return
+    }
+    app.do('copy_out', tab === 'styles' ? { style: item.id } : { page: item.installed ? item.id : (item.path || item.id) })
+  }
+  const askToBuild = () => {
+    const q = search.trim()
+    if (!q) return
+    const prompt = tab === 'styles'
+      ? `Create a custom Vampi style inspired by "${q}" and preview it live.`
+      : `Build a Vampi mini app for "${q}" that works cleanly on desktop and phone.`
+    app.ask(prompt)
+    app.open('chat', {})
+  }
+  const trimmedSearch = search.trim()
 
   return (
     <Col w="fill" h={screen.height} gap={0}>
-      <Col w="fill" gap={phone ? 12 : 16} pad={[phone ? 14 : 28, pad, 14, pad]}>
+      <Col w="fill" gap={phone ? 12 : 14} pad={[phone ? 14 : 28, pad, 14, pad]}>
         <Row w="fill" gap={12} wrap>
           <Col grow gap={4} minW={200}>
             <Text size={phone ? 22 : 'title'} font="title" weight={s.weights.title} leading={1.15}>Gallery</Text>
-            <Text size="sm" color="muted">{tab === 'apps' ? `${count(apps.length, 'app')} ready to install or remix` : `${count(styles.length, 'style')} to transform Vampi`}</Text>
+            <Text size="sm" color="muted">{tab === 'apps' ? `${count(items.length, 'app')} ready to install or remix` : `${count(items.length, 'style')} to transform Vampi`}</Text>
           </Col>
           <Row gap={8} wrap>
-            <Choice value={tab} onChange={v => { setTab(v); setSearch('') }} options={[{ value: 'apps', label: 'Apps' }, { value: 'styles', label: 'Styles' }]} />
+            <Choice value={tab} onChange={v => { setTab(v); setSearch(''); setSearchFocus(false) }} options={[{ value: 'apps', label: 'Apps' }, { value: 'styles', label: 'Styles' }]} />
             <Button icon="upload" onPress={() => setShowPublish(true)}>Share / Publish</Button>
           </Row>
         </Row>
-        <Row w="fill" gap={10}>
-          <Input grow icon="search" label="Search gallery" placeholder={tab === 'apps' ? 'Search mini apps by name, topic, or tag...' : 'Search styles by mood, color, or tag...'} value={search} onChange={setSearch} />
-          {search.trim().length > 0 && <Button kind="quiet" onPress={() => setSearch('')}>Clear</Button>}
+        <Row w="fill" gap={8} wrap>
+          <Input grow icon="search" focus={searchFocus} label="Search gallery" placeholder={tab === 'apps' ? 'Search mini apps by name, topic, or tag...' : 'Search styles by mood, color, or tag...'} value={search} onChange={setSearch} end={!phone && !search ? <Kbd plain>/</Kbd> : undefined} />
+          {trimmedSearch.length > 0 && <Button kind="quiet" onPress={() => { setSearch(''); setSearchFocus(false) }}>Clear</Button>}
+        </Row>
+        <Row w="fill" gap={8} wrap>
+          <Choice size="sm" value={installedFilter} onChange={setInstalledFilter} options={[
+            { value: 'all', label: 'All' },
+            { value: 'installed', label: 'Installed' },
+            { value: 'available', label: 'Not installed' },
+          ]} />
+          <Space />
+          <Select value={sortBy} onChange={setSortBy} label="Sort gallery" options={[
+            { value: 'featured', label: 'Featured' },
+            { value: 'az', label: 'A–Z' },
+            { value: 'topic', label: 'Topic' },
+          ]} />
         </Row>
         {tab === 'apps' ? <FilterPills items={APP_TOPICS} value={topic} onChange={setTopic} /> : <FilterPills items={STYLE_TAGS} value={styleTag} onChange={setStyleTag} />}
       </Col>
       {items.length === 0 ? (
         <Col w="fill" grow align="center" justify="center" pad={32}>
-          <Empty icon="search" title="No matches in the gallery">Try a different search word or switch filter pills.</Empty>
+          <Empty
+            icon="search"
+            title={trimmedSearch ? `No matches for "${trimmedSearch}"` : 'No matches in the gallery'}
+            action={
+              <Row gap={8} wrap justify="center">
+                {trimmedSearch && <Button kind="primary" icon="bolt" onPress={askToBuild}>{`Ask an agent to build '${trimmedSearch}'`}</Button>}
+                {hasFilter && <Button kind="quiet" onPress={resetFilters}>Clear filters</Button>}
+              </Row>
+            }
+          >
+            {trimmedSearch ? 'Have an agent create it from scratch, or adjust your active filters.' : 'Try a different filter pill or switch between All, Installed, and Not installed.'}
+          </Empty>
         </Col>
       ) : (
         <Tiles
-          key={`${tab}-${topic}-${styleTag}-${search}`}
+          key={`${tab}-${topic}-${styleTag}-${installedFilter}-${sortBy}-${search}`}
           count={items.length}
           w={screen.width}
           pad={pad}
@@ -275,12 +357,12 @@ export default function Gallery() {
             const x = items[i]
             if (!x) return null
             return tab === 'apps'
-              ? <GalleryAppCard key={x.id} item={x} w={w} onInstall={installApp} onRemix={it => setRemixing(it)} />
-              : <GalleryStyleCard key={x.id} item={x} w={w} onInstall={installStyle} onRemix={it => setRemixing(it)} />
+              ? <GalleryAppCard key={x.id} item={x} w={w} copied={copiedId === x.id} onInstall={installApp} onRemix={it => setRemixing(it)} onCopyBundle={copyItemBundle} />
+              : <GalleryStyleCard key={x.id} item={x} w={w} copied={copiedId === x.id} onInstall={installStyle} onRemix={it => setRemixing(it)} onCopyBundle={copyItemBundle} />
           }}
         />
       )}
-      {remixing && <RemixModal item={remixing} kind={tab} onClose={() => setRemixing(null)} />}
+      {remixing && <RemixModal item={remixing} kind={tab} copied={copiedId === remixing.id} onCopyBundle={copyItemBundle} onClose={() => setRemixing(null)} />}
       {showPublish && <PublishModal pages={pages} onClose={() => setShowPublish(false)} />}
     </Col>
   )
