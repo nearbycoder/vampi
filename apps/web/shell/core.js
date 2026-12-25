@@ -35,6 +35,7 @@ export class Core extends Sheet {
   help() { this.happens(6) }
   pasted(text) { return this.happens(7, text) }
   unread() { this.happens(8) }
+  scanned(result) { this.happens(9, typeof result === 'string' ? result : JSON.stringify(result)) }
 
   key(name, shift, mod, real) { const n = this.put(name); return !!this.e.key_sheet(this.h, shift ? 1 : 0, mod ? 1 : 0, real ? 1 : 0, this.ptr, n, performance.now()) }
   released(name) { const n = this.put(name); return !!this.e.released_sheet(this.h, this.ptr, n, performance.now()) }

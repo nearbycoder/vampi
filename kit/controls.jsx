@@ -259,3 +259,20 @@ export function Stars({ value = 0, onChange, size = 16, of = 5 }) {
     </Row>
   )
 }
+
+// Requests a photo, barcode, or document scan after a press and hands the result to `onScan`.
+export function Camera({ mode = 'photo', onScan, label, icon = 'camera', kind = 'plain', size = 'md', wide, off, children, ...rest }) {
+  const last = useRecord('scans', 'last')
+  const seen = useRef(last?.seq ?? 0)
+  useEffect(() => {
+    if (last && last.seq && last.seq !== seen.current && (!last.mode || last.mode === mode)) {
+      seen.current = last.seq
+      onScan?.(last)
+    }
+  }, [last?.seq])
+  const title = children ?? label ?? (mode === 'barcode' ? 'Scan barcode' : mode === 'document' ? 'Scan document' : 'Take photo')
+  return (
+    <Button kind={kind} size={size} icon={icon} wide={wide} off={off} label={label ?? (typeof title === 'string' ? title : 'Camera')}
+      onPress={() => app.scan(mode)} {...rest}>{title}</Button>
+  )
+}

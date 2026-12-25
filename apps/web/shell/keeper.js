@@ -2,7 +2,7 @@
 // over https or from the same machine. Everything but these files goes to the network as it always did.
 const BUILD = 'BUILD' // scripts/build-web.sh puts a sum of all files here: a new build is another cache.
 const near = /^(localhost|127\.|\[::1\])/.test(location.hostname)
-const FILES = ['./', 'manifest.json', 'shell.css', 'client.js', 'core.js', 'view.js', 'sheet.js', 'faces.js', 'icons.txt', 'icon.svg', near ? 'core.wasm' : 'core.wasm.gz']
+const FILES = ['./', 'manifest.json', 'shell.css', 'client.js', 'core.js', 'camera.js', 'view.js', 'sheet.js', 'faces.js', 'icons.txt', 'icon.svg', near ? 'core.wasm' : 'core.wasm.gz']
 const base = new URL('./', location.href).href
 
 const FONT = /^fonts\/[\w-]+\.woff2$/

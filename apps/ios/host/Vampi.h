@@ -11,7 +11,7 @@
 
 // Match apps/android/shell/shell.blood and host.blood.
 enum { TELL_AWAKE = 1, TELL_ASLEEP, TELL_LINK, TELL_BACK, TELL_ENTER, TELL_PASTED, TELL_PICKED, TELL_ONLINE, TELL_PLACE, TELL_READER,
-    TELL_PRESS, TELL_SURFACE, TELL_HELP, TELL_AGAIN, TELL_TURN, TELL_KEEP, TELL_AWAY, TELL_UP, TELL_UNREAD };
+    TELL_PRESS, TELL_SURFACE, TELL_HELP, TELL_AGAIN, TELL_TURN, TELL_KEEP, TELL_AWAY, TELL_UP, TELL_UNREAD, TELL_SCANNED, TELL_SHARE };
 enum { MOVE = 0, DOWN, UP, CANCEL };
 enum { MANY = 1, SECRET = 2, SENDS = 4, NUMBER = 8, EMAIL = 16, LINK = 32, PHONE = 64, SEARCH = 128 };
 enum { SHIFT = 1, FAR = 2, MOD = 4 };
@@ -49,10 +49,14 @@ static inline void after(dispatch_block_t work) { dispatch_async(dispatch_get_ma
 - (void)fit;
 - (void)names:(NSData *)marks;
 - (BOOL)take:(NSSet<UIPress *> *)presses;
+- (void)lift:(NSSet<UIPress *> *)presses;
+- (void)releaseKeys;
 @end
 
 extern __weak VampiScreen *screen;
 
 UIViewController *vampiPicker(NSString *sort, NSString *value);
+UIViewController *vampiScanner(NSString *mode);
 void vampiPicture(uint32_t number, uint32_t most, NSString *address);
 void vampiPictureDrop(uint32_t number);
+void vampiConsumeSharedInbox(void);

@@ -2,6 +2,7 @@
 // the address, the clipboard, and the picture on the screen, which is view.js. What anything means is decided in the core.
 import { Core } from './core.js'
 import { View } from './view.js'
+import { openScanner } from './camera.js'
 
 // Keeping. IndexedDB, or this page alone where a browser forbids it, or where the page around it brought `kept` itself.
 const Store = {
@@ -106,6 +107,7 @@ class Client extends View {
       else history.replaceState({ i }, '', to)
     },
     focus({ node }) { this.ring = true; this.readFields(); this.placeFields(); this.focusOn(node); this.ring = false },
+    scan({ mode }) { openScanner(mode).then(res => { this.core.scanned(res); this.after() }) },
   }
 }
 

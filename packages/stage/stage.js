@@ -148,7 +148,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useWindowButtons: hook((_, share = 1) => { need(); if (!share || still || place || !engine.shell) return NONE; leads.set(frame, share); return buttons }),
   }
   const act = (name, ...args) => { acts.push({ app: name, args }); state.dirty = true }
-  const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => { if (!wired) return act('ask', text, o); const chat = o?.chat ?? fresh(); act('ask', text, { ...o, chat }); prompted(String(text), chat, o ?? {}); return chat }, copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => engine.hosted && a[0] && typeof a[0] === 'object' ? act('do', '', a[0]) : act('do', ...a), setStyle: s => act('setStyle', s), ...app }
+  const appApi = { page: { id: page, title: '' }, params: {}, pages: [], person: 'You', open: (id, params) => act('open', id, params), back: () => act('back'), ask: (text, o) => { if (!wired) return act('ask', text, o); const chat = o?.chat ?? fresh(); act('ask', text, { ...o, chat }); prompted(String(text), chat, o ?? {}); return chat }, copy: t => act('copy', t), link: u => act('link', u), notify: t => act('notify', t), do: (...a) => engine.hosted && a[0] && typeof a[0] === 'object' ? act('do', '', a[0]) : act('do', ...a), setStyle: s => act('setStyle', s), scan: (mode = 'photo', opts) => act('do', 'scan', { mode: String(mode || 'photo'), ...(opts && typeof opts === 'object' ? opts : {}) }), ...app }
   const pad = n => String(n).padStart(2, '0'), dayOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
   // Dates are as in JavaScript: `getHours` and `today` are in the person's own time zone.
   const box = {
@@ -493,7 +493,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   // changed since, `layers`, lies over them until the server says that its rows have it, or refuses it.
   // Two components that ask the same thing share a question. Docs: docs/WIRE.md.
   let wired = false, names = 0, turn = 0, look = null
-  const LOCAL = set('session environments notices pasted'), PIECE = 60
+  const LOCAL = set('session environments notices pasted scans conflicts'), PIECE = 60
   const questions = new Map(), named = new Map(), layers = []
   const fresh = () => `n${engine.mark ?? ''}${(++uid).toString(36)}`
   const parted = k => { const at = k.lastIndexOf('/'); return [k.slice(0, at), k.slice(at + 1)] }
@@ -775,6 +775,10 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     },
     // What the acts taken so far belong to.
     stepped(n) { for (const l of layers) if (!l.step) l.step = n },
+    // Offline outbox: restore pending optimistic layers after restart, claim them on replay, or drop on Keep Server.
+    overlay(list) { for (const l of list ?? []) { layers.push({ step: l.step ?? 0, what: l.what, kind: l.kind, id: l.id, fields: l.fields }); bump(l.kind) } state.dirty = true },
+    claim(kind, id, step) { for (const l of layers) if (!l.step && l.kind === kind && l.id === id) l.step = step },
+    unlayer(kind, id) { for (let i = layers.length - 1; i >= 0; i--) if (layers[i].kind === kind && layers[i].id === id) layers.splice(i, 1); bump(kind); state.dirty = true },
     // The server forgot what it told this client: rows stay on the screen until they come anew. All that is asked, by name.
     again() { const o = {}; for (const a of named.values()) { a.old = true; a.known?.clear(); o[a.name] = a.want } return o },
     // What to ask the server for, and what not any more, as the last draw has it. Nothing when that is the same.

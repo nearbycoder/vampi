@@ -243,6 +243,12 @@ public final class VampiActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) { return Keys.take(this, event) || super.dispatchKeyEvent(event); }
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (Scanner.onResult(this, requestCode, resultCode, data)) return;
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
     // --- Links ---
 
     @Override
@@ -252,8 +258,20 @@ public final class VampiActivity extends Activity {
     }
 
     private void take(Intent intent) {
-        if (intent == null || intent.getData() == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        if (intent == null) return;
         if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (shared != null && !shared.isEmpty()) {
+                try {
+                    String type = shared.startsWith("http://") || shared.startsWith("https://") ? "url" : "text";
+                    String json = new JSONObject().put("type", type).put("url".equals(type) ? "url" : "text", shared).toString();
+                    root.post(() -> { if (Host.app == this) Host.tell(Host.TELL_SHARE, json); });
+                } catch (JSONException ignored) {}
+            }
+            return;
+        }
+        if (intent.getData() == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         String link = intent.getDataString();
         root.post(() -> { if (Host.app == this) Host.tell(Host.TELL_LINK, link); });
     }

@@ -69,6 +69,8 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t n, c
     [self addSubview:_field];
     UIScreenEdgePanGestureRecognizer *back = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(back:)];
     back.edges = UIRectEdgeLeft;
+    back.delaysTouchesBegan = NO;
+    back.cancelsTouchesInView = YES;
     [self addGestureRecognizer:back];
     [self addGestureRecognizer:[[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(hover:)]];
     UIPanGestureRecognizer *wheel = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(wheel:)];
@@ -84,7 +86,7 @@ uint64_t blood_ui_a11y_update(uint64_t h, const UiA11yNode *nodes, uint64_t n, c
     [news addObserver:self selector:@selector(fit) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
     for (NSNotificationName name in @[UIAccessibilityVoiceOverStatusDidChangeNotification, UIAccessibilitySwitchControlStatusDidChangeNotification])
         [news addObserver:self selector:@selector(reads) name:name object:nil];
-    [self registerForTraitChanges:@[UITraitPreferredContentSizeCategory.class] withAction:@selector(fit)];
+    [self registerForTraitChanges:@[UITraitPreferredContentSizeCategory.class, UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class, UITraitDisplayScale.class] withAction:@selector(fit)];
     return self;
 }
 - (void)close {
@@ -292,6 +294,11 @@ static NSString *named(UIKeyboardHIDUsage code) {
         if (vampiTell(TELL_UP, name)) [self soon];
     }
 }
+- (void)releaseKeys {
+    if (!_keys.count) return;
+    [_keys removeAllObjects];
+    if (vampiTell(TELL_UP, @"")) [self soon];
+}
 - (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { [self lift:presses]; [super pressesEnded:presses withEvent:event]; }
 - (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { [self lift:presses]; [super pressesCancelled:presses withEvent:event]; }
 
@@ -308,21 +315,30 @@ static NSString *named(UIKeyboardHIDUsage code) {
     for (NSDictionary *of in all) {
         NSString *key = of[@"key"], *role = of[@"role"], *value = of[@"value"];
         NSArray<NSNumber *> *at = of[@"at"];
+        if (!key.length || at.count < 4) continue;
         VampiMark *mark = _marks[key];
         if (!mark) { mark = [[VampiMark alloc] initWithAccessibilityContainer:self]; other = YES; }
-        BOOL off = [of[@"off"] boolValue], button = [role isEqualToString:@"button"], field = [role isEqualToString:@"field"];
+        BOOL off = [of[@"off"] boolValue], button = [role isEqualToString:@"button"], field = [role isEqualToString:@"field"], heading = [role isEqualToString:@"heading"];
         mark.key = key;
         mark.acts = !off && (button || field);
         mark.accessibilityLabel = of[@"name"];
         mark.accessibilityValue = value;
         mark.accessibilityHint = field ? @"Text field" : nil;
-        mark.accessibilityTraits = (button ? UIAccessibilityTraitButton : [role isEqualToString:@"image"] ? UIAccessibilityTraitImage : field ? UIAccessibilityTraitNone : UIAccessibilityTraitStaticText)
-            | (off ? UIAccessibilityTraitNotEnabled : UIAccessibilityTraitNone);
-        mark.accessibilityFrameInContainerSpace = CGRectMake(at[0].doubleValue * self.larger, at[1].doubleValue * self.larger, at[2].doubleValue * self.larger, at[3].doubleValue * self.larger);
+        UIAccessibilityTraits traits = button ? UIAccessibilityTraitButton
+            : [role isEqualToString:@"image"] ? UIAccessibilityTraitImage
+            : heading ? UIAccessibilityTraitHeader
+            : field ? UIAccessibilityTraitNone
+            : UIAccessibilityTraitStaticText;
+        mark.accessibilityTraits = traits | (off ? UIAccessibilityTraitNotEnabled : UIAccessibilityTraitNone);
+        CGRect frame = CGRectMake(at[0].doubleValue * self.larger, at[1].doubleValue * self.larger, at[2].doubleValue * self.larger, at[3].doubleValue * self.larger);
+        CGRect clipped = CGRectIntersection(frame, self.bounds);
+        mark.accessibilityFrameInContainerSpace = CGRectIsNull(clipped) ? frame : clipped;
         next[key] = mark;
         [order addObject:mark];
     }
     _marks = next;
+    self.isAccessibilityElement = NO;
+    self.accessibilityContainerType = order.count ? UIAccessibilityContainerTypeSemanticGroup : UIAccessibilityContainerTypeNone;
     self.accessibilityElements = order;
     if (other) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, nil);
 }

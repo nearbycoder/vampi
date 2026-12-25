@@ -46,6 +46,9 @@
     self.autocorrectionType = words ? UITextAutocorrectionTypeDefault : UITextAutocorrectionTypeNo;
     self.spellCheckingType = words ? UITextSpellCheckingTypeDefault : UITextSpellCheckingTypeNo;
     self.autocapitalizationType = words ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone;
+    self.smartInsertDeleteType = secret ? UITextSmartInsertDeleteTypeNo : UITextSmartInsertDeleteTypeDefault;
+    if (@available(iOS 17.0, *)) self.inlinePredictionType = secret ? UITextInlinePredictionTypeNo : UITextInlinePredictionTypeDefault;
+    self.passwordRules = nil;
     self.returnKeyType = self.many ? UIReturnKeyDefault : kind & SEARCH ? UIReturnKeySearch : kind & SENDS ? UIReturnKeyGo : UIReturnKeyDone;
     if (self.isFirstResponder) [self reloadInputViews];
 }
@@ -112,6 +115,8 @@
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { if (![screen take:presses]) [super pressesBegan:presses withEvent:event]; }
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { [screen lift:presses]; [super pressesEnded:presses withEvent:event]; }
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event { [screen lift:presses]; [super pressesCancelled:presses withEvent:event]; }
 
 // --- The menu for what is chosen ---
 

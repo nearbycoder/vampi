@@ -1,0 +1,424 @@
+/// Tests for offline-first outbox, restart persistence, ordered replay, 3-way conflict detection & resolution,
+/// and the `<Camera>` / `app.scan(mode)` + share-sheet contract.
+namespace vampi_client.core
+
+priv fn off_so(yes: bool, what: str) needs { std.sys.Stdio } { if !yes { std.sys.Stdio.eprintln("instead: $what") }; assert yes }
+
+priv const OFF_WALL: f64 = 1_790_000_000_000.0
+priv const OFF_FRAME: str = r#"export default function Shell() { const n = useRecords('notices'); return <Col w="fill" h="fill"><Text>{`frame ${app.page.id} ${n.map(x => x.text).join(',')}`}</Text><Outlet /></Col> }"#
+
+priv struct OffFake {
+    core: Core
+    now: f64 = 1000.0
+    kept: Map<str, str> = Map.new<str, str>()
+    line: u64 = 0
+    posts: Vec<(u64, str)> = []
+    gets: Vec<(u64, str)> = []
+    pairs: Vec<(u64, str)> = []
+    scans: Vec<str> = []
+    event: u64 = 100
+}
+
+priv fn off_fake() -> Result<OffFake, stage.Trouble> {
+    let c = Core.new(Device { seed: 91, name: "OfflineTest", from: "http://home.test:1897", fields: true }, 1000.0, OFF_WALL)?
+    c.size(1000.0, 700.0, 1.0, [0.0, 0.0, 0.0, 0.0])
+    .Ok(OffFake { core: move c })
+}
+
+priv fn OffFake.obey(mut f: OffFake) {
+    for _ in 0..6 {
+        let all = f.core.orders()
+        if all.len() == 0 { return }
+        for o in all {
+            match o {
+                .Keep { name, text, secret: _ } => { if text.len() == 0 { let _ = f.kept.remove(name) } else { f.kept.insert(name.clone(), text.clone()) } }
+                .Read { names } => { let l: Vec<(str, str)> = []; for n in names { if f.kept.lookup(n) is .Some(t) { l.push((n.clone(), t)) } }; f.core.came(l) }
+                .Listen { line, url: _, token: _ } => { f.line = line }
+                .Hush { line } => if line == f.line { f.line = 0 }
+                .Send { n, url, token: _, body } => {
+                    if url.ends_with("/api/pair") { f.pairs.push((n, body.clone())) }
+                    else if body.len() == 0 { f.gets.push((n, url.clone())) }
+                    else if !body.contains("\"seen\"") { f.posts.push((n, body.clone())) }
+                }
+                .Scan { mode } => f.scans.push(mode.clone())
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn OffFake.pass(mut f: OffFake, ms: f64) {
+    let end = f.now + ms
+    for _ in 0..200 {
+        f.obey()
+        let wait = f.core.paint(f.now, { w => w.len().to_f32() * 0.6 })
+        f.obey()
+        if f.now >= end { return }
+        f.now = if wait >= 0.0 { std.num.min<f64>(f.now + std.num.max<f64>(wait, 16.0), end) } else { end }
+    }
+}
+
+priv fn OffFake.say(mut f: OffFake, event: str, data: str) {
+    f.event += 1
+    let text = "event: $event\nid: ${f.event}\ndata: $data\n\n"
+    let bytes = std.bytes.of_str(text)
+    f.core.heard(f.line, bytes.view_of(), f.now)
+}
+
+priv fn OffFake.news(mut f: OffFake, data: str) { f.say("news", data); f.pass(0.0) }
+
+priv fn OffFake.meet(mut f: OffFake) {
+    f.pass(0.0)
+    let l = std.mem.replace(mut f.gets, [])
+    for (n, _) in l { f.core.answered(n, 200, r#"{"id":"e1","name":"Studio","version":"1","protocol":2}"#, f.now) }
+    f.pass(0.0)
+    f.core.opened(f.line, f.now)
+}
+
+priv fn OffFake.posted(mut f: OffFake) -> str {
+    let out = ""
+    for _ in 0..5 {
+        let l = std.mem.replace(mut f.posts, [])
+        if l.len() == 0 { break }
+        for (n, body) in l { out.push(body); out.push("\n"); f.core.answered(n, 200, "{\"refused\":[]}", f.now) }
+        f.pass(0.0)
+    }
+    out
+}
+
+priv fn OffFake.words(f: OffFake) -> str {
+    let out = ""
+    for i in 0..f.core.sheet.tree.nodes.len() {
+        let n = f.core.sheet.tree.nodes[i]
+        if n.kind is .Text | .Trusted { out.push(std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.text))); out.push("|") }
+    }
+    out
+}
+
+priv fn OffFake.press(mut f: OffFake, label: str) needs { std.sys.Stdio } {
+    for i in 0..f.core.sheet.tree.nodes.len() {
+        let n = f.core.sheet.tree.nodes[i]
+        if std.text.from_utf8_lossy(f.core.sheet.tree.text_of(n.label)) != label { continue }
+        let b = f.core.sheet.where_is(i)
+        let _ = f.core.point(.Move, b.x + 5.0, b.y + 5.0, false, true, f.now)
+        let _ = f.core.point(.Down, b.x + 5.0, b.y + 5.0, false, true, f.now)
+        let _ = f.core.point(.Up, b.x + 5.0, b.y + 5.0, false, true, f.now)
+        f.pass(20.0)
+        return
+    }
+    off_so(false, "nothing called $label in ${f.words()}")
+}
+
+priv fn off_modules(l: Vec<(str, str)>) -> str {
+    let paths: Vec<str> = []
+    let sources: Vec<str> = []
+    for (path, source) in l {
+        let hash = "h${std.hash.fnv1a(std.bytes.of_str(source).view_of())}"
+        paths.push("${q(path)}:${q(hash)}")
+        sources.push("${q(hash)}:${q(source)}")
+    }
+    "\"modules\":{\"paths\":{${joined(paths)}},\"gone\":[],\"sources\":{${joined(sources)}}}"
+}
+
+priv fn off_asked_as(posts: str, word: str) -> str {
+    for post in posts.split("\n") {
+        let w = field_in(post, "want")
+        for (n, c) in fields_of(w) { if w[c.from..c.to].contains(word) { return n.clone() } }
+    }
+    ""
+}
+
+test "3-way conflict detection merges disjoint edits and flags overlapping edits" {
+    let base = r#"{"id":"c1","title":"Draft","done":false,"priority":1}"#
+    let remote_same = r#"{"id":"c1","title":"Draft","done":true,"priority":1}"#
+    let local_disjoint = r#"{"title":"My title"}"#
+
+    // Server changed `done`, local changed `title` -> clean auto-merge, no conflict.
+    let ok = detect_conflict(base, remote_same, local_disjoint, .Put)
+    assert !ok.conflict
+    assert ok.fields.len() == 0
+    assert field_in(ok.merged, "title") == "\"My title\""
+    assert field_in(ok.merged, "done") == "true"
+
+    // Both changed `title` to different values -> conflict on `title`, non-conflicting `done` preserved in merged.
+    let remote_conflict = r#"{"id":"c1","title":"Server title","done":true,"priority":1}"#
+    let bad = detect_conflict(base, remote_conflict, local_disjoint, .Put)
+    assert bad.conflict
+    assert bad.fields.len() == 1 && bad.fields[0] == "title"
+    assert field_in(bad.merged, "title") == "\"My title\""
+    assert field_in(bad.merged, "done") == "true"
+
+    // Both changed `title` to the exact same value -> no conflict.
+    let same = detect_conflict(base, remote_conflict, r#"{"title":"Server title"}"#, .Put)
+    assert !same.conflict
+
+    // Server deleted record while edited offline -> conflict on `_deleted`.
+    let gone = detect_conflict(base, "null", local_disjoint, .Put)
+    assert gone.conflict && gone.fields.len() == 1 && gone.fields[0] == "_deleted"
+
+    // Remove vs untouched server -> clean; remove vs modified server -> conflict.
+    let del_ok = detect_conflict(base, base, "{}", .Remove)
+    assert !del_ok.conflict
+    let del_bad = detect_conflict(base, remote_conflict, "{}", .Remove)
+    assert del_bad.conflict && del_bad.fields.contains("title") && del_bad.fields.contains("done")
+}
+
+test "outbox coalesces mutations on the same record and preserves original base" {
+    let ob = Outbox {}
+    ob.remember_row("e1", "cards", "c1", r#"{"id":"c1","title":"Base","n":1}"#)
+
+    // Two puts coalesce and keep original base.
+    let id1 = ob.enqueue_change("e1", .Put, "cards", "c1", r#"{"title":"Edit 1"}"#, true, 100.0)
+    let id2 = ob.enqueue_change("e1", .Put, "cards", "c1", r#"{"n":2}"#, true, 200.0)
+    assert id1 == id2
+    assert ob.items.len() == 1
+    assert field_in(ob.items[0].fields, "title") == "\"Edit 1\""
+    assert field_in(ob.items[0].fields, "n") == "2"
+    assert field_in(ob.items[0].base, "title") == "\"Base\""
+
+    // Add followed by put stays Add; followed by remove cancels out cleanly.
+    let _ = ob.enqueue_change("e1", .Add, "cards", "c2", r#"{"title":"Temp"}"#, true, 300.0)
+    let _ = ob.enqueue_change("e1", .Put, "cards", "c2", r#"{"n":5}"#, true, 310.0)
+    assert ob.items.len() == 2 && ob.items[1].op is .Add
+    assert field_in(ob.items[1].fields, "n") == "5"
+    let _ = ob.enqueue_change("e1", .Remove, "cards", "c2", "{}", true, 320.0)
+    assert ob.items.len() == 1
+}
+
+test "outbox serializes and restores queued mutations, prompts, and conflicts across restarts" {
+    let ob = Outbox {}
+    ob.remember_row("e1", "cards", "c1", r#"{"id":"c1","title":"Orig"}"#)
+    let _ = ob.enqueue_change("e1", .Put, "cards", "c1", r#"{"title":"Offline edit"}"#, true, 1000.0)
+    let _ = ob.enqueue_ask("e1", "Summarize cards", r#"{"chat":"ch1"}"#, "", true, 1100.0)
+    // Simulate a conflict on another item.
+    ob.remember_row("e1", "cards", "c9", r#"{"id":"c9","title":"Base 9"}"#)
+    let _ = ob.enqueue_change("e1", .Put, "cards", "c9", r#"{"title":"Mine 9"}"#, true, 1200.0)
+    ob.remember_row("e1", "cards", "c9", r#"{"id":"c9","title":"Server 9"}"#)
+    let (_, nconf) = ob.evaluate_replay("e1", 2000.0, true)
+    assert nconf == 1
+    assert ob.conflict_count("e1") == 1
+
+    let saved = ob.serialize("e1")
+    assert saved.len() > 0
+
+    let ob2 = Outbox {}
+    ob2.deserialize("e1", saved)
+    assert ob2.items.len() == 3
+    assert ob2.pending_count("e1") == 2
+    assert ob2.conflict_count("e1") == 1
+    assert ob2.items[0].kind == "cards" && ob2.items[0].rec_id == "c1"
+    assert ob2.items[1].op is .Ask && ob2.items[1].prompt == "Summarize cards"
+    assert ob2.conflicts[0].rec_id == "c9" && ob2.conflicts[0].fields.contains("title")
+}
+
+priv const OFFLINE_PAGE: str = r#"export const page = { title: 'Board', icon: 'board', about: 'Offline test' }
+export default function Board() {
+  const cards = useRecords('cards', { sort: 'n' })
+  const here = useRecord('session', 'this')
+  const conflicts = useRecords('conflicts')
+  return (
+    <Col w="fill" pad={20} gap={8}>
+      <Row w={120} h={36} label="edit" onPress={() => cards.put('c1', { title: 'Mine' })}><Text>edit</Text></Row>
+      <Row w={120} h={36} label="add" onPress={() => cards.add({ id: 'c2', title: 'New', n: 2 })}><Text>add</Text></Row>
+      <Row w={120} h={36} label="del" onPress={() => cards.remove('c3')}><Text>del</Text></Row>
+      <Row w={120} h={36} label="ask" onPress={() => app.ask('Help offline', { chat: 'ch1' })}><Text>ask</Text></Row>
+      <Row w={120} h={36} label="keep_mine" onPress={() => conflicts[0] && app.do('resolve_conflict', { id: conflicts[0].id, choice: 'mine' })}><Text>keep_mine</Text></Row>
+      <Row w={120} h={36} label="keep_server" onPress={() => conflicts[0] && app.do('resolve_conflict', { id: conflicts[0].id, choice: 'server' })}><Text>keep_server</Text></Row>
+      <Row w={120} h={36} label="merge" onPress={() => conflicts[0] && app.do('resolve_conflict', { id: conflicts[0].id, choice: 'merge' })}><Text>merge</Text></Row>
+      <Text>{`cards ${cards.map(c => c.title).join(',')} | pending ${here?.pending ?? 0} | conflicts ${conflicts.length}`}</Text>
+    </Col>
+  )
+}"#
+
+priv fn start_offline_page() -> Result<(OffFake, str), stage.Trouble> {
+    let f = off_fake()?
+    f.core.start("pair=ABCD-EFGH")
+    f.pass(0.0)
+    let (n, _) = f.pairs[0].clone()
+    f.pairs = []
+    f.core.answered(n, 200, r#"{"token":"secret","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+    f.meet()
+    f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+    f.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"board\",\"path\":\"pages/board\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${off_modules([("screens/shell", OFF_FRAME), ("pages/board", OFFLINE_PAGE)])}}")
+    f.pass(500.0)
+    let qname = off_asked_as(f.posted(), "cards")
+    f.news("{\"rows\":[{\"q\":\"$qname\",\"rows\":[{\"id\":\"c1\",\"title\":\"Alpha\",\"done\":false,\"n\":1},{\"id\":\"c3\",\"title\":\"Gamma\",\"n\":3}],\"count\":2}]}")
+    f.pass(20.0)
+    .Ok((move f, qname))
+}
+
+test "offline mutations and queued prompts survive restart and replay in order on reconnect" {
+    provide { std.sys.SystemStdio } {
+        let (f, qname) = start_offline_page()?
+        off_so(f.words().contains("cards Alpha,Gamma | pending 0 | conflicts 0"), f.words())
+
+        // Go offline.
+        f.core.dropped(f.line, 0, f.now)
+        f.line = 0
+        f.pass(4000.0)
+        assert f.core.lines[0].link is .Reconnecting
+
+        // Make offline edits (put, add, remove) and queue a chat prompt.
+        f.press("edit")
+        f.press("add")
+        f.press("del")
+        f.press("ask")
+        f.pass(2000.0)
+        off_so(f.words().contains("cards Mine,New | pending 4 | conflicts 0"), f.words())
+        let saved_outbox = f.kept.lookup("outbox.e1") ?? ""
+        off_so(saved_outbox.contains("Mine") && saved_outbox.contains("Help offline"), saved_outbox)
+
+        // Restart client from persisted storage while offline and verify optimistic updates survive.
+        let g = off_fake()?
+        g.kept = f.kept.clone()
+        g.now = f.now + 5000.0
+        g.core.start("")
+        g.pass(500.0)
+        off_so(g.words().contains("cards Mine,New | pending 4 | conflicts 0"), g.words())
+
+        // Reconnect and send matching (non-conflicting) server rows -> all 4 replay in FIFO order!
+        g.meet()
+        g.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        g.news("{\"done\":0}")
+        g.pass(20.0)
+        let q2 = off_asked_as(g.posted(), "cards")
+        off_so(q2.len() > 0, "expected cards query after reconnect")
+        g.news("{\"rows\":[{\"q\":\"$q2\",\"rows\":[{\"id\":\"c1\",\"title\":\"Alpha\",\"done\":false,\"n\":1},{\"id\":\"c3\",\"title\":\"Gamma\",\"n\":3}],\"count\":2}]}")
+        g.pass(50.0)
+        let replayed = g.posted()
+        off_so(replayed.contains("\"put\":\"cards\"") && replayed.contains("\"add\":\"cards\"") && replayed.contains("\"del\":\"cards\"") && replayed.contains("\"ask\":\"Help offline\""), replayed)
+        // Check ordering: put before add before del before ask.
+        let i_put = replayed.find("\"put\":\"cards\"") ?? 999999
+        let i_add = replayed.find("\"add\":\"cards\"") ?? 999999
+        let i_del = replayed.find("\"del\":\"cards\"") ?? 999999
+        let i_ask = replayed.find("\"ask\":\"Help offline\"") ?? 999999
+        off_so(i_put < i_add && i_add < i_del && i_del < i_ask, replayed)
+        let _ = qname
+    }
+}
+
+test "server-side conflict on reconnect surfaces in conflicts kind and resolves via Keep Mine, Keep Server, or Merge" {
+    provide { std.sys.SystemStdio } {
+        // 1. Test Merge resolution (and conflict detection).
+        let (f, _) = start_offline_page()?
+        f.core.dropped(f.line, 0, f.now)
+        f.line = 0
+        f.pass(4000.0)
+        f.press("edit") // locally changes c1.title = "Mine" (base title="Alpha", done=false)
+        f.pass(20.0)
+        off_so(f.words().contains("cards Mine,Gamma | pending 1 | conflicts 0"), f.words())
+
+        // Reconnect, but server changed BOTH title="Server" AND done=true on c1!
+        f.core.online(f.now)
+        f.meet()
+        f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":0}")
+        f.pass(20.0)
+        let q = off_asked_as(f.posted(), "cards")
+        off_so(q.len() > 0, "expected cards query")
+        f.news("{\"rows\":[{\"q\":\"$q\",\"rows\":[{\"id\":\"c1\",\"title\":\"Server\",\"done\":true,\"n\":1},{\"id\":\"c3\",\"title\":\"Gamma\",\"n\":3}],\"count\":2}]}")
+        f.pass(50.0)
+        // Conflict detected! Must NOT silently overwrite server; surfaced in `conflicts` device kind.
+        let posts_before = f.posted()
+        off_so(!posts_before.contains("\"put\":\"cards\""), posts_before)
+        off_so(f.words().contains("conflicts 1"), f.words())
+
+        // Choose Merge -> sends merged fields (local title="Mine" + server done=true).
+        f.press("merge")
+        f.pass(50.0)
+        let merged_post = f.posted()
+        off_so(merged_post.contains("\"put\":\"cards\"") && merged_post.contains("\"title\":\"Mine\"") && merged_post.contains("\"done\":true"), merged_post)
+        off_so(f.words().contains("conflicts 0"), f.words())
+
+        // 2. Test Keep Server resolution.
+        f.core.dropped(f.line, 0, f.now)
+        f.line = 0
+        f.pass(4000.0)
+        f.press("edit")
+        f.pass(20.0)
+        f.core.online(f.now)
+        f.meet()
+        f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":1}")
+        f.pass(20.0)
+        let q2 = off_asked_as(f.posted(), "cards")
+        f.news("{\"rows\":[{\"q\":\"$q2\",\"rows\":[{\"id\":\"c1\",\"title\":\"ServerV2\",\"done\":true,\"n\":1}],\"count\":1}]}")
+        f.pass(50.0)
+        off_so(f.words().contains("conflicts 1"), f.words())
+        f.press("keep_server")
+        f.pass(50.0)
+        off_so(f.words().contains("cards ServerV2") && f.words().contains("conflicts 0"), f.words())
+        let server_post = f.posted()
+        off_so(!server_post.contains("\"put\":\"cards\""), server_post)
+
+        // 3. Test Keep Mine resolution.
+        f.core.dropped(f.line, 0, f.now)
+        f.line = 0
+        f.pass(4000.0)
+        f.press("edit")
+        f.pass(20.0)
+        f.core.online(f.now)
+        f.meet()
+        f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":1}")
+        f.pass(20.0)
+        let q3 = off_asked_as(f.posted(), "cards")
+        f.news("{\"rows\":[{\"q\":\"$q3\",\"rows\":[{\"id\":\"c1\",\"title\":\"ServerV3\",\"done\":true,\"n\":1}],\"count\":1}]}")
+        f.pass(50.0)
+        off_so(f.words().contains("conflicts 1"), f.words())
+        f.press("keep_mine")
+        f.pass(50.0)
+        let mine_post = f.posted()
+        off_so(mine_post.contains("\"put\":\"cards\"") && mine_post.contains("\"title\":\"Mine\""), mine_post)
+        off_so(f.words().contains("conflicts 0"), f.words())
+    }
+}
+
+priv const SCAN_PAGE: str = r#"export const page = { title: 'Scan', icon: 'camera', about: 'Camera test' }
+export default function ScanPage() {
+  const [got, setGot] = useState('none')
+  const last = useRecord('scans', 'last')
+  return (
+    <Col w="fill" pad={20} gap={8}>
+      <Camera mode="barcode" label="scan_code" onScan={r => setGot(`${r.mode}:${r.value}:${r.format}`)}>Scan code</Camera>
+      <Row w={120} h={36} label="scan_doc" onPress={() => app.scan('document')}><Text>doc</Text></Row>
+      <Text>{`got ${got} | last ${last ? `${last.mode}:${last.value ?? last.dataUrl ?? ''}` : 'none'}`}</Text>
+    </Col>
+  )
+}"#
+
+test "Camera and app.scan emit Order.Scan after a press and deliver results into scans device kind" {
+    provide { std.sys.SystemStdio } {
+        let f = off_fake()?
+        f.core.start("pair=ABCD-EFGH")
+        f.pass(0.0)
+        let (n, _) = f.pairs[0].clone()
+        f.pairs = []
+        f.core.answered(n, 200, r#"{"token":"secret","environment":{"id":"e1","name":"Studio"}}"#, f.now)
+        f.meet()
+        f.say("hello", r#"{"env":{"id":"e1","name":"Studio","version":"1"},"device":"d","fresh":true}"#)
+        f.news("{\"done\":0,\"app\":{\"page\":{\"id\":\"scan\",\"path\":\"pages/scan\",\"params\":{}},\"back\":0,\"style\":\"styles/night\",\"look\":null},${off_modules([("screens/shell", OFF_FRAME), ("pages/scan", SCAN_PAGE)])}}")
+        f.pass(200.0)
+        let _ = f.posted()
+        off_so(f.words().contains("got none | last none"), f.words())
+
+        // Press `<Camera mode="barcode" />` -> emits Order.Scan { mode: "barcode" }.
+        f.press("scan_code")
+        off_so(f.scans.len() == 1 && f.scans[0] == "barcode", "expected barcode scan order")
+
+        // Press `app.scan('document')` -> emits Order.Scan { mode: "document" }.
+        f.press("scan_doc")
+        off_so(f.scans.len() == 2 && f.scans[1] == "document", "expected document scan order")
+
+        // Deliver a barcode scan result from the shell.
+        f.core.scanned(r#"{"mode":"barcode","value":"012345678905","format":"ean_13"}"#, f.now + 10.0)
+        f.pass(40.0)
+        off_so(f.words().contains("got barcode:012345678905:ean_13"), f.words())
+        off_so(f.words().contains("last barcode:012345678905"), f.words())
+
+        // Deliver a shared link from the native Share Extension.
+        f.core.shared(r#"{"type":"url","url":"https://example.com/article"}"#, f.now + 20.0)
+        f.pass(40.0)
+        off_so(f.words().contains("last share:https://example.com/article"), f.words())
+    }
+}
