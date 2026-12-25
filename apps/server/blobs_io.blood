@@ -1,0 +1,304 @@
+/// Authenticated HTTP endpoints for the binary blob store (`/api/blobs*`) and universal data
+/// import/export (`/api/import`, `/api/export/*kind`), plus owner-only on-disk blob file storage.
+namespace vampi
+
+/// Content-Security-Policy for print-ready HTML reports exported via `/api/export/*kind?format=html`.
+priv const REPORT_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+/// Owner-only content-addressed blob file storage under `<dir>/blobs/<h0..2>/<hash>`.
+priv layer BlobsOnDisk(dir: str): crypt.BlobFiles needs { std.sys.Fs } {
+    fn put(hash: str, data: [u8]) fails { crypt.Broken } {
+        if !crypt.is_blob_hash(hash) { fail crypt.Broken { why: "invalid blob hash" } }
+        let root = std.path.join(dir, "blobs")
+        let sub = std.path.join(root, hash[0..2].clone())
+        let dst = std.path.join(sub, hash)
+        let tmp = "$dst.part"
+        try {
+            if !std.sys.Fs.exists(root)? { std.sys.Fs.create_dir_mode(root, 0o700)? }
+            if !std.sys.Fs.exists(sub)? { std.sys.Fs.create_dir_mode(sub, 0o700)? }
+            if std.sys.Fs.exists(dst)? { return }
+            let f = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .ReadWriteCreate, 0o600)?
+            let wrote = try {
+                std.sys.Fs.truncate(f, 0)?
+                std.sys.Fs.write_at(f, 0, data)?
+                std.sys.Fs.sync(f, .Stable)?
+            }
+            std.sys.Fs.close(move f)?
+            if wrote is .Err(e) { let _ = try std.sys.Fs.remove(tmp); fail e }
+            std.sys.Fs.rename(tmp, dst)?
+        } catch { std.sys.IoError { kind, .. } => { let _ = try std.sys.Fs.remove(tmp); fail crypt.Broken { why: "blob write failed: $kind" } } }
+    }
+
+    fn get(hash: str) -> Option<Vec<u8>> fails { crypt.Broken } {
+        if !crypt.is_blob_hash(hash) { return .None }
+        let path = blob_disk_path(dir, hash)
+        try {
+            if !std.sys.Fs.exists(path)? { return .None }
+            .Some(std.sys.Fs.read(path)?)
+        } catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "blob read failed: $kind" } }
+    }
+
+    fn drop(hash: str) fails { crypt.Broken } {
+        if !crypt.is_blob_hash(hash) { return }
+        let path = blob_disk_path(dir, hash)
+        try {
+            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        } catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "blob delete failed: $kind" } }
+    }
+
+    fn has(hash: str) -> bool fails { crypt.Broken } {
+        if !crypt.is_blob_hash(hash) { return false }
+        std.sys.Fs.exists(blob_disk_path(dir, hash)) catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "blob stat failed: $kind" } }
+    }
+}
+
+priv fn blob_disk_path(dir: str, hash: str) -> str {
+    std.path.join(std.path.join(std.path.join(dir, "blobs"), hash[0..2].clone()), hash)
+}
+
+/// Ensures `<dir>/blobs.db` exists with owner-only permissions (`0o600`).
+priv fn blobs_db_path(dir: str) -> str needs { std.sys.Fs } fails { crypt.Broken } {
+    let path = std.path.join(dir, "blobs.db")
+    try {
+        if !std.sys.Fs.exists(path)? {
+            std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600)?)?
+        }
+    } catch { std.sys.IoError { kind, .. } => fail crypt.Broken { why: "could not create blobs.db: $kind" } }
+    path
+}
+
+priv fn query_pairs_of(req: http.Request) -> Vec<(str, str)> {
+    http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
+}
+
+priv fn is_inline_safe(mime: str) -> bool {
+    let m = crypt.lower(mime)
+    m == "image/png" || m == "image/jpeg" || m == "image/gif" || m == "image/webp" || m == "image/bmp"
+        || m == "application/pdf" || m.starts_with("audio/") || m.starts_with("video/")
+}
+
+priv fn etag_matches(header: str, hash: str) -> bool {
+    let want = "\"$hash\""
+    for part in header.split(",") {
+        let t = part.trim()
+        if t == "*" || t == want || t == "W/$want" || t == hash { return true }
+    }
+    false
+}
+
+/// `POST /api/blobs`: authenticated binary or JSON base64 upload returning `{ hash, url, mime, bytes, name, ... }`.
+priv fn blob_upload(req: http.Request, h: Hall) -> http.Outcome
+    needs { crypt.Crypt, std.sys.Fs, std.sys.Clock } fails { crypt.Broken }
+{
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    blob_upload_in(h.nest.dir, req)?
+}
+
+priv fn blob_upload_in(dir: str, req: http.Request) -> http.Outcome
+    needs { std.sys.Fs, std.sys.Clock } fails { crypt.Broken }
+{
+    let ct = crypt.lower((req.header("content-type") ?? "").clone())
+    let pairs = query_pairs_of(req)
+    let raw_bytes: Vec<u8> = []
+    let info = crypt.BlobPut {}
+
+    if ct.starts_with("application/json") {
+        let body = body_of(req)
+        if !body.is_object() { return problem(400, "JSON blob upload expects an object with `data`") }
+        let data_str = veins.str_at(body, "data")
+        if data_str.len() == 0 { return problem(400, "missing base64 `data` field") }
+        let (decoded, uri_mime) = try { crypt.decode_base64_blob(data_str)? } catch { crypt.BlobRefused { why } => return problem(400, why) }
+        raw_bytes = move decoded
+        let given_mime = veins.str_at(body, "mime")
+        info.mime = if given_mime.len() > 0 { given_mime } else { uri_mime }
+        info.name = veins.str_at(body, "name")
+        info.kind = veins.str_at(body, "kind")
+        info.ref_id = veins.str_at(body, "ref_id")
+        info.width = veins.int_at(body, "width")
+        info.height = veins.int_at(body, "height")
+    } else {
+        let copy = std.bytes.Bytes.with_capacity(req.body_bytes().len())
+        copy.push_bytes(req.body_bytes())
+        raw_bytes = copy.into_vec()
+        let semi = (try ct.find(";")).ok() ?? ct.len()
+        let base_ct = ct[0..semi].trim().clone()
+        info.mime = if base_ct.len() > 0 && base_ct != "application/octet-stream" { base_ct } else { "" }
+        let q_name = asked(pairs, "name")
+        let q_kind = asked(pairs, "kind")
+        let q_ref = asked(pairs, "ref_id")
+        info.name = if q_name.len() > 0 { q_name } else { (req.header("x-blob-name") ?? "").clone() }
+        info.kind = if q_kind.len() > 0 { q_kind } else { (req.header("x-blob-kind") ?? "").clone() }
+        info.ref_id = if q_ref.len() > 0 { q_ref } else { (req.header("x-blob-ref-id") ?? "").clone() }
+    }
+
+    let db = blobs_db_path(dir)?
+    try {
+        provide { sql.sqlite.Open(db, .{ busy_ms: 5_000 }), BlobsOnDisk(dir) } {
+            let meta = try { crypt.put_blob(raw_bytes, info)? } catch {
+                crypt.BlobRefused { why } => return problem(if why.contains("exceeds the limit") { 413 } else { 400 }, why),
+                _ => ?,
+            }
+            json(201, crypt.blob_meta_json(meta).encode())
+        }
+    } catch { crypt.Broken { why } => fail crypt.Broken { why }, e => fail crypt.Broken { why: "blobs database failed: ${std.text.show(e)}" } }
+}
+
+/// `GET /api/blobs`: authenticated listing of stored blob metadata.
+priv fn blob_list(req: http.Request, h: Hall) -> http.Outcome
+    needs { crypt.Crypt, std.sys.Fs } fails { crypt.Broken }
+{
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    blob_list_in(h.nest.dir, req)?
+}
+
+priv fn blob_list_in(dir: str, req: http.Request) -> http.Outcome
+    needs { std.sys.Fs } fails { crypt.Broken }
+{
+    let pairs = query_pairs_of(req)
+    let kind = asked(pairs, "kind")
+    let ref_id = asked(pairs, "ref_id")
+    let limit = std.num.parse_u64(asked(pairs, "limit")) ?? 500
+    let offset = std.num.parse_u64(asked(pairs, "offset")) ?? 0
+    let db = blobs_db_path(dir)?
+    try {
+        provide { sql.sqlite.Open(db, .{ busy_ms: 5_000 }) } {
+            let items = crypt.list_blobs(kind, ref_id, limit, offset)?
+            let (total_count, total_bytes) = crypt.blob_stats()?
+            let list: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for m in items { list.push(crypt.blob_meta_json(m)) }
+            let o = std.json.object()
+            o.push("blobs", .List { items: move list })
+            o.push("count", std.json.Value.from_u64(items.len()))
+            o.push("total_count", std.json.Value.from_u64(total_count))
+            o.push("total_bytes", std.json.Value.from_u64(total_bytes))
+            json(200, o.finish().encode())
+        }
+    } catch { crypt.Broken { why } => fail crypt.Broken { why }, e => fail crypt.Broken { why: "blobs database failed: ${std.text.show(e)}" } }
+}
+
+/// `GET /api/blobs/{hash}`: authenticated blob download with `Content-Type`, `Cache-Control: immutable`, and `ETag`.
+priv fn blob_get(req: http.Request, h: Hall) -> http.Outcome
+    needs { crypt.Crypt, std.sys.Fs } fails { crypt.Broken }
+{
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    blob_get_in(h.nest.dir, req.param(0) ?? "", req)?
+}
+
+priv fn blob_get_in(dir: str, hash: str, req: http.Request) -> http.Outcome
+    needs { std.sys.Fs } fails { crypt.Broken }
+{
+    if !crypt.is_blob_hash(hash) { return problem(404, "blob not found") }
+    let db = blobs_db_path(dir)?
+    try {
+        provide { sql.sqlite.Open(db, .{ busy_ms: 5_000 }), BlobsOnDisk(dir) } {
+            let .Some(meta) = crypt.get_blob_meta(hash)? else { return problem(404, "blob not found") }
+            let etag = "\"${meta.hash}\""
+            let cc = "private, max-age=31536000, immutable"
+            if req.header("if-none-match") is .Some(inm) && etag_matches(inm, meta.hash) {
+                return .Reply(http.Response.empty(304).with_header("ETag", etag).with_header("Cache-Control", cc))
+            }
+            let .Some((_, bytes)) = crypt.get_blob(hash)? else { return problem(404, "blob data missing") }
+            let fname = if meta.name.len() > 0 { meta.name.clone() } else { meta.hash.clone() }
+            let disp = if is_inline_safe(meta.mime) { "inline; filename=\"$fname\"" } else { "attachment; filename=\"$fname\"" }
+            .Reply(http.Response.bytes(200, move bytes)
+                .with_content_type(meta.mime)
+                .with_header("Cache-Control", cc)
+                .with_header("ETag", etag)
+                .with_header("Content-Disposition", disp))
+        }
+    } catch { crypt.Broken { why } => fail crypt.Broken { why }, e => fail crypt.Broken { why: "blobs database failed: ${std.text.show(e)}" } }
+}
+
+/// `DELETE /api/blobs/{hash}`: authenticated blob deletion.
+priv fn blob_delete(req: http.Request, h: Hall) -> http.Outcome
+    needs { crypt.Crypt, std.sys.Fs } fails { crypt.Broken }
+{
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    blob_delete_in(h.nest.dir, req.param(0) ?? "")?
+}
+
+priv fn blob_delete_in(dir: str, hash: str) -> http.Outcome
+    needs { std.sys.Fs } fails { crypt.Broken }
+{
+    if !crypt.is_blob_hash(hash) { return problem(404, "blob not found") }
+    let db = blobs_db_path(dir)?
+    try {
+        provide { sql.sqlite.Open(db, .{ busy_ms: 5_000 }), BlobsOnDisk(dir) } {
+            if !crypt.delete_blob(hash)? { return problem(404, "blob not found") }
+            let o = std.json.object()
+            o.push("deleted", .Bool { value: true })
+            o.push("hash", coven.text(hash))
+            json(200, o.finish().encode())
+        }
+    } catch { crypt.Broken { why } => fail crypt.Broken { why }, e => fail crypt.Broken { why: "blobs database failed: ${std.text.show(e)}" } }
+}
+
+// --- Universal Data Import & Export ---
+
+/// `POST /api/import`: authenticated import (`format: csv|json|markdown|ics`, `kind`, `data`).
+priv fn data_import(req: http.Request, h: Hall) -> http.Outcome
+    needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken }
+{
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    let res = data_import_now(req)?
+    mark(h)
+    res
+}
+
+priv fn data_import_now(req: http.Request) -> http.Outcome
+    needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken }
+{
+    let ct = crypt.lower((req.header("content-type") ?? "").clone())
+    let pairs = query_pairs_of(req)
+    let (format, kind, data): (str, str, str) = if ct.starts_with("application/json") {
+        let body = body_of(req)
+        if !body.is_object() { return problem(400, "import body must be a JSON object with `format`, `kind`, and `data`") }
+        let raw_data = match body.get_view("data") {
+            .Some(v) => match v.as_str() { .Some(s) => s, .None => v.to_owned().encode() },
+            .None => "",
+        }
+        (veins.str_at(body, "format"), veins.str_at(body, "kind"), raw_data)
+    } else {
+        (asked(pairs, "format"), asked(pairs, "kind"), std.bytes.to_str(req.body_bytes()) ?? "")
+    }
+    if !coven.can_import(kind) { return problem(403, "`$kind` cannot be imported into directly") }
+    let imported = try { crypt.import_records(kind, format, data, crypt.By { who: "you" })? } catch {
+        crypt.IoFormatError { why } => return problem(400, why),
+        _ => ?,
+    }
+    let id_items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for id in imported.ids { id_items.push(coven.text(id)) }
+    let o = std.json.object()
+    o.push("imported", std.json.Value.from_u64(imported.imported))
+    o.push("kind", coven.text(kind))
+    o.push("ids", .List { items: move id_items })
+    json(200, o.finish().encode())
+}
+
+/// `GET /api/export/*kind?format=csv|json|markdown|ics|html`: authenticated data export.
+priv fn data_export(req: http.Request, _h: Hall) -> http.Outcome
+    needs { crypt.Crypt } fails { crypt.Broken }
+{
+    let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    data_export_now(req.param(0) ?? "", req)?
+}
+
+priv fn data_export_now(kind: str, req: http.Request) -> http.Outcome
+    needs { crypt.Crypt } fails { crypt.Broken }
+{
+    if !coven.can_export(kind) { return problem(403, "`$kind` cannot be exported") }
+    let pairs = query_pairs_of(req)
+    let format = asked(pairs, "format")
+    if format.len() == 0 { format = "json" }
+    let title = asked(pairs, "title")
+    let res = try { crypt.export_records(kind, format, title, true)? } catch {
+        crypt.IoFormatError { why } => return problem(400, why),
+        _ => ?,
+    }
+    let safe_name = kind.replace("/", "-")
+    let disp = if res.extension == "html" { "inline; filename=\"$safe_name.html\"" } else { "attachment; filename=\"$safe_name.${res.extension}\"" }
+    .Reply(http.Response.text(200, res.body)
+        .with_content_type(res.content_type)
+        .with_header("Cache-Control", "no-store")
+        .with_header("Content-Disposition", disp))
+}

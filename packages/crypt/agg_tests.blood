@@ -1,0 +1,70 @@
+namespace crypt
+
+test "aggregations group rows and compute count, sum, min, max, and avg" {
+    provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        put("tasks", "t1", obj(r#"{"title":"Design","stage":"todo","points":3,"owner_id":"p1"}"#), ME)?
+        put("tasks", "t2", obj(r#"{"title":"Build","stage":"todo","points":5,"owner_id":"p1"}"#), ME)?
+        put("tasks", "t3", obj(r#"{"title":"Ship","stage":"done","points":8,"owner_id":"p2"}"#), ME)?
+        put("tasks", "t4", obj(r#"{"title":"Verify","stage":"done","points":2,"owner_id":"p2"}"#), ME)?
+
+        let raw = obj(r#"{"kind":"tasks","groupBy":"stage","agg":{"total":["sum","points"],"n":["count"],"lo":["min","points"],"hi":["max","points"],"mean":["avg","points"]}}"#)
+        let ext = parse_query_ext(raw)?
+        let (rows, count) = ask_ext_now(Query { kind: "tasks", sort: "total", down: true }, ext)?
+        assert count == 2 && rows.len() == 2
+        // "done": 8 + 2 = 10, "todo": 3 + 5 = 8
+        assert get_path(rows[0], "stage").as_str() == .Some("done")
+        assert get_path(rows[0], "total").as_i64() == .Some(10)
+        assert get_path(rows[0], "n").as_i64() == .Some(2)
+        assert get_path(rows[0], "lo").as_i64() == .Some(2)
+        assert get_path(rows[0], "hi").as_i64() == .Some(8)
+        assert get_path(rows[0], "mean").as_f64() == .Some(5.0)
+
+        assert get_path(rows[1], "stage").as_str() == .Some("todo")
+        assert get_path(rows[1], "total").as_i64() == .Some(8)
+        assert get_path(rows[1], "lo").as_i64() == .Some(3)
+        assert get_path(rows[1], "hi").as_i64() == .Some(5)
+        assert get_path(rows[1], "mean").as_f64() == .Some(4.0)
+
+        // Ungrouped aggregation over filtered rows produces one summary row.
+        let summary_ext = parse_query_ext(obj(r#"{"agg":{"total":["sum","points"],"n":["count"]}}"#))?
+        let (summary, sc) = ask_ext_now(Query { kind: "tasks", where: [("stage", [obj("\"todo\"")]) ] }, summary_ext)?
+        assert sc == 1 && summary.len() == 1
+        assert get_path(summary[0], "id").as_str() == .Some("all")
+        assert get_path(summary[0], "total").as_i64() == .Some(8)
+        assert get_path(summary[0], "n").as_i64() == .Some(2)
+    }
+}
+
+test "cross-kind joins resolve shorthand, explicit, array, and one-to-many includes" {
+    provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        put("people", "p1", obj(r#"{"name":"Ada","team":"core","_secret":"hide"}"#), ME)?
+        put("people", "p2", obj(r#"{"name":"Linus","team":"infra"}"#), ME)?
+        put("tags", "g1", obj(r#"{"label":"urgent"}"#), ME)?
+        put("tags", "g2", obj(r#"{"label":"backend"}"#), ME)?
+        put("tasks", "t1", obj(r#"{"title":"Kernel","owner_id":"p1","tag_ids":["g1","g2"],"points":5}"#), ME)?
+        put("tasks", "t2", obj(r#"{"title":"Shell","owner":"p2","tag_ids":["g2"],"points":3}"#), ME)?
+        put("tasks", "t3", obj(r#"{"title":"Orphan","owner_id":"missing","points":1}"#), ME)?
+
+        // Shorthand `{ owner: "people" }` + explicit `{ tags: { kind: "tags", field: "tag_ids" } }`
+        let ext = parse_query_ext(obj(r#"{"include":{"owner":"people","tags":{"kind":"tags","field":"tag_ids"}}}"#))?
+        let (rows, count) = ask_ext_now(Query { kind: "tasks" }, ext, true)?
+        assert count == 3 && rows.len() == 3
+        assert get_path(rows[0], "owner.name").as_str() == .Some("Ada")
+        // Private `_secret` field is stripped when strip_private=true.
+        assert get_path(rows[0], "owner._secret").is_null()
+        assert get_path(rows[0], "tags").len() == 2
+        // Shorthand falls back to `owner` when `owner_id` is absent.
+        assert get_path(rows[1], "owner.name").as_str() == .Some("Linus")
+        assert get_path(rows[2], "owner").is_null()
+
+        // Join + groupBy on joined field (`owner.team`)!
+        let combined = parse_query_ext(obj(r#"{"include":{"owner":{"kind":"people","field":"owner_id"}},"groupBy":"owner.team","agg":{"pts":["sum","points"],"n":["count"]}}"#))?
+        let (grouped, gc) = ask_ext_now(Query { kind: "tasks", where: [("owner_id", [obj("\"p1\"")])] }, combined)?
+        assert gc == 1 && get_path(grouped[0], "owner.team").as_str() == .Some("core") && get_path(grouped[0], "pts").as_i64() == .Some(5)
+
+        // One-to-many reverse join (`people` including all `tasks` where `task.owner_id == person.id`).
+        let rev = parse_query_ext(obj(r#"{"include":{"tasks":{"kind":"tasks","field":"id","target":"owner_id","many":true}}}"#))?
+        let (people, pc) = ask_ext_now(Query { kind: "people" }, rev)?
+        assert pc == 2 && get_path(people[0], "tasks").len() == 1
+    }
+}

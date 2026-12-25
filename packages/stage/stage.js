@@ -83,21 +83,87 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
   let changes = 0
   const versions = new Map(), asked = new Map(), bump = kind => { changes++; versions.set(kind, (versions.get(kind) ?? 0) + 1) }
   const holds = (r, words) => { const all = [r.title, r.name, r.about, r.words, r.text].filter(Boolean).join(' ').toLowerCase(); return words.every(w => all.includes(w)) }
+  const getPath = (r, path) => { if (!r || !path) return undefined; if (path in r) return r[path]; if (!path.includes('.')) return undefined; let cur = r; for (const p of path.split('.')) { if (cur == null || typeof cur !== 'object') return undefined; cur = cur[p] } return cur }
+  const joinLocal = (rows, include) => {
+    if (!include || !rows.length) return rows
+    let out = rows
+    for (const [alias, raw] of Object.entries(include)) {
+      const spec = typeof raw === 'string' ? { kind: raw, field: `${alias}_id`, target: 'id', many: false } : { kind: raw?.kind, field: raw?.field || `${alias}_id`, target: raw?.target || 'id', many: !!raw?.many }
+      if (!spec.kind) continue
+      const foreign = rowsOf(spec.kind), byTarget = new Map()
+      for (const f of foreign) {
+        const tv = getPath(f, spec.target); if (tv === undefined || tv === null) continue
+        const ks = Array.isArray(tv) ? tv.map(String) : [String(tv)]
+        for (const k of ks) { let l = byTarget.get(k); if (!l) byTarget.set(k, l = []); l.push(f) }
+      }
+      out = out.map(r => {
+        let fk = getPath(r, spec.field)
+        if ((fk === undefined || fk === null) && spec.field === `${alias}_id` && r[alias] !== undefined && r[alias] !== null) fk = r[alias]
+        let attached = spec.many ? [] : null
+        if (fk !== undefined && fk !== null) {
+          if (Array.isArray(fk) && !spec.many && spec.target === 'id') attached = fk.map(id => byTarget.get(String(id))?.[0]).filter(Boolean)
+          else { const hits = byTarget.get(String(fk)) ?? []; attached = spec.many ? hits : (hits[0] ?? null) }
+        }
+        return { ...r, [alias]: attached }
+      })
+    }
+    return out
+  }
+  const aggLocal = (rows, groupBy, agg) => {
+    const gfs = !groupBy ? [] : Array.isArray(groupBy) ? groupBy.filter(Boolean) : [groupBy]
+    const specs = agg ? Object.entries(agg) : []
+    if (!gfs.length && !specs.length) return rows
+    const buckets = [], byKey = new Map()
+    if (!gfs.length) buckets.push({ id: 'all', vals: [], rows })
+    else for (const r of rows) {
+      const vals = gfs.map(f => { const v = getPath(r, f); return v === undefined ? null : v })
+      const key = vals.map(v => JSON.stringify(v)).join('\u001f')
+      let b = byKey.get(key)
+      if (!b) { byKey.set(key, b = { id: vals.map(v => v === null ? 'null' : String(v)).join('|'), vals, rows: [] }); buckets.push(b) }
+      b.rows.push(r)
+    }
+    return buckets.map(b => {
+      const o = { id: b.id }
+      for (let i = 0; i < gfs.length; i++) o[gfs[i]] = b.vals[i]
+      if (!specs.length) o.count = b.rows.length
+      else for (const [name, s] of specs) {
+        const op = typeof s === 'string' ? s.toLowerCase() : Array.isArray(s) ? String(s[0] ?? '').toLowerCase() : String(s?.op ?? '').toLowerCase()
+        const f = Array.isArray(s) ? s[1] : s?.field
+        if (op === 'count') o[name] = f ? b.rows.filter(r => { const v = getPath(r, f); return v !== undefined && v !== null }).length : b.rows.length
+        else if (op === 'sum') { let sum = 0; for (const r of b.rows) { const v = getPath(r, f); if (typeof v === 'number' && !Number.isNaN(v)) sum += v } o[name] = sum }
+        else if (op === 'avg') { let sum = 0, n = 0; for (const r of b.rows) { const v = getPath(r, f); if (typeof v === 'number' && !Number.isNaN(v)) { sum += v; n++ } } o[name] = n ? sum / n : null }
+        else if (op === 'min' || op === 'max') {
+          let best = null
+          for (const r of b.rows) {
+            const v = getPath(r, f); if (v === undefined || v === null) continue
+            if (best === null || (op === 'max' ? v > best : v < best)) best = v
+          }
+          o[name] = best
+        }
+      }
+      return o
+    })
+  }
   const answer = (kind, q) => {
     if (wired && !LOCAL.has(kind)) return shown(question(kind, q))
+    const incKinds = q.include ? Object.values(q.include).map(s => typeof s === 'string' ? s : s?.kind).filter(Boolean) : []
+    const ver = [versions.get(kind) ?? 0, ...incKinds.map(k => versions.get(k) ?? 0)].join(':')
     const key = `${kind} ${JSON.stringify(q)}`, l = rowsOf(kind), had = asked.get(key)
-    if (had && had.from === l && had.n === l.length && had.version === versions.get(kind)) return had.rows
+    if (had && had.from === l && had.n === l.length && had.version === ver) return had.rows
     const words = (q.find ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+    const grouped = !!(q.groupBy || q.agg)
     let rows = l
-    if (fast) rows = fast.pick(l, q.where, words, q.sort, q.limit)
+    if (fast && !grouped && !q.include) rows = fast.pick(l, q.where, words, q.sort, q.limit)
     else {
       if (words.length) rows = rows.filter(r => holds(r, words))
       if (q.where) rows = rows.filter(r => same(r, q.where))
+      if (q.include) rows = joinLocal(rows, q.include)
+      if (grouped) rows = aggLocal(rows, q.groupBy, q.agg)
       if (q.sort) rows = by(rows, q.sort)
       if (q.limit !== undefined) rows = q.limit < 0 ? rows.slice(q.limit) : rows.slice(0, q.limit)
     }
     if (asked.size > 200) asked.clear()
-    asked.set(key, { from: l, n: l.length, version: versions.get(kind), rows })
+    asked.set(key, { from: l, n: l.length, version: ver, rows })
     return rows
   }
   // A long list is made once and handed out as it is, so a draw does not copy it. It cannot be sorted in place.
@@ -139,7 +205,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     useInterval: hook((name, f, ms) => { const k = slot(name); if (ms != null && ms !== false) frame.timers.push([k, { f, ms: Math.max(16, ms) }]) }),
     useNow: hook((name, ms = 1000) => { const c = frame; c.clock = clock; c.timers.push([slot(name), { f: () => { stale(c); state.dirty = true }, ms: Math.max(16, ms) }]); return clock }),
     useKey: hook((_, key, f, up) => { need(); for (const k of [key].flat()) frame.keys.push([k, f, up, frame, frame.keys.length]) }),
-    useRecords: hook((_, kind, q = {}) => { kind = mine(kind); const rows = answer(kind, q); frame.asked.push([kind, q, rows]); return rows.length > 1000 ? long(kind, rows) : table(kind)([...rows]) }),
+    useRecords: hook((_, kind, q = {}) => { kind = mine(kind); if (q.include && typeof q.include === 'object') { const inc = {}; for (const [k, v] of Object.entries(q.include)) inc[k] = typeof v === 'string' ? mine(v) : v && typeof v === 'object' && typeof v.kind === 'string' ? { ...v, kind: mine(v.kind) } : v; q = { ...q, include: inc } } const rows = answer(kind, q); frame.asked.push([kind, q, rows]); return rows.length > 1000 ? long(kind, rows) : table(kind)([...rows]) }),
     useRecord: hook((_, kind, id) => { kind = mine(kind); if (wired && !LOCAL.has(kind)) { const r = known(kind, id); frame.asked.push([kind, id, r]); return r && { ...r } } const l = rowsOf(kind), r = l[find(l, id)]; frame.asked.push([kind, id, r]); return r && { ...r } }),
     useStyle: hook(() => need().scope.style),
     useScreen: hook(() => screen),
@@ -510,6 +576,9 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     if (q.find) want.find = String(q.find)
     if (q.sort) want.sort = q.sort
     if (q.limit !== undefined) want.limit = q.limit
+    if (q.groupBy !== undefined && q.groupBy !== null && q.groupBy !== '') want.groupBy = q.groupBy
+    if (q.agg && Object.keys(q.agg).length) want.agg = q.agg
+    if (q.include && Object.keys(q.include).length) want.include = q.include
     const key = JSON.stringify(want)
     let a = questions.get(key)
     if (!a) questions.set(key, a = { key, kind, want: JSON.parse(key), name: '', rows: null, count: 0, part: false, old: false, known: null, shown: null, at: -1, last: 0 })
@@ -528,6 +597,7 @@ function stage({ load: source, kits, page, style = 'night', records = {}, size: 
     const at = versions.get(a.kind) ?? 0
     if (a.at === at && a.shown) return a.shown
     a.at = at
+    if (a.want.groupBy || a.want.agg || a.want.include) return a.shown = a.rows ?? []
     let rows = a.rows
     // Not answered yet: what other answers know, which is often all of it.
     if (!rows) {

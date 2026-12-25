@@ -447,3 +447,21 @@ test "useAudio, app.playSound and app.speak emit audio acts" {
     let .Do { name: n2, args: a2 } = acts[2] else { assert false; return }
     assert n2 == "audio_speak" && a2.contains("\"Hello Vampi\"")
 }
+
+test "useRecords supports groupBy, agg, and include locally and on the wire" {
+    let src = "export default function P() { const g = useRecords('tasks', { groupBy: 'stage', agg: { total: ['sum', 'points'], n: ['count'] }, sort: '-total' }); const j = useRecords('tasks', { include: { owner: 'people' }, sort: 'title' }); return <Col>{g.map(r => <Text key={r.id}>{r.stage + ':' + r.total + '/' + r.n}</Text>)}{j.map(r => <Text key={'j-' + r.id}>{r.title + '@' + (r.owner ? r.owner.name : 'none')}</Text>)}</Col> }"
+    let w = begun(src)?
+    assert w.set_rows("people", r#"[{"id":"p1","name":"Ada"}]"#) is .Ok(_)
+    assert w.set_rows("tasks", r#"[{"id":"t1","title":"Build","stage":"todo","points":5,"owner_id":"p1"},{"id":"t2","title":"Ship","stage":"todo","points":3,"owner_id":"p1"},{"id":"t3","title":"Plan","stage":"done","points":2,"owner_id":"p1"}]"#) is .Ok(_)
+    let out = seen(mut w)
+    assert out.contains("todo:8/2") && out.contains("done:2/1") && out.contains("Build@Ada")
+    // Updating the joined kind refreshes the view.
+    assert w.set_row("people", "p1", r#"{"id":"p1","name":"Grace"}"#) is .Ok(_)
+    assert seen(mut w).contains("Build@Grace")
+    // In wired mode, groupBy, agg, and include are sent in wants().
+    let wired = begun(src)?
+    assert wired.wire("m") is .Ok(_)
+    let _ = seen(mut wired)
+    let want = wired.wants()?
+    assert want.contains("\"groupBy\":\"stage\"") && want.contains("\"agg\":") && want.contains("\"include\":{\"owner\":\"people\"}")
+}

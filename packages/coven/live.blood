@@ -20,6 +20,8 @@ priv enum Way {
     Under { chat: str }
     /// Put together from records of other kinds.
     Made
+    /// Joined (`include`) or aggregated (`groupBy` / `agg`) query.
+    Computed
     /// The newest changes.
     Recent
     /// What a trusted button says.
@@ -30,7 +32,7 @@ priv enum Way {
 priv struct Turned { ver: i64, ops: str, count: u64 }
 
 pub struct View {
-    name: str, who: Who, query: crypt.Query, way: Way
+    name: str, who: Who, query: crypt.Query, ext: crypt.QueryExt = crypt.QueryExt {}, way: Way
     /// Kinds that change it.
     from: Vec<str>
     /// The rows as they were last told, unless it is long. Then `spots` say which there are.
@@ -57,6 +59,10 @@ priv fn view_of(name: str, who: Who, raw: std.json.Value) -> View fails { Refuse
         return View { name: name.clone(), who: me, query: crypt.Query { kind: "words" }, way: .Words { action: veins.at(raw, "words") }, from: ["agents", "bonds", "feeds", "crons", "tides", "asks", "devices", "pages", "styles", "screens", "kit", "parts", "drafts", "settings", "machine"] }
     }
     let q = query_of(raw)?
+    let ext = try { crypt.parse_query_ext(raw)? } catch { crypt.AggError { why } => fail Refused { why } }
+    for j in ext.include {
+        if HIDDEN.any({ h => h == j.kind }) { fail Refused { why: "there is no kind `${j.kind}` to include" } }
+    }
     let from = sources(q.kind)
     let way: Way = .Every
     let kinds: Vec<str> = [q.kind.clone()]
@@ -70,7 +76,11 @@ priv fn view_of(name: str, who: Who, raw: std.json.Value) -> View fails { Refuse
     } else if q.kind == "messages" && q.find.len() == 0 && q.limit <= 0 && (q.sort == "n" || q.sort.len() == 0) && !q.down && q.where.len() == 1 && q.where[0].0 == "chat" && q.where[0].1.len() == 1 {
         way = .Under { chat: veins.show(q.where[0].1[0]) }
     } else if q.limit != 0 || q.find.len() > 0 { way = .Some }
-    View { name: name.clone(), who: me, query: q, way, from: kinds }
+    if ext.is_active() {
+        for j in ext.include { if !kinds.contains(j.kind) { kinds.push(j.kind.clone()) } }
+        way = .Computed
+    }
+    View { name: name.clone(), who: me, query: q, ext, way, from: kinds }
 }
 
 /// Whether the client asks for the pairing code, to draw it by itself.
@@ -146,6 +156,25 @@ pub fn View.make(mut v: View) needs { crypt.Crypt, Shelf, std.sys.Clock } fails 
             if was_partial && !v.partial { v.log.push(Turned { ver: v.ver + 1, ops: "", count: v.count }); v.ver += 1 }
         }
         .Recent => { v.recent = changes([], [])?; v.pick_recent() }
+        .Computed => {
+            if sources(v.query.kind) is .Some(_) {
+                let q = v.query.clone()
+                let filter_q = crypt.Query { kind: q.kind.clone(), where: q.where.clone(), find: q.find.clone() }
+                let (base_rows, _) = narrowed(made(v.who, q)?, filter_q)
+                let joined = if v.ext.include.len() > 0 { crypt.join_rows(base_rows, v.ext.include, true)? } else { base_rows }
+                let computed = if v.ext.is_grouped() { crypt.aggregate_rows(joined, v.ext.group_by, v.ext.agg) } else { joined }
+                let sort_q = crypt.Query { kind: q.kind.clone(), sort: q.sort.clone(), down: q.down, limit: q.limit }
+                let (rows, count) = narrowed(computed, sort_q)
+                v.long = rows.len() > LONG
+                v.rows = rows
+                v.count = count
+            } else {
+                let (rows, count) = crypt.ask_ext(v.query, v.ext, true)?
+                v.long = rows.len() > LONG
+                v.rows = rows
+                v.count = count
+            }
+        }
         .Words { action } => { v.rows = [words_row(action)?]; v.count = 1 }
     }
     if first || was_long || v.long {

@@ -1,0 +1,109 @@
+namespace crypt
+
+test "RFC-4180 CSV parser and writer round-trip quotes, newlines, numbers, and booleans" {
+    let csv = "id,title,notes,points,done,code\r\n1,\"Fix, \"\"bug\"\"\",\"line 1\nline 2\",5,true,\"007\"\r\n2,Ship it,,3.5,false,008\r\n"
+    let parsed = parse_csv(csv)?
+    assert parsed.len() == 2
+    assert text(parsed[0], "id") == .Some("1")
+    assert text(parsed[0], "title") == .Some("Fix, \"bug\"")
+    assert text(parsed[0], "notes") == .Some("line 1\nline 2")
+    assert get_path(parsed[0], "points").as_i64() == .Some(5)
+    assert get_path(parsed[0], "done").as_bool() == .Some(true)
+    assert text(parsed[0], "code") == .Some("007")
+    assert get_path(parsed[1], "points").as_f64() == .Some(3.5)
+    assert get_path(parsed[1], "done").as_bool() == .Some(false)
+    assert text(parsed[1], "code") == .Some("008")
+
+    // Export and parse back losslessly.
+    let exported = export_csv(parsed)
+    let again = parse_csv(exported)?
+    assert again.len() == 2
+    assert text(again[0], "title") == .Some("Fix, \"bug\"")
+    assert text(again[0], "notes") == .Some("line 1\nline 2")
+    assert get_path(again[0], "points").as_i64() == .Some(5)
+    assert text(again[0], "code") == .Some("007")
+}
+
+test "JSON importer handles arrays, single objects, wrapper objects, and NDJSON" {
+    let arr = parse_json_records(r#"[{"id":"a","n":1},{"id":"b","n":2}]"#)?
+    assert arr.len() == 2 && text(arr[1], "id") == .Some("b")
+
+    let wrapped = parse_json_records(r#"{"records":[{"id":"w1","ok":true}]}"#)?
+    assert wrapped.len() == 1 && get_path(wrapped[0], "ok").as_bool() == .Some(true)
+
+    let single = parse_json_records(r#"{"title":"Solo"}"#)?
+    assert single.len() == 1 && text(single[0], "title") == .Some("Solo")
+
+    let ndjson = parse_json_records("{\"id\":\"n1\"}\n{\"id\":\"n2\"}\n")?
+    assert ndjson.len() == 2 && text(ndjson[0], "id") == .Some("n1")
+
+    let pretty = export_json(arr, true)
+    assert pretty.contains("\n  {") && parse_json_records(pretty)?.len() == 2
+}
+
+test "Markdown frontmatter and body round-trip Obsidian notes" {
+    let md = "---\nid: note-1\ntitle: Project Plan\npriority: 2\narchived: false\ntags:\n  - vampi\n  - wave1\n---\n\n# Overview\n\nBuild **fast** local tools.\n"
+    let rows = parse_markdown(md)?
+    assert rows.len() == 1
+    assert text(rows[0], "id") == .Some("note-1")
+    assert text(rows[0], "title") == .Some("Project Plan")
+    assert get_path(rows[0], "priority").as_i64() == .Some(2)
+    assert get_path(rows[0], "archived").as_bool() == .Some(false)
+    assert get_path(rows[0], "tags").len() == 2
+    assert (text(rows[0], "body") ?? "").contains("Build **fast**")
+
+    // Multi-record export + re-import round-trip.
+    let second = obj(r#"{"id":"note-2","title":"Meeting: Q4","tags":["ops"],"body":"Agenda items"}"#)
+    let exported = export_markdown([rows[0].clone(), second])
+    let re = parse_markdown(exported)?
+    assert re.len() == 2
+    assert text(re[0], "id") == .Some("note-1") && text(re[1], "title") == .Some("Meeting: Q4")
+    assert text(re[1], "body") == .Some("Agenda items")
+}
+
+test "iCalendar VEVENT parser and exporter handle folding, escaping, and dates" {
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ev-1\r\nSUMMARY:Team Sync\\, Weekly\r\nDESCRIPTION:Line 1\\nLine 2\r\n  continued\r\nLOCATION:Room 4\\; Floor 2\r\nDTSTART:20260515T140000Z\r\nDTEND:20260515T150000Z\r\nCATEGORIES:work,planning\r\nSTATUS:CONFIRMED\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:ev-2\r\nSUMMARY:Offsite\r\nDTSTART;VALUE=DATE:20260601\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    let events = parse_ics(ics)?
+    assert events.len() == 2
+    assert text(events[0], "id") == .Some("ev-1")
+    assert text(events[0], "title") == .Some("Team Sync, Weekly")
+    assert text(events[0], "description") == .Some("Line 1\nLine 2 continued")
+    assert text(events[0], "location") == .Some("Room 4; Floor 2")
+    assert text(events[0], "start") == .Some("2026-05-15T14:00:00Z")
+    assert text(events[0], "end") == .Some("2026-05-15T15:00:00Z")
+    assert text(events[0], "status") == .Some("confirmed")
+    assert get_path(events[0], "categories").len() == 2
+    assert text(events[1], "start") == .Some("2026-06-01")
+    assert get_path(events[1], "all_day").as_bool() == .Some(true)
+
+    let out = export_ics(events, "My Cal")
+    assert out.contains("BEGIN:VCALENDAR") && out.contains("DTSTART;VALUE=DATE:20260601")
+    let again = parse_ics(out)?
+    assert again.len() == 2 && text(again[0], "title") == .Some("Team Sync, Weekly")
+    assert text(again[1], "start") == .Some("2026-06-01")
+}
+
+test "print-ready HTML report escapes content and Crypt import/export works end-to-end" {
+    provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        let res = import_records("events", "csv", "id,title,points\ne1,<script>alert(1)</script>,10\ne2,Launch,25\n", ME)?
+        assert res.imported == 2 && res.ids.len() == 2
+        assert count("events")? == 2
+
+        let html = export_records("events", "html", "Q4 Events")?
+        assert html.content_type.contains("text/html") && html.count == 2
+        assert html.body.contains("@media print") && html.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+        assert !html.body.contains("<script>alert(1)</script>")
+
+        let csv_out = export_records("events", "csv")?
+        assert csv_out.extension == "csv" && csv_out.body.contains("Launch")
+
+        let json_out = export_records("events", "json")?
+        assert json_out.extension == "json" && json_out.body.contains("Launch")
+
+        let md_out = export_records("events", "markdown")?
+        assert md_out.extension == "md" && md_out.body.contains("title: Launch")
+
+        let ics_out = export_records("events", "ics")?
+        assert ics_out.extension == "ics" && ics_out.body.contains("SUMMARY:Launch")
+    }
+}

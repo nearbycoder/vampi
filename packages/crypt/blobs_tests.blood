@@ -1,0 +1,127 @@
+namespace crypt
+
+/// Minimal valid 1x1 PNG with dimensions 320x240 encoded in its IHDR chunk.
+priv fn fake_png(w: u32, h: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] { b.push_byte(x) }
+    // IHDR length = 13
+    for x in [0u8, 0, 0, 13] { b.push_byte(x) }
+    b.push_str("IHDR")
+    b.push_byte(((w >> 24) & 255).to_u8())
+    b.push_byte(((w >> 16) & 255).to_u8())
+    b.push_byte(((w >> 8) & 255).to_u8())
+    b.push_byte((w & 255).to_u8())
+    b.push_byte(((h >> 24) & 255).to_u8())
+    b.push_byte(((h >> 16) & 255).to_u8())
+    b.push_byte(((h >> 8) & 255).to_u8())
+    b.push_byte((h & 255).to_u8())
+    // bit depth, color type, compression, filter, interlace + dummy CRC
+    for x in [8u8, 6, 0, 0, 0, 0, 0, 0, 0] { b.push_byte(x) }
+    b.into_vec()
+}
+
+/// Minimal valid GIF89a header with dimensions `w x h`.
+priv fn fake_gif(w: u16, h: u16) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GIF89a")
+    b.push_byte((w & 255).to_u8())
+    b.push_byte(((w >> 8) & 255).to_u8())
+    b.push_byte((h & 255).to_u8())
+    b.push_byte(((h >> 8) & 255).to_u8())
+    b.into_vec()
+}
+
+/// Minimal JPEG with SOI + APP0 + SOF0 encoding `w x h`.
+priv fn fake_jpeg(w: u16, h: u16) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    // SOI
+    b.push_byte(0xff); b.push_byte(0xd8)
+    // APP0 (length 4: 2 length bytes + 2 dummy bytes)
+    b.push_byte(0xff); b.push_byte(0xe0); b.push_byte(0); b.push_byte(4); b.push_byte(0); b.push_byte(0)
+    // SOF0 (length 11: 2 len + 1 precision + 2 height + 2 width + 4 extra)
+    b.push_byte(0xff); b.push_byte(0xc0); b.push_byte(0); b.push_byte(11); b.push_byte(8)
+    b.push_byte(((h >> 8) & 255).to_u8()); b.push_byte((h & 255).to_u8())
+    b.push_byte(((w >> 8) & 255).to_u8()); b.push_byte((w & 255).to_u8())
+    for _i in 0..4 { b.push_byte(0) }
+    // EOI
+    b.push_byte(0xff); b.push_byte(0xd9)
+    b.into_vec()
+}
+
+test "blobs store, deduplicate, probe dimensions, list, and delete" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, BlobsInMemory } {
+        let png = fake_png(640, 480)
+        let first = put_blob(png, BlobPut { name: "../photos/sunset.png", kind: "cards", ref_id: "c1" })?
+        assert is_blob_hash(first.hash)
+        assert first.mime == "image/png"
+        assert first.name == "sunset.png"
+        assert first.bytes == png.len()
+        assert first.width == 640 && first.height == 480
+        assert first.kind == "cards" && first.ref_id == "c1"
+
+        // Content-addressed deduplication returns the same hash and keeps one row.
+        let dup = put_blob(png, BlobPut { name: "copy.png" })?
+        assert dup.hash == first.hash
+        assert blob_stats()?.0 == 1
+
+        // Lookup returns exact metadata and bytes.
+        let .Some((meta, raw)) = get_blob(first.hash)? else { assert false; return }
+        assert meta.hash == first.hash && raw == png
+
+        // Second blob with GIF dimensions + listing + filtering.
+        let gif = fake_gif(120, 80)
+        let second = put_blob(gif, BlobPut { name: "anim.gif", kind: "notes", ref_id: "n1" })?
+        assert second.mime == "image/gif" && second.width == 120 && second.height == 80
+        assert list_blobs()?.len() == 2
+        assert list_blobs("cards", "c1")?.len() == 1
+        assert list_blobs("notes", "")?.len() == 1
+
+        // Size limit enforcement.
+        let too_big = try { let _ = put_blob(png, BlobPut {}, 10)?; "" } catch { BlobRefused { why } => why, _ => ? }
+        assert too_big.contains("exceeds the limit")
+
+        // Delete removes both metadata and raw bytes.
+        assert delete_blob(first.hash)?
+        assert !delete_blob(first.hash)?
+        assert get_blob(first.hash)? is .None
+        assert list_blobs()?.len() == 1
+
+        // JSON shape includes url and thumb dimensions.
+        let j = blob_meta_json(first)
+        assert text(j, "url") == .Some("/api/blobs/${first.hash}")
+        assert match j.get_view("thumb") { .Some(t) => t.to_owned().encode().contains("256"), .None => false }
+    }
+}
+
+test "blobs garbage-collect unreferenced blobs while preserving live references" {
+    provide { std.sys.Clock.Test, sql.sqlite.Memory, OnSql, Indexed, BlobsInMemory } {
+        let a = put_blob(std.bytes.of_str("attached-live"), BlobPut { name: "a.txt", kind: "cards", ref_id: "live1" })?
+        let b = put_blob(std.bytes.of_str("attached-dead"), BlobPut { name: "b.txt", kind: "cards", ref_id: "gone1" })?
+        let c = put_blob(std.bytes.of_str("inline-ref"), BlobPut { name: "c.txt" })?
+        let d = put_blob(std.bytes.of_str("orphan"), BlobPut { name: "d.txt" })?
+
+        put("cards", "live1", obj(r#"{"title":"Keep me"}"#), ME)?
+        put("cards", "other", obj("{\"title\":\"Has ref\",\"img\":\"/api/blobs/${c.hash}\"}"), ME)?
+
+        let removed = gc_unreferenced_blobs()?
+        assert removed == 2
+        assert get_blob_meta(a.hash)? is .Some(_)
+        assert get_blob_meta(c.hash)? is .Some(_)
+        assert get_blob_meta(b.hash)? is .None
+        assert get_blob_meta(d.hash)? is .None
+    }
+}
+
+test "blob helpers probe JPEG, SVG, thumbnail dimensions, and decode base64 data URIs" {
+    assert probe_dimensions(fake_jpeg(1920, 1080), "image/jpeg") == (1920, 1080)
+    assert probe_dimensions(std.bytes.of_str("<svg width=\"400\" height=\"200\"></svg>"), "image/svg+xml") == (400, 200)
+    assert probe_dimensions(std.bytes.of_str("<svg viewBox=\"0 0 800 600\"></svg>"), "image/svg+xml") == (800, 600)
+    assert thumbnail_dims(1920, 1080, 256) == (256, 144)
+    assert thumbnail_dims(500, 1000, 200) == (100, 200)
+    assert thumbnail_dims(64, 48, 256) == (64, 48)
+
+    let (bytes, mime) = decode_base64_blob("data:text/plain;base64,SGVsbG8gV29ybGQ=")?
+    assert mime == "text/plain" && (std.text.from_utf8_slice(bytes) catch { _ => "" }) == "Hello World"
+    let (plain, no_mime) = decode_base64_blob("SGVsbG8=")?
+    assert no_mime == "" && (std.text.from_utf8_slice(plain) catch { _ => "" }) == "Hello"
+}
