@@ -3,7 +3,7 @@
 # for looking at trees, and the files the web client loads.
 set -eu
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH"
+if [ -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then export PATH="$HOME/.blood/toolchains/v0.0.19:$PATH"; elif ! command -v blood >/dev/null 2>&1; then export PATH="$PATH:$HOME/.blood/bin"; fi
 out=dist/sheet
 mkdir -p "$out/fonts"
 blood build vampi_sheet --emit cdylib --target wasm32-unknown-unknown -o "$out/sheet.wasm"

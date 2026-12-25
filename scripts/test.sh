@@ -2,7 +2,7 @@
 # Runs every test, in groups side by side. The groups that draw need scripts of their own; see those.
 set -u
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH"
+if [ -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then export PATH="$HOME/.blood/toolchains/v0.0.19:$PATH"; elif ! command -v blood >/dev/null 2>&1; then export PATH="$PATH:$HOME/.blood/bin"; fi
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 start() { name=$1; shift; { "$@" >"$logs/$name" 2>&1; echo $? >"$logs/$name.code"; } & }

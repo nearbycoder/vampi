@@ -5,7 +5,7 @@
 #   KEEP_WEB=1    uses the WebAssembly that is there       KEEP_SHOTS=1    leaves the pictures as they are
 set -eu
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH"
+if [ -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then export PATH="$HOME/.blood/toolchains/v0.0.19:$PATH"; elif ! command -v blood >/dev/null 2>&1; then export PATH="$PATH:$HOME/.blood/bin"; fi
 out=dist/site
 [ -n "${KEEP_WEB:-}" ] && [ -f dist/web/core.wasm ] || scripts/build-web.sh
 mkdir -p "$out/app" "$out/demo"
