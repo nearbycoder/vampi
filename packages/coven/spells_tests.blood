@@ -433,3 +433,140 @@ test "a person stops one run, and reads what always asks" {
         assert is_refused(r#"[{"put":"rules","id":"devices","fields":{"on":false}}]"#) != ""
     }
 }
+
+test "rapid spell call status updates preserve exact runs() parity and keep active-run index accurate" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        crypt.pour("notes", "n1", .Some(json(r#"{"title":"Alpha"}"#)))?
+
+        // A single program making 24 rapid external service calls across 6 waves (4 calls per wave)
+        // interleaved with Vampi record reads.
+        let code = """
+let total = 0;
+for (let w = 0; w < 6; w++) {
+    const notes = await vampi.records('notes');
+    total += notes.length;
+    const batch = await Promise.all([
+        linear.list_issues({ team: 'ENG' }),
+        notion.search({ query: 'q' + w }),
+        linear.list_issues({ team: 'ENG' }),
+        notion.search({ query: 'r' + w }),
+    ]);
+    total += batch[0].issues.length;
+}
+return total;
+"""
+        let (r, wave) = program(1, code)?
+        assert r.held != ""
+        assert count_active_under("r1")? == 1
+        assert active_ids_under("r1")? == [r.held.clone()]
+
+        // Answer every wave of calls rapidly and verify active-run tracking + streaming `runs()` view.
+        let answered_calls: u64 = 0
+        let pending = wave
+        let final_fx: Vec<Effect> = []
+        while pending.len() > 0 {
+            let next_pending: Vec<Effect> = []
+            for e in pending {
+                if e is .Bond { errand: .Call { call, tool, .. } } {
+                    answered_calls += 1
+                    let payload = if tool == "list_issues" { ANSWER } else { r#"{"results":[]}"# }
+                    let more = says(call, payload)?
+                    for m in more {
+                        if m is .Say { .. } { final_fx.push(m.clone()) }
+                        else { next_pending.push(m.clone()) }
+                    }
+                }
+            }
+            if next_pending.len() > 0 {
+                assert count_active_under("r1")? == 1
+                let mid = runs(crypt.Query { kind: "runs", where: [("chat", [text("r1")])] })?
+                assert mid.len() == 1 && veins.str_at(mid[0], "status") == "running"
+            }
+            pending = next_pending
+        }
+        assert answered_calls == 24
+        assert heard(final_fx).contains("18")
+        assert count_active_under("r1")? == 0
+        assert active_ids_under("r1")?.len() == 0
+
+        // Complete 25 more runs in r1 and check `runs()` view parity against standalone `run_row()` + O(1) `stop_runs()`.
+        for i in 2..27u64 {
+            let (rep, _) = program(i, "return (await vampi.records('notes')).length + $i")?
+            assert rep.held == "" && rep.body.contains("${i + 1}")
+        }
+        assert count_active_under("r1")? == 0
+        let stop_fx: Vec<Effect> = []
+        stop_runs("r1", "done", mut stop_fx)?
+        assert stop_fx.len() == 0
+
+        let rows = runs(crypt.Query { kind: "runs", where: [("chat", [text("r1")])] })?
+        assert rows.len() == 26
+        let raw_spells = crypt.under("spells", "r1", RUNS_OF_CHAT)?
+        assert rows.len() == raw_spells.len()
+        for i in 0..rows.len() {
+            assert rows[i].encode() == run_row(raw_spells[i])?.encode()
+        }
+        assert veins.str_at(rows[0], "status") == "done"
+        assert listed(veins.at(rows[0], "calls")).len() == 30
+    }
+}
+
+test "bounded per-automation run retention keeps newest runs and never drops active waiting runs" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        two_services()?
+        // Code cron that completes immediately.
+        keep_row("crons", "fast", r#"{"title":"Fast","when":"every 5m","code":"return 1"}"#)?
+        let _ = picks("once")?
+        let init_fx: Vec<Effect> = []
+        let _ = tick(utc(), mut init_fx)?
+
+        // Execute 28 runs (exceeding RUNS_OF_TIDE = 20) and verify strict retention bound.
+        for _ in 0..28u64 {
+            wait(301_000)
+            let fx: Vec<Effect> = []
+            let _ = tick(utc(), mut fx)?
+            let _ = cast_all(fx)?
+        }
+        let stored = crypt.under("spells", "crons-fast", crypt.ALL)?
+        assert stored.len() == RUNS_OF_TIDE
+        assert count_active_under("crons-fast")? == 0
+        for s in stored { assert is_over(s) }
+
+        // Feed with a waiting (asking) oldest run: subsequent completed runs must still prune
+        // oldest finished runs to stay bounded at RUNS_OF_TIDE without dropping the active run.
+        keep_row("feeds", "alerts", r#"{"title":"Alerts","source":{"hook":true},"into":"alerts","key":"{item.id}","fields":{"title":"{item.title}"},"code":"if (input.added[0] && input.added[0].title === 'ASK') { await linear.create_issue({ title: 'Hold' }); } return 'ok'"}"#)?
+        let _ = picks("once")?
+        press(r#"{"automation":"feeds/alerts","task":"secret"}"#, r#"{"secret":"a secret of the service"}"#, mut init_fx)?
+
+        // First delivery triggers a waiting run (asks permission for linear.create_issue).
+        let ask_body = r#"{"id":"a0","title":"ASK"}"#
+        let fx0: Vec<Effect> = []
+        assert taken_in("alerts", std.bytes.of_str(ask_body), as_github("a secret of the service", ask_body), mut fx0)?
+        let _ = cast_all(fx0)?
+        assert count_active_under("feeds-alerts")? == 1
+        let waiting_id = active_ids_under("feeds-alerts")?[0].clone()
+
+        // Send 24 more non-asking deliveries that finish immediately.
+        for i in 1..25u64 {
+            let body = "{\"id\":\"a$i\",\"title\":\"OK$i\"}"
+            let fxi: Vec<Effect> = []
+            assert taken_in("alerts", std.bytes.of_str(body), as_github("a secret of the service", body), mut fxi)?
+            let _ = cast_all(fxi)?
+        }
+
+        // Waiting run is preserved; total stored runs stay strictly bounded to RUNS_OF_TIDE (20).
+        let feed_runs = crypt.under("spells", "feeds-alerts", crypt.ALL)?
+        assert feed_runs.len() == RUNS_OF_TIDE
+        assert count_active_under("feeds-alerts")? == 1
+        assert crypt.get("spells", waiting_id)? is .Some(_)
+        assert veins.str_at(crypt.get("spells", waiting_id)? ?? empty(), "state") == "asking"
+
+        // Answering the waiting run finishes it cleanly and drops active count to 0.
+        let _ = picks("no")?
+        assert count_active_under("feeds-alerts")? == 0
+        assert crypt.under("spells", "feeds-alerts", crypt.ALL)?.len() == RUNS_OF_TIDE
+    }
+}

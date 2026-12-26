@@ -10,8 +10,27 @@ priv const THEN_MS: i64 = 300_000
 priv const HOUR_MS: i64 = 3_600_000
 /// The person's answer to one of Vampi's own questions starts with this, unlike a vendor's.
 priv const OWN_ASK: str = "vampi:"
+/// Cached runnable schedule index for fast O(1) idle ticks and targeted due-only dispatch.
+priv const TIDE_SCHED_META: str = "tide-sched"
 
 priv fn is_tide(kind: str) -> bool { kind == "feeds" || kind == "crons" || kind == "triggers" }
+
+priv fn truthy_at(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) { .Some(x) => veins.truthy(x), .None => false }
+}
+
+priv fn is_hook_record(v: std.json.Value) -> bool {
+    match v.get_view("source") { .Some(s) => s.get_view("hook") is .Some(_), .None => false }
+}
+
+priv fn tide_affects_sched(kind: str, fields: std.json.Value) -> bool {
+    if kind == "triggers" { return false }
+    fields.get_view("due") is .Some(_)
+        || fields.get_view("now") is .Some(_)
+        || fields.get_view("busy") is .Some(_)
+        || fields.get_view("allowed") is .Some(_)
+        || fields.get_view("refused") is .Some(_)
+}
 
 /// What the server knows about a feed or cron, kept out of the record so nobody can edit it:
 /// `allowed`, `refused`, `asked`, `state`, `due`, `now`, `busy`, `failures`, `why`, `note`, `last`,
@@ -20,9 +39,18 @@ priv fn tide(kind: str, id: str) -> std.json.Value needs { crypt.Crypt } fails {
     std.json.Value.parse(crypt.meta("tide:$kind/$id")? ?? "{}") ?? empty()
 }
 
-priv fn set_tide(kind: str, id: str, fields: std.json.Value) needs { crypt.Crypt } fails { crypt.Broken } {
-    crypt.set_meta("tide:$kind/$id", crypt.merge(tide(kind, id)?, fields).encode())?
+priv fn set_tide_from(kind: str, id: str, current: std.json.Value, fields: std.json.Value, drop_sched: bool) -> std.json.Value
+    needs { crypt.Crypt } fails { crypt.Broken }
+{
+    let merged = crypt.merge(current, fields)
+    crypt.set_meta("tide:$kind/$id", merged.encode())?
+    if drop_sched && tide_affects_sched(kind, fields) { crypt.drop_meta(TIDE_SCHED_META)? }
     touched("tides")
+    merged
+}
+
+priv fn set_tide(kind: str, id: str, fields: std.json.Value) needs { crypt.Crypt } fails { crypt.Broken } {
+    let _ = set_tide_from(kind, id, tide(kind, id)?, fields, true)?
 }
 
 /// The actions in `list` that start an agent, joined as the person should read them.
@@ -31,24 +59,70 @@ priv fn asks_in(list: std.json.Value) -> str {
     for i in 0..list.len() {
         if list.at_view(i) is .Some(a) {
             if a.get_view("ask") is .Some(p) { out.push(veins.show(p)) }
-            let later = if has(a.to_owned(), "call") { asks_in(veins.at(a.to_owned(), "then")) } else { "" }
-            if later.len() > 0 { out.push(later) }
+            if a.get_view("call") is .Some(_) {
+                if a.get_view("then") is .Some(th) {
+                    let later = asks_in(th)
+                    if later.len() > 0 { out.push(later) }
+                }
+            }
         }
     }
     std.text.join(out, "; ")
+}
+
+/// Zero-allocation predicate matching `asks_in(list).len() > 0`.
+priv fn has_ask(list: std.json.Value) -> bool {
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(a) {
+            if a.get_view("ask") is .Some(p) && veins.show(p).len() > 0 { return true }
+            if a.get_view("call") is .Some(_) {
+                if a.get_view("then") is .Some(th) && has_ask(th) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Zero-allocation predicate matching `uses_in(v).len() > 0`.
+priv fn has_call(v: std.json.Value) -> bool {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() {
+                if has_call(items.get(i)) { return true }
+            }
+            false
+        }
+        .Object { values, .. } => {
+            if v.get_view("call") is .Some(_) { return true }
+            for i in 0..values.len() {
+                if has_call(values.get(i)) { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn uses_in_calls(all: Vec<std.json.Value>) -> str {
+    if all.len() == 0 { return "" }
+    let out = std.text.Builder.new()
+    for c in all {
+        let name = veins.str_at(c, "call").replace("__", "/")
+        let at = name.find("/") ?? 0
+        out.push_str("\nIt uses ")
+        out.push_str(in_words(name[0..at].clone()))
+        out.push_str(": ")
+        out.push_str(in_words(name[at + 1..name.len()].clone()))
+        out.push_str(args_in_words(veins.at(c, "args")))
+    }
+    out.finish()
 }
 
 /// The tools of connected services that `list` uses, one to a line, with what they are given.
 priv fn uses_in(list: std.json.Value) -> str {
     let all: Vec<std.json.Value> = []
     calls_in(list, mut all)
-    let out = ""
-    for c in all {
-        let name = veins.str_at(c, "call").replace("__", "/")
-        let at = name.find("/") ?? 0
-        out.push("\nIt uses ${in_words(name[0..at].clone())}: ${in_words(name[at + 1..name.len()].clone())}${args_in_words(veins.at(c, "args"))}")
-    }
-    out
+    uses_in_calls(all)
 }
 
 priv fn action_problems(list: std.json.Value, field: str, mut out: Vec<str>) {
@@ -93,7 +167,7 @@ priv fn code_problems(v: std.json.Value, other: str, mut out: Vec<str>) {
 
 priv const ONLY_YOU_RESUME: str = "the person paused this, and only they can resume it, in Settings"
 
-priv fn is_paused(v: std.json.Value) -> bool { veins.truthy(veins.at(v, "paused")) }
+priv fn is_paused(v: std.json.Value) -> bool { truthy_at(v, "paused") }
 
 /// Identifies exactly what a person allows. Titles and layout are not part of it.
 priv fn terms(kind: str, v: std.json.Value) -> str {
@@ -111,7 +185,14 @@ priv fn terms(kind: str, v: std.json.Value) -> str {
 }
 
 /// A cron that only changes records needs no permission: whoever wrote it could do that already.
-priv fn needs_leave(kind: str, v: std.json.Value) -> bool { if kind == "triggers" { return trigger_needs_leave(v) }; kind == "feeds" || has(v, "code") || asks_in(veins.at(v, "do")).len() > 0 || uses_in(veins.at(v, "do")).len() > 0 }
+priv fn needs_leave(kind: str, v: std.json.Value) -> bool {
+    if kind == "triggers" { return trigger_needs_leave(v) }
+    if kind == "feeds" || has(v, "code") { return true }
+    match v.get_view("do") {
+        .Some(list) => has_ask(list) || has_call(list),
+        .None => false,
+    }
+}
 
 priv fn is_allowed(kind: str, v: std.json.Value, t: std.json.Value) -> bool {
     !needs_leave(kind, v) || veins.str_at(t, "allowed") == terms(kind, v)
@@ -153,13 +234,13 @@ priv fn propose(kind: str, id: str, chat: str) needs { crypt.Crypt, Shelf, std.s
     o.push("why", .Null)
     o.push("note", .Null)
     o.push("failures", .Null)
-    set_tide(kind, id, o.finish())?
-    let t = tide(kind, id)?
+    let t = set_tide_from(kind, id, tide(kind, id)?, o.finish(), true)?
     let now = terms(kind, v)
-    if is_allowed(kind, v, t) || veins.str_at(t, "asked") == now { return }
+    let allowed = !needs_leave(kind, v) || veins.str_at(t, "allowed") == now
+    if allowed || veins.str_at(t, "asked") == now { return }
     let room = if chat.len() > 0 && crypt.has("chats", chat)? { chat.clone() } else { permissions_chat()?; "permissions" }
     close_own_asks(kind, id)?
-    set_tide(kind, id, one("asked", text(now)))?
+    let _ = set_tide_from(kind, id, t, one("asked", text(now)), false)?
     let (first, rest) = first_line(request_words(kind, v)?)
     let _ = open_ask(room, "$OWN_ASK$kind/$id/$now", first, allow_words("Allow", false, "Don't allow"), one("detail", if rest.len() > 0 { text(rest) } else { .Null }))?
 }
@@ -173,8 +254,10 @@ priv fn permissions_chat() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Br
 
 /// Withdraws questions about an older version of the same feed or cron.
 priv fn close_own_asks(kind: str, id: str) needs { crypt.Crypt, Shelf, std.sys.Clock } fails { crypt.Broken } {
-    for a in crypt.all("asks")? {
-        if veins.str_at(a, "_ask").starts_with("$OWN_ASK$kind/$id/") {
+    if crypt.count("asks")? == 0 { return }
+    let lead = "$OWN_ASK$kind/$id/"
+    for a in crypt.holding("asks", lead, crypt.ALL)? {
+        if veins.str_at(a, "_ask").starts_with(lead) {
             drop_ask(veins.str_at(a, "id"))?
         }
     }
@@ -202,86 +285,308 @@ priv fn on_unattended_end(who: str, trouble: str) needs { crypt.Crypt } fails { 
     }
 }
 
-/// The kind `automations`: every feed and cron with how it is doing.
-priv fn automations() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let out: Vec<std.json.Value> = []
-    for kind in ["crons", "feeds", "triggers"] { for v in crypt.all(kind)? { out.push(automation(kind, v)?) } }
-    out
-}
+// --- Fast interval parsing matching veins/when.blood ---
 
-priv fn automation(kind: str, v: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let id = veins.str_at(v, "id")
-    let t = tide(kind, id)?
-    let o = std.json.object()
-    let why = if has(t, "why") { veins.str_at(t, "why") } else { veins.str_at(t, "then_why") }
-    let now = terms(kind, v)
-    let state = if !is_allowed(kind, v, t) { if veins.str_at(t, "refused") == now { "refused" } else { "waiting" } } else if is_paused(v) { "paused" }
-        else if veins.truthy(veins.at(t, "busy")) { "running" } else if why.len() > 0 { "failing" } else { "on" }
-    let hook = veins.is_hook(veins.at(v, "source"))
-    o.push("id", text("$kind/$id"))
-    o.push("title", veins.at(v, "title"))
-    o.push("about", text(tide_words(kind, v)?))
-    o.push("icon", text(if veins.str_at(v, "icon").len() > 0 { veins.str_at(v, "icon") } else if kind == "feeds" { "rss" } else if kind == "triggers" { "bolt" } else { "clock" }))
-    for e in crypt.versions(kind, id, 1)? { o.push("who", text(who_words(e.author)?)) }
-    o.push("status", text(state))
-    o.push("why", text(sentence(why)))
-    let when = if kind == "triggers" { "trigger" } else if hook { "hook" } else { veins.str_at(v, if kind == "feeds" { "every" } else { "when" }) }
-    o.push("when", text(when))
-    o.push("words", text(if kind == "triggers" { veins.trigger_words(v) } else if hook { "When something is sent" } else { veins.when_words(when) }))
-    if hook {
-        o.push("address", text(hook_address(id)?))
-        o.push("secret", text(if veins.str_at(t, "secret").len() == 0 { "none" } else if veins.truthy(veins.at(t, "secret_new")) { "new" } else { "set" }))
+priv fn tide_eq_ascii_lower(s: str, from: u64, to: u64, lit: str) -> bool {
+    if to - from != lit.len() { return false }
+    for i in 0..lit.len() {
+        let b = s.byte(from + i)
+        let low = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if low != lit.byte(i) { return false }
     }
-    o.push("next", veins.at(t, "next_run"))
-    o.push("last", veins.at(t, "last_run"))
-    o.push("next_ms", list_of(if state == "on" && kind != "triggers" { next_times(when, int_at(t, "due"))? } else { [] }))
-    o.push("may", list_of(may_of(kind, v)?))
-    o.push("code", text(if has(v, "code") { veins.str_at(v, "code") } else { std.json.format_pretty(without_id(v).encode()) ?? "" }))
-    o.push("terms", text(now))
-    let page = page_with(kind, v)?
-    if page.len() > 0 { o.push("page", text(page)); o.push("page_title", text(title_at("pages/$page")?)) }
-    // What a person is asked to allow.
-    if needs_leave(kind, v) { o.push("request", text(request_words(kind, v)?)) }
-    o.finish()
+    true
 }
 
-/// When it runs in the next 24 hours, at most 48 times.
-priv fn next_times(when: str, due: i64) -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+priv fn tide_is_ascii_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+/// Fast-path interval parser matching `veins.parse_when_text` for `"every 5m"` / `"2m"` schedules.
+priv fn parse_every_ms(s: str) -> Option<i64> {
+    let t = s.trim()
+    let len = t.len()
+    if len == 0 { return .None }
+    let first = t.byte(0)
+    if first == '@' || first == '*' { return .None }
+    let has_every = len > 6 && tide_eq_ascii_lower(t, 0, 6, "every ")
+    if !has_every && !std.text.is_ascii_digit(first) { return .None }
+    let pos: u64 = if has_every { 6 } else { 0 }
+    while pos < len && tide_is_ascii_ws(t.byte(pos)) { pos += 1 }
+    let num_start = pos
+    while pos < len && std.text.is_ascii_digit(t.byte(pos)) { pos += 1 }
+    let digits = pos - num_start
+    if digits > 6 || (digits == 0 && !has_every) { return .None }
+    while pos < len && tide_is_ascii_ws(t.byte(pos)) { pos += 1 }
+    if pos >= len { return .None }
+    let unit_start = pos
+    for i in unit_start..len { if t.byte(i) == ' ' { return .None } }
+    let size: i64 = if tide_eq_ascii_lower(t, unit_start, len, "s") || tide_eq_ascii_lower(t, unit_start, len, "sec") || tide_eq_ascii_lower(t, unit_start, len, "second") || tide_eq_ascii_lower(t, unit_start, len, "seconds") { 1000 }
+        else if tide_eq_ascii_lower(t, unit_start, len, "m") || tide_eq_ascii_lower(t, unit_start, len, "min") || tide_eq_ascii_lower(t, unit_start, len, "minute") || tide_eq_ascii_lower(t, unit_start, len, "minutes") { 60_000 }
+        else if tide_eq_ascii_lower(t, unit_start, len, "h") || tide_eq_ascii_lower(t, unit_start, len, "hour") || tide_eq_ascii_lower(t, unit_start, len, "hours") { HOUR_MS }
+        else if tide_eq_ascii_lower(t, unit_start, len, "d") || tide_eq_ascii_lower(t, unit_start, len, "day") || tide_eq_ascii_lower(t, unit_start, len, "days") { veins.DAY }
+        else { return .None }
+    let n: i64 = if digits == 0 { 1 } else {
+        let acc: i64 = 0
+        for i in num_start..num_start + digits { acc = acc * 10 + (t.byte(i) - '0').to_i64() }
+        acc
+    }
+    let ms = n * size
+    if ms < 10_000 || ms > 366 * veins.DAY { return .None }
+    .Some(ms)
+}
+
+// --- Shared per-query context for `automations()` view assembly ---
+
+priv struct AutomationsCtx {
+    tides_loaded: bool = false
+    tides_raw: Map<str, str> = Map.new()
+    offset: i32 = 0
+    address: str = ""
+    address_loaded: bool = false
+    book_alone: Option<spell.Book> = .None
+    bonds_loaded: bool = false
+    bonds: Map<str, std.json.Value> = Map.new()
+    pages_loaded: bool = false
+    page_ids: Vec<str> = []
+    page_set: Set<str> = Set.new()
+    page_titles: Map<str, str> = Map.new()
+    who_cache: Map<str, str> = Map.new()
+    when_words_cache: Map<str, str> = Map.new()
+    next_times_cache: Map<str, Vec<std.json.Value>> = Map.new()
+    service_titles: Map<str, str> = Map.new()
+    default_agent_name: Option<str> = .None
+}
+
+priv fn AutomationsCtx.new(batch_tides: bool) -> AutomationsCtx needs { crypt.Crypt } fails { crypt.Broken } {
+    let ctx = AutomationsCtx {
+        offset: (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32(),
+    }
+    if batch_tides {
+        ctx.tides_loaded = true
+        for m in crypt.metas("tide:")? { ctx.tides_raw.insert(m.0.clone(), m.1.clone()) }
+    }
+    ctx
+}
+
+priv fn AutomationsCtx.tide_of(ctx: AutomationsCtx, kind: str, id: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    if ctx.tides_loaded {
+        return match ctx.tides_raw.get_view("$kind/$id") {
+            .Some(raw) => std.json.Value.parse(raw) ?? empty(),
+            .None => empty(),
+        }
+    }
+    tide(kind, id)?
+}
+
+priv fn AutomationsCtx.hook_addr(mut ctx: AutomationsCtx, feed: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if !ctx.address_loaded {
+        ctx.address = crypt.meta("address")? ?? ""
+        ctx.address_loaded = true
+    }
+    "${ctx.address}/hook/$feed"
+}
+
+priv fn AutomationsCtx.get_book(mut ctx: AutomationsCtx) -> spell.Book needs { crypt.Crypt } fails { crypt.Broken } {
+    if ctx.book_alone is .Some(b) { return b.clone() }
+    let b = book(true)?
+    ctx.book_alone = .Some(b.clone())
+    b
+}
+
+priv fn AutomationsCtx.bond_of(mut ctx: AutomationsCtx, id: str) -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
+    if !ctx.bonds_loaded {
+        ctx.bonds_loaded = true
+        if crypt.count("bonds")? > 0 {
+            for b in crypt.all("bonds")? { ctx.bonds.insert(veins.str_at(b, "id"), b.clone()) }
+        }
+    }
+    ctx.bonds.lookup(id) ?? empty()
+}
+
+priv fn AutomationsCtx.service_title_of(mut ctx: AutomationsCtx, id: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if ctx.service_titles.lookup(id) is .Some(t) { return t }
+    let title = if id == spell.WEB { "the web" }
+        else if id == "vampi" { "Vampi" }
+        else {
+            let b = ctx.bond_of(id)?
+            let t = veins.str_at(b, "title")
+            if t.len() > 0 { t } else {
+                let ct = veins.str_at(from_catalog(id) ?? empty(), "title")
+                if ct.len() > 0 { ct } else { sentence(spaced(id)) }
+            }
+        }
+    ctx.service_titles.insert(id.clone(), title.clone())
+    title
+}
+
+priv fn AutomationsCtx.when_words_of(mut ctx: AutomationsCtx, when: str) -> str {
+    if ctx.when_words_cache.lookup(when) is .Some(w) { return w }
+    let w = veins.when_words(when)
+    ctx.when_words_cache.insert(when.clone(), w.clone())
+    w
+}
+
+priv fn AutomationsCtx.who_of(mut ctx: AutomationsCtx, author: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if ctx.who_cache.lookup(author) is .Some(w) { return w }
+    let w = who_words(author)?
+    ctx.who_cache.insert(author.clone(), w.clone())
+    w
+}
+
+priv fn AutomationsCtx.default_agent_title(mut ctx: AutomationsCtx) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if ctx.default_agent_name is .Some(n) { return n.clone() }
+    let n = agent_name(crypt.get("agents", default_agent()?)? ?? empty())
+    ctx.default_agent_name = .Some(n.clone())
+    n
+}
+
+priv fn AutomationsCtx.ensure_pages(mut ctx: AutomationsCtx) needs { crypt.Crypt } fails { crypt.Broken } {
+    if ctx.pages_loaded { return }
+    ctx.pages_loaded = true
+    if crypt.count("pages")? == 0 { return }
+    for p in crypt.all("pages")? {
+        let pid = veins.str_at(p, "id")
+        ctx.page_ids.push(pid.clone())
+        let _ = ctx.page_set.insert(pid)
+    }
+}
+
+priv fn AutomationsCtx.page_title_of(mut ctx: AutomationsCtx, page: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if ctx.page_titles.lookup(page) is .Some(t) { return t }
+    let t = title_at("pages/$page")?
+    ctx.page_titles.insert(page.clone(), t.clone())
+    t
+}
+
+priv fn AutomationsCtx.source_words_of(mut ctx: AutomationsCtx, source: std.json.Value) -> (str, str) needs { crypt.Crypt } fails { crypt.Broken } {
+    if !has(source, "bond") { return (veins.describe(source), "") }
+    let b = ctx.bond_of(veins.str_at(source, "bond"))?
+    let tool = veins.str_at(source, "tool")
+    ("Read from ${veins.str_at(b, "title")} with its tool ${in_words(tool)}", args_in_words(veins.at(source, "args")))
+}
+
+priv fn AutomationsCtx.next_times_of(mut ctx: AutomationsCtx, when: str, due: i64) -> Vec<std.json.Value> {
+    if due <= 0 || due == std.i64.MAX { return [] }
+    if when == "hook" || when == "trigger" || when.len() == 0 { return [num(due)] }
+    if parse_every_ms(when) is .Some(step) {
+        let out: Vec<std.json.Value> = Vec.with_capacity(48)
+        let limit = due + veins.DAY
+        let at = due
+        while out.len() < 48 && at < limit {
+            out.push(num(at))
+            if at > 9_000_000_000_000 { break }
+            at += step
+        }
+        return out
+    }
+    let key = "$when\t$due"
+    if ctx.next_times_cache.lookup(key) is .Some(cached) { return cached }
     let out: Vec<std.json.Value> = []
-    if due <= 0 || due == std.i64.MAX { return out }
-    let offset = (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32()
+    let offset = ctx.offset
     let at = due
     while out.len() < 48 && at < due + veins.DAY {
         out.push(num(at))
         at = veins.next(when, { (_secs: i64) -> i32 => offset }, at) ?? break
     }
+    ctx.next_times_cache.insert(key, out.clone())
     out
 }
 
+/// The kind `automations`: every feed and cron with how it is doing.
+priv fn automations() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let ctx = AutomationsCtx.new(true)?
+    let out: Vec<std.json.Value> = []
+    for kind in ["crons", "feeds", "triggers"] {
+        if crypt.count(kind)? == 0 { continue }
+        for v in crypt.all(kind)? { out.push(automation_with(mut ctx, kind, v)?) }
+    }
+    out
+}
+
+priv fn automation(kind: str, v: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let ctx = AutomationsCtx.new(false)?
+    automation_with(mut ctx, kind, v)?
+}
+
+priv fn automation_with(mut ctx: AutomationsCtx, kind: str, v: std.json.Value) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let id = veins.str_at(v, "id")
+    let t = ctx.tide_of(kind, id)?
+    let o = std.json.object()
+    let why = if has(t, "why") { veins.str_at(t, "why") } else { veins.str_at(t, "then_why") }
+    let has_code = has(v, "code")
+    let code = if has_code { veins.str_at(v, "code") } else { "" }
+    let actions = if kind == "feeds" { veins.at(v, "then") } else { veins.at(v, "do") }
+    let asks = if !actions.is_null() { asks_in(actions) } else { "" }
+    let calls: Vec<std.json.Value> = []
+    if !actions.is_null() { calls_in(actions, mut calls) }
+    let needs = kind == "feeds" || has_code || asks.len() > 0 || calls.len() > 0
+    let now = terms(kind, v)
+    let allowed = !needs || veins.str_at(t, "allowed") == now
+    let state = if !allowed { if veins.str_at(t, "refused") == now { "refused" } else { "waiting" } } else if is_paused(v) { "paused" }
+        else if truthy_at(t, "busy") { "running" } else if why.len() > 0 { "failing" } else { "on" }
+    let source: std.json.Value = if kind == "feeds" { veins.at(v, "source") } else { .Null }
+    let hook = kind == "feeds" && veins.is_hook(source)
+    let src_words: (str, str) = if kind == "feeds" { ctx.source_words_of(source)? } else { ("", "") }
+    let mentions: Vec<spell.Tool> = if has_code { spell.mentions(ctx.get_book()?, code) } else { [] }
+    let code_summary = if has_code { code_words_with(mut ctx, mentions)? } else { "" }
+
+    o.push("id", text("$kind/$id"))
+    o.push("title", veins.at(v, "title"))
+    o.push("about", text(tide_words_with(kind, v, has_code, code_summary, actions, asks, src_words.0)?))
+    let icon = veins.str_at(v, "icon")
+    o.push("icon", text(if icon.len() > 0 { icon } else if kind == "feeds" { "rss" } else if kind == "triggers" { "bolt" } else { "clock" }))
+    for e in crypt.versions(kind, id, 1)? { o.push("who", text(ctx.who_of(e.author)?)) }
+    o.push("status", text(state))
+    o.push("why", text(sentence(why)))
+    let when = if kind == "triggers" { "trigger" } else if hook { "hook" } else { veins.str_at(v, if kind == "feeds" { "every" } else { "when" }) }
+    o.push("when", text(when))
+    let when_text = if kind == "triggers" { veins.trigger_words(v) } else if hook { "When something is sent" } else { ctx.when_words_of(when) }
+    o.push("words", text(when_text))
+    if hook {
+        o.push("address", text(ctx.hook_addr(id)?))
+        o.push("secret", text(if veins.str_at(t, "secret").len() == 0 { "none" } else if truthy_at(t, "secret_new") { "new" } else { "set" }))
+    }
+    o.push("next", veins.at(t, "next_run"))
+    o.push("last", veins.at(t, "last_run"))
+    o.push("next_ms", list_of(if state == "on" && kind != "triggers" { ctx.next_times_of(when, int_at(t, "due")) } else { [] }))
+    o.push("may", list_of(may_of_with(mut ctx, kind, source, src_words.0, calls, mentions, asks.len() > 0)?))
+    o.push("code", text(if has_code { code.clone() } else { std.json.format_pretty(without_id(v).encode()) ?? "" }))
+    o.push("terms", text(now))
+    let page = page_with_ctx(mut ctx, kind, v, code, actions)?
+    if page.len() > 0 { o.push("page", text(page)); o.push("page_title", text(ctx.page_title_of(page)?)) }
+    // What a person is asked to allow.
+    if needs { o.push("request", text(request_words_with(mut ctx, kind, v, code, mentions, calls, asks, src_words, when_text)?)) }
+    o.finish()
+}
+
 /// What it may do outside, one for each service and tool.
-priv fn may_of(kind: str, v: std.json.Value) -> Vec<std.json.Value> needs { crypt.Crypt } fails { crypt.Broken } {
+priv fn may_of_with(mut ctx: AutomationsCtx, kind: str, source: std.json.Value, src_reads: str, calls: Vec<std.json.Value>, mentions: Vec<spell.Tool>, has_asks: bool) -> Vec<std.json.Value>
+    needs { crypt.Crypt } fails { crypt.Broken }
+{
     let out: Vec<std.json.Value> = []
     let used: Vec<(str, bool)> = []
-    let source = veins.at(v, "source")
     if has(source, "bond") { used.push(("${veins.str_at(source, "bond")}/${veins.str_at(source, "tool")}", false)) }
-    else if kind == "feeds" { out.push(one("does", text(source_words(source)?.0))) }
-    let calls: Vec<std.json.Value> = []
-    calls_in(veins.at(v, if kind == "feeds" { "then" } else { "do" }), mut calls)
+    else if kind == "feeds" { out.push(one("does", text(src_reads))) }
     for c in calls { used.push((veins.str_at(c, "call").replace("__", "/"), true)) }
-    if has(v, "code") { for t in spell.mentions(book(true)?, veins.str_at(v, "code")) { if t.service != "vampi" || t.name == "ask" { used.push(("${t.service}/${t.name}", true)) } } }
+    for t in mentions { if t.service != "vampi" || t.name == "ask" { used.push(("${t.service}/${t.name}", true)) } }
     for u in used {
         let (service, tool) = split_path(u.0)
-        let b = crypt.get("bonds", service)? ?? empty()
+        let b = ctx.bond_of(service)?
         let o = std.json.object()
         o.push("service", text(if has(b, "title") { veins.str_at(b, "title") } else { in_words(service) }))
         o.push("icon", veins.at(b, "icon"))
         o.push("does", text(in_words(tool)))
-        for t in listed(veins.at(b, "tools")) { if veins.str_at(t, "name") == tool { o.push("writes", veins.at(t, "writes")); o.push("mode", veins.at(t, "mode")) } }
+        if b.get_view("tools") is .Some(tools_v) {
+            for i in 0..tools_v.len() {
+                if tools_v.at_view(i) is .Some(t) && veins.str_at(t, "name") == tool {
+                    o.push("writes", veins.at(t, "writes"))
+                    o.push("mode", veins.at(t, "mode"))
+                }
+            }
+        }
         out.push(o.finish())
     }
-    if asks_in(veins.at(v, if kind == "feeds" { "then" } else { "do" })).len() > 0 {
+    if has_asks {
         let o = std.json.object()
-        o.push("service", text(agent_name(crypt.get("agents", default_agent()?)? ?? empty())))
+        o.push("service", text(ctx.default_agent_title()?))
         o.push("icon", text("spark"))
         o.push("does", text("Ask an agent"))
         out.push(o.finish())
@@ -290,38 +595,103 @@ priv fn may_of(kind: str, v: std.json.Value) -> Vec<std.json.Value> needs { cryp
 }
 
 /// The page whose own records it writes, or blank.
-priv fn page_with(kind: str, v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+priv fn page_with_ctx(mut ctx: AutomationsCtx, kind: str, v: std.json.Value, code: str, actions: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    if code.len() > 0 {
+        ctx.ensure_pages()?
+        for id in ctx.page_ids {
+            if code.contains("'$id/") || code.contains("\"$id/") { return id.clone() }
+        }
+    }
     let kinds: Vec<str> = []
     if kind == "feeds" { kinds.push(veins.str_at(v, "into")) } else {
         if kind == "triggers" { kinds.push(veins.str_at(v, "kind")) }
-        for a in listed(veins.at(v, "do")) { for verb in ["add", "put", "toggle"] { if has(a, verb) { kinds.push(veins.str_at(a, verb)) } } }
+        for i in 0..actions.len() {
+            if actions.at_view(i) is .Some(a) {
+                for verb in ["add", "put", "toggle"] {
+                    if a.get_view(verb) is .Some(val) { kinds.push(veins.show(val)) }
+                }
+            }
+        }
     }
-    let code = veins.str_at(v, "code")
-    if code.len() > 0 { for p in crypt.all("pages")? { let id = veins.str_at(p, "id"); if code.contains("'$id/") || code.contains("\"$id/") { return id } } }
-    for k in kinds { let at = k.find("/") ?? continue; if crypt.has("pages", k[0..at])? { return k[0..at].clone() } }
+    for k in kinds {
+        let at = k.find("/") ?? continue
+        let pid = k[0..at].clone()
+        ctx.ensure_pages()?
+        if ctx.page_set.contains(pid) { return pid }
+    }
     ""
 }
 
 /// What a feed reads or a cron does, in plain words.
-priv fn tide_words(kind: str, v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt.Broken } {
-    if kind == "triggers" { return trigger_about(v)? }
-    if kind == "feeds" {
-        let then = asks_in(veins.at(v, "then"))
-        return "${source_words(veins.at(v, "source"))?.0}.${if has(v, "code") { " When it changes, ${code_words(v)?}." } else if then.len() > 0 { " When it changes, ask an agent: $then" } else { "" }}"
+priv fn tide_words_with(kind: str, v: std.json.Value, has_code: bool, code_summary: str, list: std.json.Value, asks: str, src_reads: str) -> str
+    needs { crypt.Crypt } fails { crypt.Broken }
+{
+    if kind == "triggers" {
+        if has_code { return "${veins.trigger_words(v)}, $code_summary." }
+        return trigger_about(v)?
     }
-    if has(v, "code") { return "${sentence(code_words(v)?)}." }
-    let list = veins.at(v, "do")
-    let asks = asks_in(list)
+    if kind == "feeds" {
+        return "$src_reads.${if has_code { " When it changes, $code_summary." } else if asks.len() > 0 { " When it changes, ask an agent: $asks" } else { "" }}"
+    }
+    if has_code { return "${sentence(code_summary)}." }
     if asks.len() > 0 { return "Ask an agent: $asks" }
     let out: Vec<str> = []
     for i in 0..list.len() {
-        let a = match list.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
-        let words = if has(a, "add") { "Add to ${veins.str_at(a, "add")}" } else if has(a, "del") { "Remove ${veins.str_at(a, "del")}" }
-            else if has(a, "call") { "Use ${veins.str_at(a, "call")}" } else if has(a, "refresh") { "Read ${veins.str_at(a, "refresh")} again" }
-            else { "Change ${veins.str_at(a, if has(a, "put") { "put" } else { "toggle" })}" }
-        if !out.contains(words) { out.push(words) }
+        if list.at_view(i) is .Some(a) {
+            let words = if a.get_view("add") is .Some(x) { "Add to ${veins.show(x)}" }
+                else if a.get_view("del") is .Some(x) { "Remove ${veins.show(x)}" }
+                else if a.get_view("call") is .Some(x) { "Use ${veins.show(x)}" }
+                else if a.get_view("refresh") is .Some(x) { "Read ${veins.show(x)} again" }
+                else { "Change ${veins.str_at(a, if a.get_view("put") is .Some(_) { "put" } else { "toggle" })}" }
+            if !out.contains(words) { out.push(words) }
+        }
     }
     std.text.join(out, ". ")
+}
+
+priv fn request_words_with(
+    mut ctx: AutomationsCtx,
+    kind: str,
+    v: std.json.Value,
+    code: str,
+    mentions: Vec<spell.Tool>,
+    calls: Vec<std.json.Value>,
+    asks: str,
+    src_words: (str, str),
+    when_text: str,
+) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let title = clip(veins.str_at(v, "title").replace("\n", " ").trim(), 80)
+    let uses = if code.len() > 0 {
+        let named: Vec<str> = Vec.with_capacity(mentions.len())
+        for t in mentions { named.push("${ctx.service_title_of(t.service)?}: ${in_words(t.name)}") }
+        "${if named.len() > 0 { "\nIt names ${std.text.join(named, ", ")}." } else { "" }}\nIt asks before anything that asks today. The program:\n$code"
+    } else {
+        uses_in_calls(calls)
+    }
+    if kind == "triggers" {
+        if code.len() > 0 { return "Let \"$title\" run a program on its own? $when_text.$uses" }
+        if asks.len() == 0 { return "Let \"$title\" run on its own? $when_text.$uses" }
+        return "Let \"$title\" ask an agent on its own? $when_text: $asks$uses"
+    }
+    if kind == "crons" {
+        if code.len() > 0 { return "Let \"$title\" run a program on its own? $when_text.$uses" }
+        if asks.len() == 0 { return "Let \"$title\" run on its own? $when_text.$uses" }
+        return "Let \"$title\" ask an agent on its own? $when_text: $asks$uses"
+    }
+    let every_raw = veins.str_at(v, "every")
+    let every = if every_raw.len() > 0 { " ${ctx.when_words_of(every_raw)}." } else { "" }
+    let after = if asks.len() > 0 { " When it changes, ask an agent: ${asks}" } else { "" }
+    "Turn on \"$title\"? ${src_words.0}.$every$after${src_words.1}${if code.len() > 0 { "\nWhen it changes, a program runs.$uses" } else if uses.len() > 0 { "\nWhen it changes:$uses" } else { "" }}"
+}
+
+priv fn code_words_with(mut ctx: AutomationsCtx, mentions: Vec<spell.Tool>) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    let used: Vec<str> = []
+    for t in mentions {
+        if t.service == "vampi" { continue }
+        let s = ctx.service_title_of(t.service)?
+        if !used.contains(s) { used.push(s) }
+    }
+    "it runs a program${if used.len() > 0 { " that uses ${std.text.join(used, ", ")}" } else { "" }}"
 }
 
 /// What a program is about, as far as it names it.
@@ -333,10 +703,117 @@ priv fn code_words(v: std.json.Value) -> str needs { crypt.Crypt } fails { crypt
 
 /// When `when` next comes round in the time zone `zone`, with its clock changes.
 priv fn next_due(when: str, zone: time.TimeZone, after_ms: i64) -> Option<i64> {
+    if after_ms >= 0 && after_ms <= 9_000_000_000_000 {
+        if parse_every_ms(when) is .Some(ms) { return .Some(after_ms + ms) }
+    }
     veins.next(when, { (secs: i64) -> i32 => zone.offset_at(secs).offset_secs }, after_ms)
 }
 
 priv fn moment(at: i64, zone: time.TimeZone) -> str { veins.moment(at, zone.offset_at(at / 1000).offset_secs) }
+
+// --- Compact persisted schedule index for `tick()` ---
+
+priv struct SchedEntry {
+    feed: bool
+    due: i64
+    asked: bool
+    id: str
+}
+
+priv fn sched_min_due(entries: Vec<SchedEntry>) -> i64 {
+    let min_due: i64 = std.i64.MAX
+    for e in entries {
+        let d = if e.asked { 0 } else { e.due }
+        if d < min_due { min_due = d }
+    }
+    min_due
+}
+
+priv fn encode_sched(rev: i64, fc: u64, cc: u64, fb: u64, cb: u64, entries: Vec<SchedEntry>) -> str {
+    let min_due = sched_min_due(entries)
+    let out = std.text.Builder.new()
+    out.push_str("$rev\t$fc\t$cc\t$fb\t$cb\t$min_due")
+    for e in entries {
+        out.push_str("\n")
+        out.push_str(if e.feed { "f" } else { "c" })
+        out.push_str("\t${e.due}\t")
+        out.push_str(if e.asked { "1" } else { "0" })
+        out.push_str("\t")
+        out.push_str(e.id)
+    }
+    out.finish()
+}
+
+/// Validates line 0 of `tide-sched` without parsing any schedule entries. Returns `min_due` on hit.
+priv fn sched_header_min(raw: str, rev: i64, fc: u64, cc: u64, fb: u64, cb: u64) -> Option<i64> {
+    let nl = raw.find("\n") ?? raw.len()
+    let head = raw[0..nl].clone().split("\t")
+    if head.len() != 6 { return .None }
+    if (std.num.parse_i64(head[0]) ?? -1) != rev { return .None }
+    if (std.num.parse_u64(head[1]) ?? std.u64.MAX) != fc { return .None }
+    if (std.num.parse_u64(head[2]) ?? std.u64.MAX) != cc { return .None }
+    if (std.num.parse_u64(head[3]) ?? std.u64.MAX) != fb { return .None }
+    if (std.num.parse_u64(head[4]) ?? std.u64.MAX) != cb { return .None }
+    .Some(std.num.parse_i64(head[5]) ?? 0)
+}
+
+priv fn decode_sched_entries(raw: str) -> Vec<SchedEntry> {
+    let nl = raw.find("\n") ?? return []
+    let out: Vec<SchedEntry> = []
+    let pos = nl + 1
+    while pos < raw.len() {
+        let end = raw.find_from("\n", pos) ?? raw.len()
+        let line = raw[pos..end].clone()
+        pos = end + 1
+        let parts = line.split("\t")
+        if parts.len() != 4 { continue }
+        out.push(SchedEntry {
+            feed: parts[0] == "f",
+            due: std.num.parse_i64(parts[1]) ?? 0,
+            asked: parts[2] == "1",
+            id: parts[3].clone(),
+        })
+    }
+    out
+}
+
+priv fn run_due_feed(f: std.json.Value, id: str, t: std.json.Value, mut fx: Vec<Effect>) -> bool
+    needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken }
+{
+    let source = veins.at(f, "source")
+    let o = std.json.object()
+    o.push("busy", flag(true))
+    o.push("now", .Null)
+    let _ = set_tide_from("feeds", id, t, o.finish(), false)?
+    if has(source, "bond") {
+        return read_bond(f, t, mut fx)?
+    }
+    fx.push(.Fetch { feed: id.clone(), source, state: veins.str_at(t, "state") })
+    false
+}
+
+priv fn run_due_cron(c: std.json.Value, id: str, t: std.json.Value, due: i64, asked: bool, now: i64, zone: time.TimeZone, mut fx: Vec<Effect>) -> (bool, i64)
+    needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken }
+{
+    let any = false
+    let o = std.json.object()
+    o.push("now", .Null)
+    let next = next_due(veins.str_at(c, "when"), zone, now)
+    let next_val = next ?? std.i64.MAX
+    o.push("due", num(next_val))
+    o.push("next_run", if next is .Some(at) { text(moment(at, zone)) } else { .Null })
+    // A cron just written has no due time yet: it waits for its first one. One that came due
+    // while the server was off runs once now.
+    if due > 0 || asked {
+        any = true
+        o.push("last", num(now))
+        o.push("last_run", text(moment(now, zone)))
+        let trouble = if has(c, "code") { start_code("crons", c, .Null, [], mut fx)? } else { run_unattended("crons-$id", veins.str_at(c, "title"), veins.at(c, "do"), labels_of(c), mut fx)? }
+        o.push("why", if trouble.len() > 0 { text(trouble) } else { .Null })
+    }
+    let _ = set_tide_from("crons", id, t, o.finish(), false)?
+    (any, next_val)
+}
 
 /// Starts every feed and cron whose time has come. The server calls this about once a second.
 pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { crypt.Crypt, Shelf, std.sys.Clock, std.sys.Random } fails { crypt.Broken } {
@@ -346,46 +823,119 @@ pub fn tick(zone: time.TimeZone, mut fx: Vec<Effect>) -> bool needs { crypt.Cryp
     if (std.num.parse_i64(crypt.meta("tidied")? ?? "0") ?? 0) + HOUR_MS < now { crypt.set_meta("tidied", "$now")?; forget_sent()? }
     tidy_history()?
     tick_copies(zone, mut fx)?
-    for f in crypt.all("feeds")? {
-        let id = veins.str_at(f, "id")
-        let t = tide("feeds", id)?
-        let source = veins.at(f, "source")
-        if has(source, "hook") || !is_allowed("feeds", f, t) || veins.truthy(veins.at(t, "busy")) { continue }
-        // A person asked for it now, which also works for one that is paused.
-        let asked = veins.truthy(veins.at(t, "now"))
-        if !asked && (veins.truthy(veins.at(f, "paused")) || int_at(t, "due") > now) { continue }
-        let o = std.json.object()
-        o.push("busy", flag(true))
-        o.push("now", .Null)
-        set_tide("feeds", id, o.finish())?
-        if has(source, "bond") {
-            if read_bond(f, t, mut fx)? { any = true }
-            continue
+
+    let fc = crypt.count("feeds")?
+    let cc = crypt.count("crons")?
+    if fc == 0 && cc == 0 { return any }
+
+    let rev = crypt.last_rev()?
+    let fb = crypt.bytes("feeds")?
+    let cb = crypt.bytes("crons")?
+
+    // Fast path: check persisted schedule index before scanning any feeds, crons, or tides.
+    if crypt.meta(TIDE_SCHED_META)? is .Some(raw) {
+        if sched_header_min(raw, rev, fc, cc, fb, cb) is .Some(min_due) {
+            if min_due > now { return any }
+            // Targeted due path: only load and run the few entries whose time has come.
+            let entries = decode_sched_entries(raw)
+            let next_entries: Vec<SchedEntry> = Vec.with_capacity(entries.len())
+            for e in entries {
+                if !e.asked && e.due > now {
+                    next_entries.push(e.clone())
+                    continue
+                }
+                if e.feed {
+                    let .Some(f) = crypt.get("feeds", e.id)? else { continue }
+                    let t = tide("feeds", e.id)?
+                    if is_hook_record(f) || truthy_at(t, "busy") { continue }
+                    let asked = truthy_at(t, "now")
+                    if !asked && (is_paused(f) || int_at(t, "due") > now) {
+                        if !is_paused(f) { next_entries.push(SchedEntry { feed: true, due: int_at(t, "due"), asked: false, id: e.id.clone() }) }
+                        continue
+                    }
+                    if !is_allowed("feeds", f, t) { continue }
+                    if run_due_feed(f, e.id, t, mut fx)? { any = true }
+                } else {
+                    let .Some(c) = crypt.get("crons", e.id)? else { continue }
+                    let t = tide("crons", e.id)?
+                    let asked = truthy_at(t, "now")
+                    let due = int_at(t, "due")
+                    let paused = is_paused(c)
+                    if !asked && (paused || due > now) {
+                        if !paused && due < std.i64.MAX { next_entries.push(SchedEntry { feed: false, due, asked: false, id: e.id.clone() }) }
+                        continue
+                    }
+                    if !is_allowed("crons", c, t) { continue }
+                    let (ran, next_val) = run_due_cron(c, e.id, t, due, asked, now, zone, mut fx)?
+                    if ran { any = true }
+                    if !paused && next_val < std.i64.MAX {
+                        next_entries.push(SchedEntry { feed: false, due: next_val, asked: false, id: e.id.clone() })
+                    }
+                }
+            }
+            // Persist updated index only if no external tide/automation mutation occurred during execution.
+            if crypt.meta(TIDE_SCHED_META)? is .Some(_)
+                && crypt.count("feeds")? == fc && crypt.count("crons")? == cc
+                && crypt.bytes("feeds")? == fb && crypt.bytes("crons")? == cb
+            {
+                crypt.set_meta(TIDE_SCHED_META, encode_sched(crypt.last_rev()?, fc, cc, fb, cb, next_entries))?
+            }
+            return any
         }
-        fx.push(.Fetch { feed: id, source, state: veins.str_at(t, "state") })
     }
-    for c in crypt.all("crons")? {
-        let id = veins.str_at(c, "id")
-        let t = tide("crons", id)?
-        if !is_allowed("crons", c, t) { continue }
-        let asked = veins.truthy(veins.at(t, "now"))
-        let due = int_at(t, "due")
-        if !asked && (veins.truthy(veins.at(c, "paused")) || due > now) { continue }
-        let o = std.json.object()
-        o.push("now", .Null)
-        let next = next_due(veins.str_at(c, "when"), zone, now)
-        o.push("due", num(next ?? std.i64.MAX))
-        o.push("next_run", if next is .Some(at) { text(moment(at, zone)) } else { .Null })
-        // A cron just written has no due time yet: it waits for its first one. One that came due
-        // while the server was off runs once now.
-        if due > 0 || asked {
-            any = true
-            o.push("last", num(now))
-            o.push("last_run", text(moment(now, zone)))
-            let trouble = if has(c, "code") { start_code("crons", c, .Null, [], mut fx)? } else { run_unattended("crons-$id", veins.str_at(c, "title"), veins.at(c, "do"), labels_of(c), mut fx)? }
-            o.push("why", if trouble.len() > 0 { text(trouble) } else { .Null })
+
+    // Cold / invalidated path: batch-load all tide metas once and rebuild the runnable index.
+    let tides_raw: Map<str, str> = Map.new()
+    for m in crypt.metas("tide:")? { tides_raw.insert(m.0.clone(), m.1.clone()) }
+    // Write a sentinel so any external `set_tide` during due-item execution drops it cleanly.
+    crypt.set_meta(TIDE_SCHED_META, "1")?
+    let entries: Vec<SchedEntry> = Vec.with_capacity(fc + cc)
+
+    if fc > 0 {
+        for f in crypt.all("feeds")? {
+            if is_hook_record(f) { continue }
+            let id = veins.str_at(f, "id")
+            let t = match tides_raw.get_view("feeds/$id") { .Some(s) => std.json.Value.parse(s) ?? empty(), .None => empty() }
+            if truthy_at(t, "busy") { continue }
+            let asked = truthy_at(t, "now")
+            let paused = is_paused(f)
+            if !asked && paused { continue }
+            if !is_allowed("feeds", f, t) { continue }
+            let due = int_at(t, "due")
+            if !asked && due > now {
+                entries.push(SchedEntry { feed: true, due, asked: false, id })
+                continue
+            }
+            if run_due_feed(f, id, t, mut fx)? { any = true }
         }
-        set_tide("crons", id, o.finish())?
+    }
+
+    if cc > 0 {
+        for c in crypt.all("crons")? {
+            let id = veins.str_at(c, "id")
+            let t = match tides_raw.get_view("crons/$id") { .Some(s) => std.json.Value.parse(s) ?? empty(), .None => empty() }
+            let asked = truthy_at(t, "now")
+            let paused = is_paused(c)
+            if !asked && paused { continue }
+            if !is_allowed("crons", c, t) { continue }
+            let due = int_at(t, "due")
+            if !asked && due > now {
+                if due < std.i64.MAX { entries.push(SchedEntry { feed: false, due, asked: false, id }) }
+                continue
+            }
+            let (ran, next_val) = run_due_cron(c, id, t, due, asked, now, zone, mut fx)?
+            if ran { any = true }
+            if !paused && next_val < std.i64.MAX {
+                entries.push(SchedEntry { feed: false, due: next_val, asked: false, id })
+            }
+        }
+    }
+
+    if crypt.meta(TIDE_SCHED_META)? is .Some(_)
+        && crypt.count("feeds")? == fc && crypt.count("crons")? == cc
+        && crypt.bytes("feeds")? == fb && crypt.bytes("crons")? == cb
+    {
+        crypt.set_meta(TIDE_SCHED_META, encode_sched(crypt.last_rev()?, fc, cc, fb, cb, entries))?
     }
     any
 }
@@ -411,21 +961,25 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
     let .Some(f) = crypt.get("feeds", feed)? else { return }
     let now = crypt.now_ms()
     let t = tide("feeds", feed)?
+    let hook = is_hook_record(f)
     let o = std.json.object()
     o.push("busy", .Null)
     let every = next_due(veins.str_at(f, "every"), zone, now) ?? now + 60_000
+    let due_ms: i64 = 0
+    let may_have_changed_tide = false
     match got {
         .Items { items, state, wait_ms, note } => {
             o.push("note", text(note))
             let (changed, news, full) = pour_fx(f, items, mut fx)?
             o.push("state", text(state))
-            o.push("due", num(std.num.max(every, now + wait_ms)))
+            due_ms = std.num.max(every, now + wait_ms)
+            o.push("due", num(due_ms))
             o.push("last", num(now))
             o.push("last_run", text(moment(now, zone)))
             o.push("why", if full.len() > 0 { text(full) } else { .Null })
             o.push("failures", .Null)
             // The first fill is not news, but what a service sends by itself always is.
-            let first = int_at(t, "last") == 0 && !veins.is_hook(veins.at(f, "source"))
+            let first = int_at(t, "last") == 0 && !hook
             if changed && !first && has(f, "code") {
                 let trouble = start_code("feeds", f, news, [source_label(veins.at(f, "source"))], mut fx)?
                 if trouble.len() > 0 { o.push("then_why", text(trouble)) }
@@ -433,11 +987,14 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
             if changed && !first && has(f, "then") && int_at(t, "then_due") <= now {
                 o.push("then_due", num(now + THEN_MS))
                 let _ = run_unattended("feeds-$feed", veins.str_at(f, "title"), veins.at(f, "then"), joined(labels_of(f), [source_label(veins.at(f, "source"))]), mut fx)?
+                may_have_changed_tide = true
             }
+            if changed { may_have_changed_tide = true }
         }
         .Unchanged { state, wait_ms } => {
             o.push("state", text(state))
-            o.push("due", num(std.num.max(every, now + wait_ms)))
+            due_ms = std.num.max(every, now + wait_ms)
+            o.push("due", num(due_ms))
             o.push("last", num(now))
             o.push("last_run", text(moment(now, zone)))
             o.push("why", .Null)
@@ -447,12 +1004,13 @@ pub fn on_got(feed: str, got: veins.Got, zone: time.TimeZone, mut fx: Vec<Effect
             let failures = int_at(t, "failures") + 1
             o.push("why", text(why))
             o.push("failures", num(failures))
-            o.push("due", num(now + veins.backoff(std.num.max(wait_ms, every - now), failures)))
+            due_ms = now + veins.backoff(std.num.max(wait_ms, every - now), failures)
+            o.push("due", num(due_ms))
         }
     }
-    let news = o.finish()
-    let next = if has(veins.at(f, "source"), "hook") { std.json.Value.Null } else { text(moment(int_at(news, "due"), zone)) }
-    set_tide("feeds", feed, crypt.set_field(news, "next_run", next))?
+    o.push("next_run", if hook { .Null } else { text(moment(due_ms, zone)) })
+    let base = if may_have_changed_tide { tide("feeds", feed)? } else { t }
+    let _ = set_tide_from("feeds", feed, base, o.finish(), true)?
 }
 
 /// Writes a feed's items into its records (used by tests that do not need trigger effects).
@@ -536,12 +1094,18 @@ priv const SENT: u64 = 20_000
 priv fn forget_sent() needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let now = crypt.now_ms()
     let feed = ""
+    let feed_exists = false
     let left: Vec<(str, i64)> = []
     for m in crypt.metas("sent:")? {
         let of = m.0[0..m.0.find("/") ?? 0].clone()
-        if of != feed { forget_most(left)?; left = []; feed = of }
+        if of != feed {
+            forget_most(left)?
+            left = []
+            feed = of
+            feed_exists = crypt.has("feeds", feed)?
+        }
         let until = std.num.parse_i64(m.1) ?? 0
-        if until <= now || !crypt.has("feeds", feed)? { crypt.drop_meta("sent:${m.0}")? } else { left.push((m.0.clone(), until)) }
+        if until <= now || !feed_exists { crypt.drop_meta("sent:${m.0}")? } else { left.push((m.0.clone(), until)) }
     }
     forget_most(left)?
 }
@@ -569,12 +1133,18 @@ priv fn set_hook_secret(feed: str, given: str) needs { crypt.Crypt, std.sys.Rand
 
 /// Checks a feed again now.
 priv fn refresh(feed: str) needs { crypt.Crypt } fails { crypt.Broken } {
-    if crypt.get("feeds", feed)? is .Some(_) { set_tide("feeds", feed, one("now", flag(true)))? }
+    if crypt.has("feeds", feed)? { set_tide("feeds", feed, one("now", flag(true)))? }
 }
 
 /// Forgets reads that were under way when the server last stopped.
 priv fn recover_tides() needs { crypt.Crypt } fails { crypt.Broken } {
-    for f in crypt.all("feeds")? { set_tide("feeds", veins.str_at(f, "id"), one("busy", .Null))? }
+    crypt.drop_meta(TIDE_SCHED_META)?
+    for m in crypt.metas("tide:feeds/")? {
+        let t = std.json.Value.parse(m.1) ?? continue
+        if has(t, "busy") {
+            let _ = set_tide_from("feeds", m.0, t, one("busy", .Null), false)?
+        }
+    }
 }
 
 /// `{"automation":"crons/brief","task":"run"}`: also `resume`, `when` with `when`, and `allow`
@@ -586,19 +1156,21 @@ priv fn tide_task(at: str, a: std.json.Value, given: std.json.Value) needs { cry
     match veins.str_at(a, "task") {
         "run" => {
             if kind == "triggers" { fail Refused { why: "a trigger runs automatically when matching records change" } }
-            if !is_allowed(kind, v, tide(kind, id)?) { fail Refused { why: "allow \"${veins.str_at(v, "title")}\" first" } }
-            set_tide(kind, id, one("now", flag(true)))?
+            let t = tide(kind, id)?
+            if !is_allowed(kind, v, t) { fail Refused { why: "allow \"${veins.str_at(v, "title")}\" first" } }
+            let _ = set_tide_from(kind, id, t, one("now", flag(true)), true)?
         }
         // Writing it starts its waiting over, so it does not catch up on what it missed.
         "resume" => { let _ = write(kind, id, one("paused", .Null), by("you"))? }
         "when" => {
             if kind == "triggers" { fail Refused { why: "a trigger runs on record changes, not a schedule" } }
             // The person chose this themselves, so it needs no second answer.
-            let was = is_allowed(kind, v, tide(kind, id)?)
+            let t = tide(kind, id)?
+            let was = is_allowed(kind, v, t)
             let next = crypt.merge(v, one(if kind == "feeds" { "every" } else { "when" }, veins.at(a, "when")))
             let bad = tide_problems(kind, next)
             if bad.len() > 0 { fail Refused { why: std.text.join(bad, "\n") } }
-            if was && needs_leave(kind, next) { set_tide(kind, id, one("allowed", text(terms(kind, next))))? }
+            if was && needs_leave(kind, next) { let _ = set_tide_from(kind, id, t, one("allowed", text(terms(kind, next))), true)? }
             let _ = write(kind, id, next, by("you"))?
         }
         "allow" | "refuse" => {
