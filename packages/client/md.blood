@@ -96,119 +96,274 @@ pub fn Doc.grow(mut d: Doc, text: str) -> u64 {
 }
 
 pub fn parse(text: str) -> Vec<Block> {
-    let out: Vec<Block> = []
+    if text.len() == 0 { return [] }
+    let est = std.num.clamp<u64>(text.len() / 64 + 4, 4, 4096)
+    let out: Vec<Block> = Vec.with_capacity<Block>(est)
     read_from(text, 0, false, false, mut out)
     out
 }
 
 /// A paragraph, heading or item that may go on in the next line.
-priv struct Draft { block: Block, words: str = "", live: bool = false }
+/// Single-line blocks stay as byte offsets into `text` so no intermediate copy is allocated.
+priv struct Draft {
+    block: Block
+    buf: Vec<u8> = []
+    slice_from: u64 = 0
+    slice_to: u64 = 0
+    has_slice: bool = false
+    has_nl: bool = false
+    live: bool = false
+}
 
-priv fn finish(mut d: Draft, open: bool, mut out: Vec<Block>) {
+priv fn finish(mut d: Draft, text: str, open: bool, mut out: Vec<Block>) {
     if !d.live { return }
     d.live = false
     let b = std.mem.replace(mut d.block, Block { shape: .Para })
-    let words = std.mem.replace(mut d.words, "")
-    b.spans = spans_in(words, open)
+    if d.has_slice {
+        let from = d.slice_from
+        let to = d.slice_to
+        d.has_slice = false
+        b.spans = spans_in_range(text, from, to, open)
+    } else {
+        let words = std.text.from_utf8_lossy(d.buf.view_of())
+        d.buf.clear()
+        d.has_nl = false
+        b.spans = spans_in_owned(move words, open)
+    }
     out.push(move b)
 }
 
 priv fn blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' }
+priv fn ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
 priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+priv fn wordy(b: u8) -> bool { digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128 }
 
-/// How far in the text of `line` from `at` starts, and where that is. A tab reaches the next four.
-priv fn indent(line: str, at: u64) -> (u64, u64) {
+priv fn trim_bounds(text: str, from: u64, to: u64) -> (u64, u64) {
+    let s = from
+    let e = to
+    while s < e && ws(text.byte(s)) { s += 1 }
+    while e > s && ws(text.byte(e - 1)) { e -= 1 }
+    (s, e)
+}
+
+priv fn find_byte_in(text: str, from: u64, to: u64, target: u8) -> Option<u64> {
+    let bytes = std.bytes.of_str(text)
+    for i in from..to { if bytes[i] == target { return .Some(i) } }
+    .None
+}
+
+priv fn has_byte_in(text: str, from: u64, to: u64, target: u8) -> bool { find_byte_in(text, from, to, target) is .Some(_) }
+
+priv fn starts_with_in(text: str, from: u64, to: u64, pat: str) -> bool {
+    if to - from < pat.len() { return false }
+    let tb = std.bytes.of_str(text)
+    let pb = std.bytes.of_str(pat)
+    for i in 0..pb.len() { if tb[from + i] != pb[i] { return false } }
+    true
+}
+
+priv fn eq_in(text: str, from: u64, to: u64, pat: str) -> bool {
+    to - from == pat.len() && starts_with_in(text, from, to, pat)
+}
+
+priv fn all_blank(text: str, from: u64, to: u64) -> bool {
+    let bytes = std.bytes.of_str(text)
+    for i in from..to { if !ws(bytes[i]) { return false } }
+    true
+}
+
+/// How far in the text of `text[at..end]` starts, and where that is. A tab reaches the next four.
+priv fn indent_in(text: str, at: u64, end: u64) -> (u64, u64) {
     let (wide, i): (u64, u64) = (0, at)
-    while i < line.len() && blank(line.byte(i)) {
-        wide += if line.byte(i) == '\t' { 4 - wide % 4 } else { 1 }
+    while i < end && blank(text.byte(i)) {
+        wide += if text.byte(i) == '\t' { 4 - wide % 4 } else { 1 }
         i += 1
     }
     (wide, i)
 }
 
-/// How many times `b` stands at `at`.
-priv fn run(line: str, at: u64, b: u8) -> u64 {
+/// How many times `b` stands at `at` within `at..end`.
+priv fn run_in(text: str, at: u64, end: u64, b: u8) -> u64 {
     let n: u64 = 0
-    while at + n < line.len() && line.byte(at + n) == b { n += 1 }
+    while at + n < end && text.byte(at + n) == b { n += 1 }
     n
 }
 
-/// The length of the bullet or number that starts an item at `at`, or 0.
-priv fn marker(line: str, at: u64) -> u64 {
-    if at >= line.len() { return 0 }
-    let b = line.byte(at)
+/// The length of the bullet or number that starts an item at `at` within `at..end`, or 0.
+priv fn marker_in(text: str, at: u64, end: u64) -> u64 {
+    if at >= end { return 0 }
+    let b = text.byte(at)
     let n: u64 = 0
     if b == '-' || b == '*' || b == '+' { n = 1 } else {
-        while at + n < line.len() && digit(line.byte(at + n)) { n += 1 }
-        if n == 0 || n > 9 || at + n >= line.len() || (line.byte(at + n) != '.' && line.byte(at + n) != ')') { return 0 }
+        while at + n < end && digit(text.byte(at + n)) { n += 1 }
+        if n == 0 || n > 9 || at + n >= end || (text.byte(at + n) != '.' && text.byte(at + n) != ')') { return 0 }
         n += 1
     }
-    if at + n < line.len() && !blank(line.byte(at + n)) { return 0 }
+    if at + n < end && !blank(text.byte(at + n)) { return 0 }
     n
 }
 
-priv fn is_rule(line: str) -> bool {
-    let t = line.trim()
-    if t.len() < 3 { return false }
-    let b = t.byte(0)
+priv fn is_rule_in(text: str, from: u64, to: u64) -> bool {
+    let (s, e) = trim_bounds(text, from, to)
+    if e - s < 3 { return false }
+    let b = text.byte(s)
     if b != '-' && b != '*' && b != '_' { return false }
     let n: u64 = 0
-    for i in 0..t.len() { if t.byte(i) == b { n += 1 } else if !blank(t.byte(i)) { return false } }
+    for i in s..e {
+        let c = text.byte(i)
+        if c == b { n += 1 } else if !blank(c) { return false }
+    }
     n >= 3
 }
 
-/// The sides of a table's columns, when `line` is the row of dashes under its heading.
-priv fn dashes(line: str) -> Vec<Side> {
-    let out: Vec<Side> = []
-    if !line.contains("-") || !line.contains("|") { return out }
-    for c in cut_row(line) {
-        let n = c.len()
-        if n == 0 { return [] }
-        for i in 0..n { if c.byte(i) != '-' && !(c.byte(i) == ':' && (i == 0 || i == n - 1)) { return [] } }
-        let (left, right) = (c.byte(0) == ':', c.byte(n - 1) == ':')
-        out.push(if left && right { .Middle } else if right { .Right } else { .Left })
-    }
-    out
-}
-
-/// The cells of one row. A `|` after a backslash or inside `code` is part of its cell.
-priv fn cut_row(line: str) -> Vec<str> {
-    let t: str = line.trim()
-    let out: Vec<str> = []
-    let cell: str = ""
-    let i: u64 = if t.starts_with("|") { 1 } else { 0 }
-    let from = i
-    let code = false
-    while i < t.len() {
-        let b = t.byte(i)
-        if b == '\\' && i + 1 < t.len() && t.byte(i + 1) == '|' {
-            cell.push(t[from..i])
-            from = i + 1
-            i += 2
-            continue
-        }
-        if b == '`' && (code || (t.find_from("`", i + 1) ?? 0) > 0) { code = !code }
-        if b == '|' && !code {
-            cell.push(t[from..i])
-            out.push(cell.trim())
-            cell = ""
-            from = i + 1
+/// The sides of a table's columns, when `text[from..to]` is the row of dashes under its heading.
+priv fn dashes_in(text: str, from: u64, to: u64) -> Vec<Side> {
+    let (s, e) = trim_bounds(text, from, to)
+    if s >= e { return [] }
+    let has_pipe = false
+    if text.byte(s) == '|' { has_pipe = true; s += 1 }
+    if e > s && text.byte(e - 1) == '|' { has_pipe = true; e -= 1 }
+    if s >= e { return [] }
+    if !has_byte_in(text, s, e, '-') || (!has_pipe && !has_byte_in(text, s, e, '|')) { return [] }
+    let out: Vec<Side> = Vec.with_capacity<Side>(4)
+    let cell_start = s
+    let i = s
+    while i <= e {
+        if i == e || text.byte(i) == '|' {
+            let (a, b) = trim_bounds(text, cell_start, i)
+            if a >= b { return [] }
+            let left = text.byte(a) == ':'
+            let right = text.byte(b - 1) == ':'
+            let d_from = if left { a + 1 } else { a }
+            let d_to = if right && b > d_from { b - 1 } else { b }
+            // Each alignment cell must contain at least one dash.
+            if d_from >= d_to { return [] }
+            for k in d_from..d_to { if text.byte(k) != '-' { return [] } }
+            out.push(if left && right { .Middle } else if right { .Right } else { .Left })
+            cell_start = i + 1
         }
         i += 1
     }
-    if from < t.len() { cell.push(t[from..t.len()]) }
-    if cell.trim().len() > 0 { out.push(cell.trim()) }
     out
 }
 
-/// Whether `t`, the last line so far, is only the start of a mark. Showing it would make it blink.
-priv fn half_mark(t: str) -> bool {
-    if t.len() == 0 || t.len() > 6 { return false }
-    let b = t.byte(0)
-    if run(t, 0, b) == t.len() { return b == '#' || b == '>' || b == '`' || b == '~' || b == '-' || b == '*' || b == '_' || b == '+' || b == '|' || (digit(b) && t.len() < 4) }
+/// Counts cells in a table row without allocating.
+priv fn count_row_in(text: str, from: u64, to: u64) -> u64 {
+    let (s, e) = trim_bounds(text, from, to)
+    if s >= e { return 0 }
+    let i = if text.byte(s) == '|' { s + 1 } else { s }
+    let cell_from = i
+    let count: u64 = 0
+    let code = false
+    let no_more_ticks = false
+    while i < e {
+        let b = text.byte(i)
+        if b == '\\' && i + 1 < e && text.byte(i + 1) == '|' {
+            i += 2
+            continue
+        }
+        if b == '`' {
+            if code { code = false }
+            else if !no_more_ticks {
+                if find_byte_in(text, i + 1, e, '`') is .Some(_) { code = true } else { no_more_ticks = true }
+            }
+        }
+        if b == '|' && !code {
+            count += 1
+            cell_from = i + 1
+        }
+        i += 1
+    }
+    let (a, b) = trim_bounds(text, cell_from, e)
+    if a < b { count += 1 }
+    count
+}
+
+/// Adds one parsed row of table cells from `text[from..to]`, avoiding intermediate copies when a cell has no `\|`.
+priv fn add_row_in(mut b: Block, text: str, from: u64, to: u64) {
+    let (s, e) = trim_bounds(text, from, to)
+    let start_len = b.cells.len()
+    let most = b.sides.len()
+    let added: u64 = 0
+    if s < e {
+        let i = if text.byte(s) == '|' { s + 1 } else { s }
+        let seg_from = i
+        let has_esc = false
+        let buf = std.bytes.Bytes.new()
+        let code = false
+        let no_more_ticks = false
+        while i < e {
+            let ch = text.byte(i)
+            if ch == '\\' && i + 1 < e && text.byte(i + 1) == '|' {
+                if !has_esc {
+                    buf = std.bytes.Bytes.with_capacity(e - seg_from)
+                    has_esc = true
+                }
+                if i > seg_from { buf.push_str_range(text, seg_from, i - seg_from) }
+                seg_from = i + 1
+                i += 2
+                continue
+            }
+            if ch == '`' {
+                if code { code = false }
+                else if !no_more_ticks {
+                    if find_byte_in(text, i + 1, e, '`') is .Some(_) { code = true } else { no_more_ticks = true }
+                }
+            }
+            if ch == '|' && !code {
+                if most == 0 || added < most {
+                    if has_esc {
+                        if i > seg_from { buf.push_str_range(text, seg_from, i - seg_from) }
+                        let raw = std.bytes.Bytes.into_str_lossy(move buf)
+                        let (ca, cb) = trim_bounds(raw, 0, raw.len())
+                        b.cells.push(spans_in_range(raw, ca, cb, false))
+                        buf = std.bytes.Bytes.new()
+                        has_esc = false
+                    } else {
+                        let (ca, cb) = trim_bounds(text, seg_from, i)
+                        b.cells.push(spans_in_range(text, ca, cb, false))
+                    }
+                    added += 1
+                } else {
+                    has_esc = false
+                }
+                seg_from = i + 1
+            }
+            i += 1
+        }
+        if has_esc {
+            if e > seg_from { buf.push_str_range(text, seg_from, e - seg_from) }
+            let raw = std.bytes.Bytes.into_str_lossy(move buf)
+            let (ca, cb) = trim_bounds(raw, 0, raw.len())
+            if ca < cb && (most == 0 || added < most) {
+                b.cells.push(spans_in_range(raw, ca, cb, false))
+                added += 1
+            }
+        } else if seg_from < e {
+            let (ca, cb) = trim_bounds(text, seg_from, e)
+            if ca < cb && (most == 0 || added < most) {
+                b.cells.push(spans_in_range(text, ca, cb, false))
+                added += 1
+            }
+        }
+    }
+    if most > 0 {
+        while b.cells.len() < start_len + most { b.cells.push([]) }
+    }
+}
+
+/// Whether `text[from..to]`, the last line so far, is only the start of a mark. Showing it would make it blink.
+priv fn half_mark_in(text: str, from: u64, to: u64) -> bool {
+    let (s, e) = trim_bounds(text, from, to)
+    let len = e - s
+    if len == 0 || len > 6 { return false }
+    let b = text.byte(s)
+    if run_in(text, s, e, b) == len {
+        return b == '#' || b == '>' || b == '`' || b == '~' || b == '-' || b == '*' || b == '_' || b == '+' || b == '|' || (digit(b) && len < 4)
+    }
     let n: u64 = 0
-    while n < t.len() && digit(t.byte(n)) { n += 1 }
-    n > 0 && (n == t.len() || (n + 1 == t.len() && (t.byte(n) == '.' || t.byte(n) == ')')))
+    while s + n < e && digit(text.byte(s + n)) { n += 1 }
+    n > 0 && (n == len || (n + 1 == len && (text.byte(s + n) == '.' || text.byte(s + n) == ')')))
 }
 
 /// Reads `text` from byte `from`, where a block starts at the left edge. `open` says that more may
@@ -219,68 +374,91 @@ priv fn read_from(text: str, from: u64, open: bool, apart: bool, mut out: Vec<Bl
     let lists: Vec<u64> = []
     let (gap, quoted): (bool, u64) = (apart, 0)
     let at = from
-    while at < text.len() {
+    let text_len = text.len()
+    while at < text_len {
         let begin = at
-        let end = text.find_from("\n", at) ?? text.len()
-        let last = end == text.len()
-        let line = text[begin..end].clone()
+        let end = find_byte_in(text, at, text_len, '\n') ?? text_len
+        let last = end == text_len
+        let line_end = if end > begin && text.byte(end - 1) == '\r' { end - 1 } else { end }
         at = end + 1
-        let (wide, i) = indent(line, 0)
+        let (wide, i) = indent_in(text, begin, line_end)
         let quote: u64 = 0
-        while i < line.len() && line.byte(i) == '>' {
+        while i < line_end && text.byte(i) == '>' {
             quote += 1
             i += 1
-            let (more, next) = indent(line, i)
+            let (more, next) = indent_in(text, i, line_end)
             wide = more
             i = next
             // The space after the mark belongs to it.
             if wide > 0 { wide -= 1 }
         }
-        if i >= line.len() {
-            finish(mut d, false, mut out)
+        if i >= line_end {
+            finish(mut d, text, false, mut out)
             gap = true
             if quote == 0 { quoted = 0 }
             continue
         }
-        if last && open && half_mark(line[i..line.len()].trim()) { continue }
+        if last && open && half_mark_in(text, i, line_end) { continue }
         if quote != quoted && (quote > quoted || !d.live) {
-            finish(mut d, false, mut out)
+            finish(mut d, text, false, mut out)
             lists.clear()
             quoted = quote
         }
         let fresh = wide == 0 && quote == 0
-        let fence = std.num.max<u64>(run(line, i, '`'), run(line, i, '~'))
-        let mark = marker(line, i)
-        let hashes = run(line, i, '#')
-        let head = hashes > 0 && hashes < 7 && i + hashes < line.len() && blank(line.byte(i + hashes))
-        let rule = is_rule(line[i..line.len()].clone())
+        let first_ch = text.byte(i)
+        let fence = if first_ch == '`' { run_in(text, i, line_end, '`') } else if first_ch == '~' { run_in(text, i, line_end, '~') } else { 0u64 }
+        let mark = marker_in(text, i, line_end)
+        let hashes = if first_ch == '#' { run_in(text, i, line_end, '#') } else { 0u64 }
+        let head = hashes > 0 && hashes < 7 && i + hashes < line_end && blank(text.byte(i + hashes))
+        let rule = (first_ch == '-' || first_ch == '*' || first_ch == '_') && is_rule_in(text, i, line_end)
         let starts = fence >= 3 || mark > 0 || head || rule
         // A line right under a paragraph goes on with it, however far in it is.
         if d.live && !gap && !starts {
-            let sides = if d.block.shape is .Para { dashes(line[i..line.len()].clone()) } else { [] }
-            if sides.len() > 0 && !d.words.contains("\n") && cut_row(d.words).len() == sides.len() {
-                let b = std.mem.replace(mut d.block, Block { shape: .Para })
-                let top = std.mem.replace(mut d.words, "")
-                d.live = false
-                b.shape = .Table
-                b.sides = move sides
-                add_row(mut b, top)
-                read_rows(text, mut at, open, mut b)
-                out.push(move b)
-                gap = false
-                continue
+            let sides = if d.block.shape is .Para { dashes_in(text, i, line_end) } else { [] }
+            if sides.len() > 0 && !d.has_nl {
+                if d.has_slice {
+                    if count_row_in(text, d.slice_from, d.slice_to) == sides.len() {
+                        let b = std.mem.replace(mut d.block, Block { shape: .Para })
+                        d.live = false
+                        let sf = d.slice_from
+                        let st = d.slice_to
+                        d.has_slice = false
+                        b.shape = .Table
+                        b.sides = move sides
+                        add_row_in(mut b, text, sf, st)
+                        read_rows(text, mut at, open, mut b)
+                        out.push(move b)
+                        gap = false
+                        continue
+                    }
+                } else {
+                    let top = std.text.from_utf8_lossy(d.buf.view_of())
+                    if count_row_in(top, 0, top.len()) == sides.len() {
+                        let b = std.mem.replace(mut d.block, Block { shape: .Para })
+                        d.live = false
+                        d.buf.clear()
+                        d.has_nl = false
+                        b.shape = .Table
+                        b.sides = move sides
+                        add_row_in(mut b, top, 0, top.len())
+                        read_rows(text, mut at, open, mut b)
+                        out.push(move b)
+                        gap = false
+                        continue
+                    }
+                }
             }
-            join(mut d.words, line[i..line.len()].clone())
+            draft_join(mut d, text, i, line_end)
             continue
         }
-        finish(mut d, false, mut out)
+        finish(mut d, text, false, mut out)
         while lists.len() > 0 && wide < lists[lists.len() - 1] { lists.truncate(lists.len() - 1) }
         let b = Block { shape: .Para, at: begin, fresh: fresh, quote, deep: lists.len(), apart: gap }
         gap = false
         if fence >= 3 {
             b.shape = .Code
-            b.lang = lang_of(line[i + fence..line.len()].trim())
-            read_code(text, mut at, line.byte(i), fence, wide, quote, open, mut b)
+            b.lang = lang_of_in(text, i + fence, line_end)
+            read_code(text, mut at, first_ch, fence, wide, quote, open, mut b)
             out.push(move b)
         } else if rule {
             b.shape = .Rule
@@ -288,76 +466,132 @@ priv fn read_from(text: str, from: u64, open: bool, apart: bool, mut out: Vec<Bl
         } else if head {
             b.shape = .Head
             b.level = hashes
-            let words: str = line[i + hashes..line.len()].trim()
+            let (hs, he) = trim_bounds(text, i + hashes, line_end)
             // Marks at the end only balance the ones at the start.
-            let cut = words.len()
-            while cut > 0 && words.byte(cut - 1) == '#' { cut -= 1 }
-            if cut < words.len() && (cut == 0 || words.byte(cut - 1) == ' ') { words = words[0..cut].trim() }
-            b.spans = spans_in(words, last && open)
+            let cut = he
+            while cut > hs && text.byte(cut - 1) == '#' { cut -= 1 }
+            if cut < he && (cut == hs || text.byte(cut - 1) == ' ') {
+                let (cs, ce) = trim_bounds(text, hs, cut)
+                hs = cs
+                he = ce
+            }
+            b.spans = spans_in_range(text, hs, he, last && open)
             out.push(move b)
         } else if mark > 0 {
             b.shape = .Item
-            let (after, text_at) = indent(line, i + mark)
+            let (after, text_at) = indent_in(text, i + mark, line_end)
             // Two levels that differ by one space are still two levels to a reader.
             lists.push(wide + mark + std.num.clamp<u64>(after, 1, 4))
-            b.mark = if digit(line.byte(i)) { line[i..i + mark].clone() } else { "•" }
-            let words = line[std.num.min<u64>(text_at, line.len())..line.len()].clone()
-            if words.len() >= 3 && words.byte(0) == '[' && words.byte(2) == ']' && (words.len() == 3 || words.byte(3) == ' ') && (words.byte(1) == ' ' || words.byte(1) == 'x' || words.byte(1) == 'X') {
-                b.done = .Some(words.byte(1) != ' ')
+            b.mark = if digit(first_ch) { text[i..i + mark].clone() } else { "•" }
+            let w_from = std.num.min<u64>(text_at, line_end)
+            let w_len = line_end - w_from
+            if w_len >= 3 && text.byte(w_from) == '[' && text.byte(w_from + 2) == ']'
+                && (w_len == 3 || blank(text.byte(w_from + 3)))
+                && (text.byte(w_from + 1) == ' ' || text.byte(w_from + 1) == 'x' || text.byte(w_from + 1) == 'X') {
+                b.done = .Some(text.byte(w_from + 1) != ' ')
                 b.mark = ""
-                words = words[std.num.min<u64>(4, words.len())..words.len()].clone()
-            } else if last && open && words.len() < 4 && words.starts_with("[") { words = "" }
-            d = Draft { block: move b, live: true }
-            join(mut d.words, words)
+                w_from = std.num.min<u64>(w_from + 4, line_end)
+            } else if last && open && w_len > 0 && w_len < 4 && text.byte(w_from) == '[' {
+                w_from = line_end
+            }
+            d = Draft { block: move b, slice_from: w_from, slice_to: line_end, has_slice: true, live: true }
         } else {
-            let words = line[i..line.len()].clone()
             // The heading of a table that has not said so yet.
-            if open && words.starts_with("|") && (last || half_table(text, at)) {
+            if open && first_ch == '|' && (last || half_table(text, at)) {
                 b.shape = .Table
-                add_row(mut b, words)
+                add_row_in(mut b, text, i, line_end)
                 for _ in 0..b.cells.len() { b.sides.push(.Left) }
                 out.push(move b)
                 break
             }
-            d = Draft { block: move b, live: true }
-            join(mut d.words, words)
+            d = Draft { block: move b, slice_from: i, slice_to: line_end, has_slice: true, live: true }
         }
     }
-    finish(mut d, open, mut out)
+    finish(mut d, text, open, mut out)
 }
 
 /// Whether the text ends inside the row of dashes that starts at `at`.
 priv fn half_table(text: str, at: u64) -> bool {
     if at >= text.len() { return true }
-    for i in at..text.len() { let b = text.byte(i); if b != '|' && b != '-' && b != ':' && !blank(b) { return false } }
+    let bytes = std.bytes.of_str(text)
+    for i in at..text.len() {
+        let b = bytes[i]
+        if b != '|' && b != '-' && b != ':' && !blank(b) { return false }
+    }
     true
 }
 
-/// Adds a line to a paragraph. Two spaces or a backslash at its end break the line there.
-priv fn join(mut words: str, line: str) {
-    if words.len() > 0 {
-        if words.ends_with("  ") || words.ends_with("\\") {
-            let cut = words.len()
-            while cut > 0 && (words.byte(cut - 1) == ' ' || words.byte(cut - 1) == '\\') { cut -= 1 }
-            words = words[0..cut].clone()
-            words.push("\n")
-        } else if !words.ends_with(" ") { words.push(" ") }
+/// Adds a line `text[from..to]` to a draft paragraph. Two spaces or a backslash at its end break the line there.
+priv fn draft_join(mut d: Draft, text: str, from: u64, to: u64) {
+    let bytes = std.bytes.of_str(text).view_of()
+    if d.has_slice {
+        let slen = d.slice_to - d.slice_from
+        d.buf = Vec.with_capacity<u8>(slen + (to - from) + 16)
+        if slen > 0 { d.buf.push_bytes(bytes[d.slice_from..d.slice_to]) }
+        d.has_slice = false
     }
-    words.push(if line.ends_with("\r") { line[0..line.len() - 1] } else { line[0..line.len()] })
+    let n = d.buf.len()
+    if n > 0 {
+        let hard = (n >= 2 && d.buf[n - 1] == ' ' && d.buf[n - 2] == ' ') || d.buf[n - 1] == '\\'
+        if hard {
+            let cut = n
+            while cut > 0 && (d.buf[cut - 1] == ' ' || d.buf[cut - 1] == '\\') { cut -= 1 }
+            d.buf.truncate(cut)
+            d.buf.push('\n')
+            d.has_nl = true
+        } else if d.buf[n - 1] != ' ' {
+            d.buf.push(' ')
+        }
+    }
+    if to > from { d.buf.push_bytes(bytes[from..to]) }
 }
 
 /// The first word after a fence, unless it is not a name.
-priv fn lang_of(info: str) -> str {
+priv fn lang_of_in(text: str, from: u64, to: u64) -> str {
+    let (s, e) = trim_bounds(text, from, to)
     let n: u64 = 0
-    while n < info.len() && !blank(info.byte(n)) && info.byte(n) != '{' && info.byte(n) != ',' && info.byte(n) != ':' { n += 1 }
-    if n > 24 { "" } else { info[0..n].clone() }
+    while s + n < e {
+        let b = text.byte(s + n)
+        if blank(b) || b == '{' || b == ',' || b == ':' { break }
+        n += 1
+    }
+    if n == 0 || n > 24 { "" } else { text[s..s + n].clone() }
 }
 
 /// Reads up to the closing fence, or to the end of a text that has none yet.
 priv fn read_code(text: str, mut at: u64, fence: u8, long: u64, wide: u64, quote: u64, open: bool, mut b: Block) {
+    let text_len = text.len()
+    // Fast path: unquoted, unindented code block without `\r` can be sliced in a single copy.
+    if quote == 0 && wide == 0 {
+        let first_start = at
+        let last_end = at
+        let has_lines = false
+        let saw_cr = false
+        let scan = at
+        while scan < text_len {
+            let end = find_byte_in(text, scan, text_len, '\n') ?? text_len
+            let line_start = scan
+            scan = end + 1
+            let j = line_start
+            while j < end && blank(text.byte(j)) { j += 1 }
+            let n = run_in(text, j, end, fence)
+            if n > 0 && all_blank(text, j + n, end) {
+                if n >= long || (open && end == text_len) { break }
+            }
+            if end > line_start && text.byte(end - 1) == '\r' { saw_cr = true }
+            if !has_lines { first_start = line_start; has_lines = true }
+            last_end = end
+        }
+        if !saw_cr {
+            at = scan
+            if has_lines && last_end >= first_start { b.code = text[first_start..last_end].clone() }
+            return
+        }
+    }
+    let buf = std.bytes.Bytes.with_capacity(64)
     let first = true
-    while at < text.len() {
-        let end = text.find_from("\n", at) ?? text.len()
+    while at < text_len {
+        let end = find_byte_in(text, at, text_len, '\n') ?? text_len
         let i = at
         at = end + 1
         for _ in 0..quote {
@@ -370,37 +604,32 @@ priv fn read_code(text: str, mut at: u64, fence: u8, long: u64, wide: u64, quote
         while in_by < wide && i < end && text.byte(i) == ' ' { i += 1; in_by += 1 }
         let j = i
         while j < end && blank(text.byte(j)) { j += 1 }
-        let n: u64 = 0
-        while j + n < end && text.byte(j + n) == fence { n += 1 }
-        if n > 0 && text[j + n..end].trim().len() == 0 {
-            if n >= long { return }
+        let n = run_in(text, j, end, fence)
+        if n > 0 && all_blank(text, j + n, end) {
+            if n >= long { break }
             // Half of the closing fence.
-            if open && end == text.len() { return }
+            if open && end == text_len { break }
         }
-        if !first { b.code.push("\n") }
+        if !first { buf.push_byte('\n') }
         first = false
-        b.code.push(if end > i && text.byte(end - 1) == '\r' { text[i..end - 1] } else { text[i..end] })
+        let line_end = if end > i && text.byte(end - 1) == '\r' { end - 1 } else { end }
+        if line_end > i { buf.push_str_range(text, i, line_end - i) }
     }
+    if buf.len() > 0 { b.code = std.bytes.Bytes.into_str_lossy(move buf) }
 }
 
 priv fn read_rows(text: str, mut at: u64, open: bool, mut b: Block) {
-    while at < text.len() {
-        let end = text.find_from("\n", at) ?? text.len()
-        let line = text[at..end].trim()
-        if line.len() == 0 || !line.contains("|") {
-            if open && end == text.len() && line.len() > 0 && line.starts_with("|") { at = end + 1 }
+    let text_len = text.len()
+    while at < text_len {
+        let end = find_byte_in(text, at, text_len, '\n') ?? text_len
+        let (s, e) = trim_bounds(text, at, end)
+        if s >= e || !has_byte_in(text, s, e, '|') {
+            if open && end == text_len && s < e && text.byte(s) == '|' { at = end + 1 }
             return
         }
         at = end + 1
-        add_row(mut b, line)
+        add_row_in(mut b, text, s, e)
     }
-}
-
-/// Every row has as many cells as the first.
-priv fn add_row(mut b: Block, line: str) {
-    let cells = cut_row(line)
-    let most = if b.sides.len() > 0 { b.sides.len() } else { cells.len() }
-    for i in 0..most { b.cells.push(if i < cells.len() { spans(cells[i]) } else { [] }) }
 }
 
 /// How many lines `code` has, and how many columns the longest of them.
@@ -416,37 +645,80 @@ pub fn extent(code: str) -> (u64, u64) {
 
 /// `code` with spaces where its tabs reach.
 pub fn untab(code: str) -> str {
-    if !code.contains("\t") { return code.clone() }
-    let out: str = ""
+    if !has_byte_in(code, 0, code.len(), '\t') { return code.clone() }
+    let out = std.bytes.Bytes.with_capacity(code.len() + 32)
+    let bytes = std.bytes.of_str(code)
     let (col, from): (u64, u64) = (0, 0)
-    for i in 0..code.len() {
-        let b = code.byte(i)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if b == '\t' {
-            out.push(code[from..i])
+            if i > from { out.push_str_range(code, from, i - from) }
             from = i + 1
-            for _ in 0..4 - col % 4 { out.push(" ") }
-            col += 4 - col % 4
+            let spaces = 4 - col % 4
+            out.push_str_range("    ", 0, spaces)
+            col += spaces
         } else if b == '\n' { col = 0 } else if b >= 0xe3 { col += 2 } else if ui.utf8_is_lead(b) { col += 1 }
     }
-    out.push(code[from..code.len()])
-    out
+    if bytes.len() > from { out.push_str_range(code, from, bytes.len() - from) }
+    std.bytes.Bytes.into_str_lossy(move out)
 }
 
 pub fn Block.columns(b: Block) -> u64 { b.sides.len() }
 
 // Within a line
 
-pub fn spans(text: str) -> Vec<Span> { spans_in(text, false) }
+pub fn spans(text: str) -> Vec<Span> { spans_in_range(text, 0, text.len(), false) }
 
-/// Splits `text` where its style changes. With `open`, a mark at the end that has no partner yet
-/// already counts, so bold text is bold from its first letter.
-priv fn spans_in(text: str, open: bool) -> Vec<Span> {
-    let out: Vec<Span> = []
-    styled(text, Span { text: "" }, open, 0, mut out)
+/// Fast byte scan: true only if `text[from..to]` contains a marker that can change inline style.
+priv fn has_inline_marker(text: str, from: u64, to: u64) -> bool {
+    let bytes = std.bytes.of_str(text)
+    let i = from
+    while i < to {
+        let b = bytes[i]
+        if b == '*' || b == '_' || b == '`' || b == '~' || b == '[' || b == '\\' || b == '<' { return true }
+        if b == 'h' && i + 7 < to && bytes[i + 1] == 't' && bytes[i + 2] == 't' && bytes[i + 3] == 'p' {
+            if (bytes[i + 4] == ':' && bytes[i + 5] == '/' && bytes[i + 6] == '/')
+                || (bytes[i + 4] == 's' && bytes[i + 5] == ':' && bytes[i + 6] == '/' && bytes[i + 7] == '/') {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Splits `text[from..to]` where its style changes, with a zero-scan fast path for plain text.
+priv fn spans_in_range(text: str, from: u64, to: u64, open: bool) -> Vec<Span> {
+    if from >= to { return [] }
+    if !has_inline_marker(text, from, to) { return [Span { text: text[from..to].clone() }] }
+    let out: Vec<Span> = Vec.with_capacity<Span>(4)
+    styled_range(text, from, to, Span { text: "" }, open, 0, mut out)
     out
 }
 
-priv fn put(mut out: Vec<Span>, like: Span, text: str) {
+/// Owned variant of `spans_in_range` that moves `words` directly on the plain-text fast path.
+priv fn spans_in_owned(move words: str, open: bool) -> Vec<Span> {
+    let n = words.len()
+    if n == 0 { return [] }
+    if !has_inline_marker(words, 0, n) { return [Span { text: move words }] }
+    let out: Vec<Span> = Vec.with_capacity<Span>(4)
+    styled_range(words, 0, n, Span { text: "" }, open, 0, mut out)
+    out
+}
+
+priv fn put_range(mut out: Vec<Span>, like: Span, text: str, from: u64, to: u64) {
+    if from >= to { return }
+    if out.len() > 0 {
+        let n = out.len() - 1
+        if !out[n].code && !like.code && out[n].bold == like.bold && out[n].italic == like.italic && out[n].strike == like.strike && out[n].url == like.url {
+            out[n].text.push(text[from..to])
+            return
+        }
+    }
+    out.push(Span { text: text[from..to].clone(), bold: like.bold, italic: like.italic, strike: like.strike, code: like.code, url: like.url.clone() })
+}
+
+priv fn put_str(mut out: Vec<Span>, like: Span, text: str) {
     if text.len() == 0 { return }
     if out.len() > 0 {
         let n = out.len() - 1
@@ -455,50 +727,131 @@ priv fn put(mut out: Vec<Span>, like: Span, text: str) {
             return
         }
     }
-    out.push(Span { text: text.clone(), ..like.clone() })
+    out.push(Span { text: text.clone(), bold: like.bold, italic: like.italic, strike: like.strike, code: like.code, url: like.url.clone() })
 }
 
-priv fn wordy(b: u8) -> bool { digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128 }
+/// Lazily constructed O(N) bracket and paren matching tables for adversarial unclosed delimiters.
+priv struct LinkIndex {
+    brackets: Map<u64, u64>
+    parens: Map<u64, u64>
+}
 
-/// Where the mark of `n` times `b` that opens before `from` closes.
-priv fn closes(text: str, b: u8, n: u64, from: u64) -> Option<u64> {
+priv struct InlineState {
+    no_more_ticks: bool = false
+    tick_last: Option<Map<u64, u64>> = .None
+    no_more_rbracket: bool = false
+    no_more_rparen: bool = false
+    link_scans: u64 = 0
+    link_idx: Option<LinkIndex> = .None
+    no_close: [bool; 5] = [false; 5]
+    resets_left: u64 = 2
+    next_gt: u64 = 0
+    next_gt_valid: bool = false
+    next_space: u64 = 0
+    next_space_valid: bool = false
+}
+
+priv fn build_link_index(text: str, from: u64, to: u64) -> LinkIndex {
+    let brackets = Map.new<u64, u64>()
+    let bstack: Vec<u64> = []
+    let j = from
+    while j < to {
+        let c = text.byte(j)
+        if c == '\\' { j += 2; continue }
+        if c == '[' { bstack.push(j) }
+        else if c == ']' && bstack.len() > 0 {
+            let o = bstack[bstack.len() - 1]
+            bstack.truncate(bstack.len() - 1)
+            brackets.insert(o, j)
+        }
+        j += 1
+    }
+    let parens = Map.new<u64, u64>()
+    let pstack: Vec<u64> = []
+    j = from
+    while j < to {
+        let c = text.byte(j)
+        if c == '(' { pstack.push(j) }
+        else if c == ')' && pstack.len() > 0 {
+            let o = pstack[pstack.len() - 1]
+            pstack.truncate(pstack.len() - 1)
+            parens.insert(o, j)
+        }
+        j += 1
+    }
+    LinkIndex { brackets: move brackets, parens: move parens }
+}
+
+/// Finds the matching backtick run of length `ticks` in `from..end_pos` in amortized O(N) total time.
+priv fn find_code_end(text: str, from: u64, end_pos: u64, ticks: u64, mut st: InlineState) -> Option<u64> {
+    if st.no_more_ticks || from >= end_pos { return .None }
+    if st.tick_last is .Some(m) {
+        let .Some(last_pos) = m.lookup(ticks) else { return .None }
+        if last_pos < from { return .None }
+        let i = from
+        while i < end_pos {
+            if text.byte(i) != '`' { i += 1; continue }
+            let n = run_in(text, i, end_pos, '`')
+            if n == ticks { return .Some(i) }
+            i += n
+        }
+        return .None
+    }
+    let saw_other = false
     let i = from
-    while i < text.len() {
+    while i < end_pos {
+        if text.byte(i) != '`' { i += 1; continue }
+        let n = run_in(text, i, end_pos, '`')
+        if n == ticks { return .Some(i) }
+        saw_other = true
+        i += n
+    }
+    if !saw_other {
+        st.no_more_ticks = true
+        return .None
+    }
+    let m = Map.new<u64, u64>()
+    i = from
+    while i < end_pos {
+        if text.byte(i) != '`' { i += 1; continue }
+        let n = run_in(text, i, end_pos, '`')
+        m.insert(n, i)
+        i += n
+    }
+    st.tick_last = .Some(move m)
+    .None
+}
+
+/// Where the mark of `n` times `b` that opens before `from` closes within `from..end_pos`.
+priv fn closes_in(text: str, b: u8, n: u64, from: u64, end_pos: u64, mut st: InlineState) -> Option<u64> {
+    let i = from
+    while i < end_pos {
         let c = text.byte(i)
         if c == '\\' { i += 2; continue }
         if c == '`' {
             // A mark inside code is code.
-            let ticks = run(text, i, '`')
-            let end = code_end(text, i + ticks, ticks) ?? i
+            let ticks = run_in(text, i, end_pos, '`')
+            let end = find_code_end(text, i + ticks, end_pos, ticks, mut st) ?? i
             i = if end > i { end + ticks } else { i + ticks }
             continue
         }
         if c != b { i += 1; continue }
-        let long = run(text, i, b)
-        let fits = i > from && !blank(text.byte(i - 1)) && text.byte(i - 1) != '\n' && (b != '_' || i + long >= text.len() || !wordy(text.byte(i + long)))
+        let long = run_in(text, i, end_pos, b)
+        let fits = i > from && !blank(text.byte(i - 1)) && text.byte(i - 1) != '\n' && (b != '_' || i + long >= end_pos || !wordy(text.byte(i + long)))
         // `***` closes a bold and an italic.
-        if fits && (long == n || long == 3 || (long > n && n == 2)) { return .Some(if long == 3 && n == 1 { i + 2 } else if long == 3 && n == 2 { i + 1 } else { i }) }
+        if fits && (long == n || long == 3 || (long > n && n == 2)) {
+            return .Some(if long == 3 && n == 1 { i + 2 } else if long == 3 && n == 2 { i + 1 } else { i })
+        }
         i += long
     }
     .None
 }
 
-priv fn code_end(text: str, from: u64, ticks: u64) -> Option<u64> {
-    let i = from
-    while i < text.len() {
-        if text.byte(i) != '`' { i += 1; continue }
-        let n = run(text, i, '`')
-        if n == ticks { return .Some(i) }
-        i += n
-    }
-    .None
-}
-
 /// Where an address in running text ends: before a space, and before the dot that ends a sentence.
-priv fn url_end(text: str, from: u64) -> u64 {
+priv fn url_end_in(text: str, from: u64, end_pos: u64) -> u64 {
     let i = from
     let depth: u64 = 0
-    while i < text.len() {
+    while i < end_pos {
         let b = text.byte(i)
         if b <= ' ' || b == '<' || b == '>' || b == '"' || b == '`' || b == '|' { break }
         if b == '(' { depth += 1 } else if b == ')' { if depth == 0 { break }; depth -= 1 }
@@ -511,146 +864,208 @@ priv fn url_end(text: str, from: u64) -> u64 {
     i
 }
 
-/// Where the `[` at `i` has its `]`.
-priv fn bracket_end(text: str, i: u64) -> Option<u64> {
+/// Where the `[` at `start` has its `]` within `start..end_pos`.
+priv fn find_bracket_end(text: str, start: u64, end_pos: u64, mut st: InlineState) -> Option<u64> {
+    if st.no_more_rbracket { return .None }
+    if st.link_idx is .Some(idx) { return idx.brackets.lookup(start) }
     let depth: u64 = 0
-    let j = i
-    while j < text.len() {
+    let saw_rbracket = false
+    let j = start
+    while j < end_pos {
         let b = text.byte(j)
         if b == '\\' { j += 2; continue }
         if b == '[' { depth += 1 }
-        if b == ']' { depth -= 1; if depth == 0 { return .Some(j) } }
-        j += 1
-    }
-    .None
-}
-
-/// The address in `(…)` from `from`, without a title after it, and where that ends.
-priv fn address(text: str, from: u64) -> Option<(str, u64)> {
-    let depth: u64 = 0
-    let j = from
-    while j < text.len() {
-        let b = text.byte(j)
-        if b == '(' { depth += 1 }
-        if b == ')' {
+        else if b == ']' {
+            saw_rbracket = true
             depth -= 1
-            if depth == 0 {
-                let inside: str = text[from + 1..j].trim()
-                let cut = inside.find(" ") ?? inside.len()
-                let url: str = inside[0..cut].clone()
-                if url.starts_with("<") && url.ends_with(">") && url.len() > 1 { url = url[1..url.len() - 1].clone() }
-                return .Some((move url, j + 1))
-            }
+            if depth == 0 { return .Some(j) }
         }
         j += 1
     }
+    if !saw_rbracket { st.no_more_rbracket = true }
+    else {
+        st.link_scans += end_pos - start
+        if st.link_scans >= 64 { st.link_idx = .Some(build_link_index(text, start, end_pos)) }
+    }
     .None
 }
 
-priv fn opens(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") }
+/// Where the `(` at `from` has its matching `)` within `from..end_pos`.
+priv fn find_paren_end(text: str, from: u64, end_pos: u64, mut st: InlineState) -> Option<u64> {
+    if st.no_more_rparen { return .None }
+    if st.link_idx is .Some(idx) { return idx.parens.lookup(from) }
+    let depth: u64 = 0
+    let saw_rparen = false
+    let j = from
+    while j < end_pos {
+        let b = text.byte(j)
+        if b == '(' { depth += 1 }
+        else if b == ')' {
+            saw_rparen = true
+            depth -= 1
+            if depth == 0 { return .Some(j) }
+        }
+        j += 1
+    }
+    if !saw_rparen { st.no_more_rparen = true }
+    else {
+        st.link_scans += end_pos - from
+        if st.link_scans >= 64 { st.link_idx = .Some(build_link_index(text, from, end_pos)) }
+    }
+    .None
+}
 
-priv fn styled(text: str, like: Span, open: bool, depth: u64, mut out: Vec<Span>) {
-    let (from, i): (u64, u64) = (0, 0)
-    while i < text.len() {
+priv fn opens_in(text: str, from: u64, to: u64) -> bool {
+    starts_with_in(text, from, to, "https://") || starts_with_in(text, from, to, "http://") || starts_with_in(text, from, to, "mailto:")
+}
+
+priv fn styled_range(text: str, start: u64, end_pos: u64, like: Span, open: bool, depth: u64, mut out: Vec<Span>) {
+    let st = InlineState {}
+    let (from, i): (u64, u64) = (start, start)
+    while i < end_pos {
         let b = text.byte(i)
-        if b == '\\' && i + 1 < text.len() && text.byte(i + 1) > ' ' && text.byte(i + 1) < 127 && !wordy(text.byte(i + 1)) {
-            put(mut out, like, text[from..i].clone())
-            put(mut out, like, text[i + 1..i + 2].clone())
+        if b == '\\' && i + 1 < end_pos && text.byte(i + 1) > ' ' && text.byte(i + 1) < 127 && !wordy(text.byte(i + 1)) {
+            put_range(mut out, like, text, from, i)
+            put_range(mut out, like, text, i + 1, i + 2)
             i += 2
             from = i
             continue
         }
         if b == '`' {
-            let n = run(text, i, '`')
-            let end = code_end(text, i + n, n)
-            if end is .None && !(open && i + n < text.len()) {
-                if open { put(mut out, like, text[from..i].clone()); return }
+            let n = run_in(text, i, end_pos, '`')
+            let end = find_code_end(text, i + n, end_pos, n, mut st)
+            if end is .None && !(open && i + n < end_pos) {
+                if open { put_range(mut out, like, text, from, i); return }
                 i += n
                 continue
             }
-            let stop = end ?? text.len()
-            put(mut out, like, text[from..i].clone())
-            let inside: str = text[i + n..stop].clone()
+            let stop = end ?? end_pos
+            put_range(mut out, like, text, from, i)
+            let c_from = i + n
+            let c_to = stop
             // One space inside each mark lets code start with a backtick.
-            if inside.len() > 2 && inside.starts_with(" ") && inside.ends_with(" ") { inside = inside[1..inside.len() - 1].clone() }
-            put(mut out, Span { text: "", code: true, ..like.clone() }, inside)
-            i = std.num.min<u64>(stop + n, text.len())
+            if c_to - c_from > 2 && text.byte(c_from) == ' ' && text.byte(c_to - 1) == ' ' {
+                c_from += 1
+                c_to -= 1
+            }
+            let code_like = Span { text: "", bold: like.bold, italic: like.italic, strike: like.strike, code: true, url: like.url.clone() }
+            put_range(mut out, code_like, text, c_from, c_to)
+            i = std.num.min<u64>(stop + n, end_pos)
             from = i
             continue
         }
         if b == '*' || b == '_' || b == '~' {
-            let n = run(text, i, b)
+            let n = run_in(text, i, end_pos, b)
             let after = i + n
-            let left = after < text.len() && !blank(text.byte(after)) && text.byte(after) != '\n' && !((b == '_' || b == '~') && i > 0 && wordy(text.byte(i - 1)))
+            let left = after < end_pos && !blank(text.byte(after)) && text.byte(after) != '\n' && !((b == '_' || b == '~') && i > start && wordy(text.byte(i - 1)))
             let use = if b == '~' { if n == 2 { 2u64 } else { 0u64 } } else if n >= 3 { 2 } else { n }
             // The mark itself is all there is so far.
-            if open && after == text.len() && (use > 0 || (b == '~' && n == 1)) && (i == 0 || blank(text.byte(i - 1))) { put(mut out, like, text[from..i].clone()); return }
+            if open && after == end_pos && (use > 0 || (b == '~' && n == 1)) && (i == start || blank(text.byte(i - 1))) {
+                put_range(mut out, like, text, from, i)
+                return
+            }
             if !left || use == 0 || depth > 6 { i = after; continue }
-            let end = closes(text, b, use, i + use)
+            let slot: u64 = if b == '*' { if use == 1 { 0 } else { 1 } } else if b == '_' { if use == 1 { 2 } else { 3 } } else { 4 }
+            let end: Option<u64> = if st.no_close[slot] { .None } else {
+                let found = closes_in(text, b, use, i + use, end_pos, mut st)
+                if found is .None { st.no_close[slot] = true }
+                found
+            }
             // `*` alone is often not a mark at all, so it has to be sure of its partner or of a word.
             if end is .None && !(open && (use == 2 || wordy(text.byte(after)))) { i = after; continue }
-            let stop = end ?? text.len()
-            put(mut out, like, text[from..i].clone())
-            let inner = Span { text: "", ..like.clone() }
+            let stop = end ?? end_pos
+            put_range(mut out, like, text, from, i)
+            let inner = Span { text: "", bold: like.bold, italic: like.italic, strike: like.strike, code: like.code, url: like.url.clone() }
             if b == '~' { inner.strike = true } else if use == 2 { inner.bold = true } else { inner.italic = true }
-            let body: str = text[i + use..stop].clone()
+            let body_from = i + use
+            let body_to = stop
             // Half of the closing mark.
-            if end is .None { let cut = body.len(); while cut > 0 && body.byte(cut - 1) == b { cut -= 1 }; body = body[0..cut].clone() }
-            styled(body, inner, open && end is .None, depth + 1, mut out)
-            i = std.num.min<u64>(stop + use, text.len())
+            if end is .None {
+                while body_to > body_from && text.byte(body_to - 1) == b { body_to -= 1 }
+            }
+            styled_range(text, body_from, body_to, inner, open && end is .None, depth + 1, mut out)
+            i = std.num.min<u64>(stop + use, end_pos)
             from = i
             continue
         }
-        let picture = b == '!' && i + 1 < text.len() && text.byte(i + 1) == '['
-        if (b == '[' || picture) && like.url.len() == 0 {
-            let start = if picture { i + 1 } else { i }
-            let end = bracket_end(text, start) ?? text.len()
-            let linked = end + 1 < text.len() && text.byte(end + 1) == '('
-            let went: Option<(str, u64)> = if linked { address(text, end + 1) } else { .None }
-            if went is .Some((url, next)) {
-                put(mut out, like, text[from..i].clone())
-                let inner = Span { text: "", ..like.clone() }
-                if opens(url) { inner.url = url.clone() }
-                let words = text[start + 1..end].clone()
-                styled(if words.len() > 0 { move words } else { url.clone() }, inner, false, depth + 1, mut out)
-                i = next
+        let picture = b == '!' && i + 1 < end_pos && text.byte(i + 1) == '['
+        if (b == '[' || picture) && like.url.len() == 0 && depth <= 6 {
+            let b_start = if picture { i + 1 } else { i }
+            let b_end_opt = find_bracket_end(text, b_start, end_pos, mut st)
+            let b_end = b_end_opt ?? end_pos
+            let linked = b_end + 1 < end_pos && text.byte(b_end + 1) == '('
+            let p_end_opt: Option<u64> = if linked { find_paren_end(text, b_end + 1, end_pos, mut st) } else { .None }
+            if p_end_opt is .Some(p_end) {
+                put_range(mut out, like, text, from, i)
+                let (ua, ub) = trim_bounds(text, b_end + 2, p_end)
+                let cut = find_byte_in(text, ua, ub, ' ') ?? ub
+                let (u_from, u_to) = if cut - ua > 1 && text.byte(ua) == '<' && text.byte(cut - 1) == '>' { (ua + 1, cut - 1) } else { (ua, cut) }
+                let inner = Span { text: "", bold: like.bold, italic: like.italic, strike: like.strike, code: like.code, url: "" }
+                if opens_in(text, u_from, u_to) { inner.url = text[u_from..u_to].clone() }
+                if b_start + 1 < b_end {
+                    styled_range(text, b_start + 1, b_end, inner, false, depth + 1, mut out)
+                } else {
+                    styled_range(text, u_from, u_to, inner, false, depth + 1, mut out)
+                }
+                if st.resets_left > 0 && has_byte_in(text, b_start + 1, b_end, '`') {
+                    st.no_close = [false; 5]
+                    st.resets_left -= 1
+                }
+                i = p_end + 1
                 from = i
                 continue
             }
             // A link that is still being written shows its words, not its address.
-            if open && (linked || end + 1 == text.len()) && end < text.len() && linked {
-                put(mut out, like, text[from..i].clone())
-                styled(text[start + 1..end].clone(), like, false, depth + 1, mut out)
+            if open && b_end < end_pos && linked {
+                put_range(mut out, like, text, from, i)
+                styled_range(text, b_start + 1, b_end, like, false, depth + 1, mut out)
                 return
+            }
+            // If `bracket_end` scanned far without forming a link, lazily index remaining brackets/parens.
+            if st.link_idx is .None && b_end_opt is .Some(_) {
+                st.link_scans += b_end - b_start + 1
+                if st.link_scans >= 64 { st.link_idx = .Some(build_link_index(text, b_start, end_pos)) }
             }
         }
         if b == '<' && like.url.len() == 0 {
-            let end = text.find_from(">", i) ?? i
-            let inside = text[std.num.min<u64>(i + 1, end)..end].clone()
-            if opens(inside) && !inside.contains(" ") {
-                put(mut out, like, text[from..i].clone())
-                put(mut out, Span { text: "", url: inside.clone(), ..like.clone() }, inside)
-                i = end + 1
-                from = i
-                continue
+            if !st.next_gt_valid || st.next_gt <= i {
+                st.next_gt = find_byte_in(text, i + 1, end_pos, '>') ?? end_pos
+                st.next_gt_valid = true
             }
-            // The one tag agents put in table cells.
-            if inside == "br" || inside == "br/" || inside == "br /" {
-                put(mut out, like, text[from..i].clone())
-                put(mut out, like, "\n")
-                i = end + 1
-                from = i
-                continue
+            if st.next_gt < end_pos {
+                let gt = st.next_gt
+                let inside_len = gt - (i + 1)
+                // The one tag agents put in table cells.
+                if inside_len >= 2 && inside_len <= 4 && (eq_in(text, i + 1, gt, "br") || eq_in(text, i + 1, gt, "br/") || eq_in(text, i + 1, gt, "br /")) {
+                    put_range(mut out, like, text, from, i)
+                    put_str(mut out, like, "\n")
+                    i = gt + 1
+                    from = i
+                    continue
+                }
+                if opens_in(text, i + 1, gt) {
+                    if !st.next_space_valid || st.next_space <= i {
+                        st.next_space = find_byte_in(text, i + 1, end_pos, ' ') ?? end_pos
+                        st.next_space_valid = true
+                    }
+                    if st.next_space >= gt {
+                        put_range(mut out, like, text, from, i)
+                        let url_like = Span { text: "", bold: like.bold, italic: like.italic, strike: like.strike, code: like.code, url: text[i + 1..gt].clone() }
+                        put_range(mut out, url_like, text, i + 1, gt)
+                        i = gt + 1
+                        from = i
+                        continue
+                    }
+                }
             }
         }
-        if b == 'h' && like.url.len() == 0 && (i == 0 || !wordy(text.byte(i - 1))) {
-            let rest = text[i..std.num.min<u64>(text.floor_char_boundary(std.num.min<u64>(i + 8, text.len())), text.len())]
-            let head: u64 = if rest.starts_with("https://") { 8 } else if rest.starts_with("http://") { 7 } else { 0 }
-            let end = if head > 0 { url_end(text, i + head) } else { i }
+        if b == 'h' && like.url.len() == 0 && (i == start || !wordy(text.byte(i - 1))) {
+            let head: u64 = if starts_with_in(text, i, end_pos, "https://") { 8 } else if starts_with_in(text, i, end_pos, "http://") { 7 } else { 0 }
+            let end = if head > 0 { url_end_in(text, i + head, end_pos) } else { i }
             if head > 0 && end > i + head {
-                put(mut out, like, text[from..i].clone())
-                let url = text[i..end].clone()
-                put(mut out, Span { text: "", url: url.clone(), ..like.clone() }, url)
+                put_range(mut out, like, text, from, i)
+                let url_like = Span { text: "", bold: like.bold, italic: like.italic, strike: like.strike, code: like.code, url: text[i..end].clone() }
+                put_range(mut out, url_like, text, i, end)
                 i = end
                 from = i
                 continue
@@ -658,5 +1073,5 @@ priv fn styled(text: str, like: Span, open: bool, depth: u64, mut out: Vec<Span>
         }
         i += 1
     }
-    put(mut out, like, text[from..text.len()].clone())
+    put_range(mut out, like, text, from, end_pos)
 }

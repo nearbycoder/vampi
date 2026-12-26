@@ -29,14 +29,14 @@ priv fn Palette.bare() -> Palette {
     }
 }
 
-/// Reads "#rrggbb", "#rgb" or "#rrggbbaa".
-pub fn hex(text: str) -> Option<ui.Color> {
-    let n = text.len()
-    if (n != 7 && n != 4 && n != 9) || text.byte(0) != '#' { return .None }
+priv fn hex_range(text: str, from: u64, to: u64) -> Option<ui.Color> {
+    let n = to - from
+    if (n != 7 && n != 4 && n != 9) || text.byte(from) != '#' { return .None }
+    let bytes = std.bytes.of_str(text)
     let word: u32 = 0
     let alpha: u32 = 0
     for i in 1..n {
-        let b = text.byte(i)
+        let b = bytes[from + i]
         let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() }
             else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 }
             else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 }
@@ -48,34 +48,101 @@ pub fn hex(text: str) -> Option<ui.Color> {
     .Some(ui.Color.from_rgb(word, if n == 9 { alpha.to_f32() / 255.0 } else { 1.0 }))
 }
 
+/// Reads "#rrggbb", "#rgb" or "#rrggbbaa".
+pub fn hex(text: str) -> Option<ui.Color> { hex_range(text, 0, text.len()) }
+
+priv fn prefix_eq(text: str, len: u64, pat: str) -> bool {
+    if len != pat.len() { return false }
+    let tb = std.bytes.of_str(text)
+    let pb = std.bytes.of_str(pat)
+    for i in 0..len { if tb[i] != pb[i] { return false } }
+    true
+}
+
+priv fn Palette.resolve_base(p: Palette, name: str, len: u64) -> Option<ui.Color> {
+    if len == 0 { return .None }
+    let first = name.byte(0)
+    if first == '#' { return hex_range(name, 0, len) }
+    if first == 'a' {
+        if len == 6 && prefix_eq(name, len, "accent") { return .Some(p.accent) }
+        if len == 11 && prefix_eq(name, len, "accent_text") { return .Some(p.accent_text) }
+        return .None
+    }
+    if first == 'b' {
+        if len == 2 && name.byte(1) == 'g' { return .Some(p.bg) }
+        if len == 3 && name.byte(1) == 'a' && name.byte(2) == 'd' { return .Some(p.bad) }
+        return .None
+    }
+    if first == 't' { return if len == 4 && prefix_eq(name, len, "text") { .Some(p.text) } else { .None } }
+    if first == 'm' { return if len == 5 && prefix_eq(name, len, "muted") { .Some(p.muted) } else { .None } }
+    if first == 'l' { return if len == 4 && prefix_eq(name, len, "line") { .Some(p.line) } else { .None } }
+    if first == 's' { return if len == 7 && prefix_eq(name, len, "surface") { .Some(p.surface) } else { .None } }
+    if first == 'r' { return if len == 6 && prefix_eq(name, len, "raised") { .Some(p.raised) } else { .None } }
+    if first == 'g' { return if len == 4 && prefix_eq(name, len, "good") { .Some(p.good) } else { .None } }
+    if first == 'w' { return if len == 4 && prefix_eq(name, len, "warn") { .Some(p.warn) } else { .None } }
+    .None
+}
+
+priv fn parse_pct(text: str, from: u64, to: u64) -> f32 {
+    if from >= to { return 100.0 }
+    let bytes = std.bytes.of_str(text)
+    let len = to - from
+    // Fast path for 1-3 ASCII digits ("20", "50", "100").
+    if len <= 3 {
+        let acc: u32 = 0
+        let all_digits = true
+        for i in from..to {
+            let b = bytes[i]
+            if b >= '0' && b <= '9' { acc = acc * 10 + (b - '0').to_u32() } else { all_digits = false; break }
+        }
+        if all_digits { return acc.to_f32() }
+    }
+    (std.num.parse_f64(text[from..to]) ?? 100.0).to_f32()
+}
+
 /// A theme name or a hex colour. "accent/20" is accent at 20 percent.
 pub fn Palette.named(p: Palette, name: str) -> Option<ui.Color> {
-    let cut = name.find("/") ?? name.len()
-    if cut < name.len() {
-        let part = std.num.parse_f64(name[cut + 1..name.len()]) ?? 100.0
-        return if p.named(name[0..cut].clone()) is .Some(c) { .Some(c.with_alpha(ui.clamp01(part.to_f32() / 100.0))) } else { .None }
+    let n = name.len()
+    if n == 0 { return .None }
+    let bytes = std.bytes.of_str(name)
+    let cut = n
+    for i in 0..n { if bytes[i] == '/' { cut = i; break } }
+    let .Some(c) = p.resolve_base(name, cut) else { return .None }
+    if cut < n {
+        let part = parse_pct(name, cut + 1, n)
+        return .Some(c.with_alpha(ui.clamp01(part / 100.0)))
     }
-    if name == "bg" { .Some(p.bg) }
-    else if name == "surface" { .Some(p.surface) }
-    else if name == "raised" { .Some(p.raised) }
-    else if name == "line" { .Some(p.line) }
-    else if name == "text" { .Some(p.text) }
-    else if name == "muted" { .Some(p.muted) }
-    else if name == "accent" { .Some(p.accent) }
-    else if name == "accent_text" { .Some(p.accent_text) }
-    else if name == "good" { .Some(p.good) }
-    else if name == "warn" { .Some(p.warn) }
-    else if name == "bad" { .Some(p.bad) }
-    else { hex(name) }
+    .Some(c)
+}
+
+priv fn mix_u64(h: u64, p: u64) -> u64 { std.hash.mix64(h ^ p).wrapping_add(p) }
+
+priv fn mix_color(h: u64, c: ui.Color) -> u64 {
+    let x = mix_u64(17, c.r.to_bits().to_u64())
+    x = mix_u64(x, c.g.to_bits().to_u64())
+    x = mix_u64(x, c.b.to_bits().to_u64())
+    x = mix_u64(x, c.a.to_bits().to_u64())
+    mix_u64(mix_u64(17, h), x)
 }
 
 priv fn Palette.bits(p: Palette) -> u64 {
     let h: u64 = 0
-    for c in [p.bg, p.surface, p.raised, p.line, p.text, p.muted, p.accent, p.accent_text, p.good, p.warn, p.bad] { h = stamp_of([h, tint_bits(c)]) }
+    h = mix_color(h, p.bg)
+    h = mix_color(h, p.surface)
+    h = mix_color(h, p.raised)
+    h = mix_color(h, p.line)
+    h = mix_color(h, p.text)
+    h = mix_color(h, p.muted)
+    h = mix_color(h, p.accent)
+    h = mix_color(h, p.accent_text)
+    h = mix_color(h, p.good)
+    h = mix_color(h, p.warn)
+    h = mix_color(h, p.bad)
     h
 }
 
 priv fn Palette.over(p: Palette, theme: std.json.Value) -> Palette {
+    if theme.is_null() { return p }
     Palette {
         bg: tint(theme, "bg", p.bg), surface: tint(theme, "surface", p.surface), raised: tint(theme, "raised", p.raised)
         line: tint(theme, "line", p.line), text: tint(theme, "text", p.text), muted: tint(theme, "muted", p.muted)
@@ -84,7 +151,12 @@ priv fn Palette.over(p: Palette, theme: std.json.Value) -> Palette {
     }
 }
 
-priv fn tint(theme: std.json.Value, name: str, other: ui.Color) -> ui.Color { hex(str_at(theme, name)) ?? other }
+priv fn tint(theme: std.json.Value, name: str, other: ui.Color) -> ui.Color {
+    match theme.get_view(name) {
+        .Some(.Str { value }) => hex_range(value, 0, value.len()) ?? other
+        _ => other
+    }
+}
 
 /// Below this width a screen is a phone, and the look's `phone` part applies. The server says
 /// `screen.narrow` for the same widths.
@@ -149,48 +221,135 @@ pub struct Look {
 }
 
 /// Looks a value up in the stored look, then in the default one, each with its phone part first.
+/// Traverses JSON via `get_view` without deep-cloning or splitting dotted paths.
 priv struct Shelf { looks: Vec<std.json.Value> }
 
 priv fn Shelf.new(stored: std.json.Value, narrow: bool) -> Shelf {
     let base = std.json.Value.parse(lair.look()) ?? std.json.Value.Null
-    let looks: Vec<std.json.Value> = []
-    for v in [stored.clone(), move base] {
-        if narrow { looks.push(at(v, "phone")) }
-        looks.push(v.clone())
+    let looks: Vec<std.json.Value> = Vec.with_capacity<std.json.Value>(if narrow { 4 } else { 2 })
+    if !stored.is_null() {
+        if narrow {
+            let ph = at(stored, "phone")
+            if !ph.is_null() { looks.push(move ph) }
+        }
+        looks.push(stored.clone())
+    }
+    if !base.is_null() {
+        if narrow {
+            let ph = at(base, "phone")
+            if !ph.is_null() { looks.push(move ph) }
+        }
+        looks.push(move base)
     }
     Shelf { looks: move looks }
 }
 
-priv fn Shelf.find(s: Shelf, path: str) -> std.json.Value {
-    let parts = path.split(".")
-    for v in s.looks {
-        let cur = v.clone()
-        for p in parts { cur = at(cur, p) }
-        if !cur.is_null() { return cur }
+priv fn val_f32(x: std.json.Value) -> Option<f32> {
+    match x.as_f64() {
+        .Some(n) => .Some(n.to_f32())
+        .None => match x {
+            .Str { value } => try { .Some(std.num.parse_f64(value)?.to_f32()) } catch { _ => .None }
+            _ => .None
+        }
     }
-    .Null
 }
 
-priv fn Shelf.num(s: Shelf, path: str, lo: f32, hi: f32) -> f32 {
+priv fn Shelf.opt_num(s: Shelf, k1: str, k2: str, k3: str, lo: f32, hi: f32) -> Option<f32> {
     // A value of the wrong type falls through to the default, not to the lower limit.
-    let parts = path.split(".")
     for v in s.looks {
-        let cur = v.clone()
-        for p in parts { cur = at(cur, p) }
-        let o = std.json.object()
-        o.push("n", cur)
-        if num_at((move o).finish(), "n") is .Some(n) { return std.num.clamp<f32>(n, lo, hi) }
+        let .Some(a) = v.get_view(k1) else { continue }
+        if k2.len() == 0 {
+            if val_f32(a) is .Some(n) { return .Some(std.num.clamp<f32>(n, lo, hi)) }
+            continue
+        }
+        let .Some(b) = a.get_view(k2) else { continue }
+        if k3.len() == 0 {
+            if val_f32(b) is .Some(n) { return .Some(std.num.clamp<f32>(n, lo, hi)) }
+            continue
+        }
+        let .Some(c) = b.get_view(k3) else { continue }
+        if val_f32(c) is .Some(n) { return .Some(std.num.clamp<f32>(n, lo, hi)) }
     }
-    lo
+    .None
 }
 
-priv fn Shelf.skin(s: Shelf, p: Palette, path: str, round: f32) -> Skin {
+priv fn Shelf.num(s: Shelf, k1: str, k2: str, k3: str, lo: f32, hi: f32) -> f32 {
+    s.opt_num(k1, k2, k3, lo, hi) ?? lo
+}
+
+priv fn Shelf.color(s: Shelf, p: Palette, k1: str, k2: str, k3: str) -> Option<ui.Color> {
+    for v in s.looks {
+        let .Some(a) = v.get_view(k1) else { continue }
+        if k2.len() == 0 {
+            if !a.is_null() {
+                return match a { .Str { value } => p.named(value), _ => p.named(show(a)) }
+            }
+            continue
+        }
+        let .Some(b) = a.get_view(k2) else { continue }
+        if k3.len() == 0 {
+            if !b.is_null() {
+                return match b { .Str { value } => p.named(value), _ => p.named(show(b)) }
+            }
+            continue
+        }
+        let .Some(c) = b.get_view(k3) else { continue }
+        if !c.is_null() {
+            return match c { .Str { value } => p.named(value), _ => p.named(show(c)) }
+        }
+    }
+    .None
+}
+
+priv fn Shelf.weight_face(s: Shelf, k1: str, k2: str, k3: str) -> u8 {
+    for v in s.looks {
+        let .Some(a) = v.get_view(k1) else { continue }
+        if k2.len() == 0 {
+            if !a.is_null() {
+                return match a { .Str { value } => face_of(value, "", false), _ => face_of(show(a), "", false) }
+            }
+            continue
+        }
+        let .Some(b) = a.get_view(k2) else { continue }
+        if k3.len() == 0 {
+            if !b.is_null() {
+                return match b { .Str { value } => face_of(value, "", false), _ => face_of(show(b), "", false) }
+            }
+            continue
+        }
+        let .Some(c) = b.get_view(k3) else { continue }
+        if !c.is_null() {
+            return match c { .Str { value } => face_of(value, "", false), _ => face_of(show(c), "", false) }
+        }
+    }
+    ui.FACE_REGULAR
+}
+
+priv fn Shelf.skin2(s: Shelf, p: Palette, k1: str, k2: str, round: f32, btn_size: f32) -> Skin {
+    let pad = s.num(k1, k2, "pad", 0.0, 64.0)
     Skin {
-        bg: p.named(show(s.find("$path.bg"))), color: p.named(show(s.find("$path.color"))) ?? p.text, border: p.named(show(s.find("$path.border")))
-        radius: if s.find("$path.radius").is_null() { round } else { s.num("$path.radius", 0.0, 64.0) }
-        face: face_of(show(s.find("$path.weight")), "", false), pad: s.num("$path.pad", 0.0, 64.0)
-        pad_y: s.num(if s.find("$path.pad_y").is_null() { "$path.pad" } else { "$path.pad_y" }, 0.0, 64.0)
-        size: s.num(if s.find("$path.size").is_null() { "button.size" } else { "$path.size" }, 8.0, 96.0)
+        bg: s.color(p, k1, k2, "bg")
+        color: s.color(p, k1, k2, "color") ?? p.text
+        border: s.color(p, k1, k2, "border")
+        radius: s.opt_num(k1, k2, "radius", 0.0, 64.0) ?? round
+        face: s.weight_face(k1, k2, "weight")
+        pad
+        pad_y: s.opt_num(k1, k2, "pad_y", 0.0, 64.0) ?? pad
+        size: s.opt_num(k1, k2, "size", 8.0, 96.0) ?? btn_size
+    }
+}
+
+priv fn Shelf.skin1(s: Shelf, p: Palette, k1: str, round: f32, btn_size: f32) -> Skin {
+    let pad = s.num(k1, "pad", "", 0.0, 64.0)
+    Skin {
+        bg: s.color(p, k1, "bg", "")
+        color: s.color(p, k1, "color", "") ?? p.text
+        border: s.color(p, k1, "border", "")
+        radius: s.opt_num(k1, "radius", "", 0.0, 64.0) ?? round
+        face: s.weight_face(k1, "weight", "")
+        pad
+        pad_y: s.opt_num(k1, "pad_y", "", 0.0, 64.0) ?? pad
+        size: s.opt_num(k1, "size", "", 8.0, 96.0) ?? btn_size
     }
 }
 
@@ -198,13 +357,20 @@ priv fn Shelf.skin(s: Shelf, p: Palette, path: str, round: f32) -> Skin {
 pub fn Look.read(p: Palette, stored: std.json.Value, narrow: bool) -> Look {
     let s = Shelf.new(stored, narrow)
     let sizes: [f32; 6] = [0.0; 6]
-    for i in 0..6 { sizes[i] = s.num("sizes.${SIZES[i]}", 8.0, 96.0) }
-    let round = s.num("radius.control", 0.0, 64.0)
-    let card = s.num("radius.card", 0.0, 64.0)
+    for i in 0..6 { sizes[i] = s.num("sizes", SIZES[i], "", 8.0, 96.0) }
+    let round = s.num("radius", "control", "", 0.0, 64.0)
+    let card = s.num("radius", "card", "", 0.0, 64.0)
+    let btn_size = s.num("button", "size", "", 8.0, 96.0)
     Look {
-        p, narrow, sizes, stamp: std.hash.fnv1a("$narrow ${p.bits()} ${stored.encode()}"), control: s.num("control", 24.0, 96.0), touch: s.num("touch", 32.0, 96.0), field: s.num("input.height", 24.0, 96.0), gap: s.num("gap", 0.0, 64.0)
-        primary: s.skin(p, "button.primary", round), quiet: s.skin(p, "button.quiet", round), danger: s.skin(p, "button.danger", round)
-        plain: s.skin(p, "button.plain", round), input: s.skin(p, "input", round), card: s.skin(p, "card", card)
+        p, narrow, sizes, stamp: std.hash.fnv1a("$narrow ${p.bits()} ${stored.encode()}")
+        control: s.num("control", "", "", 24.0, 96.0), touch: s.num("touch", "", "", 32.0, 96.0)
+        field: s.num("input", "height", "", 24.0, 96.0), gap: s.num("gap", "", "", 0.0, 64.0)
+        primary: s.skin2(p, "button", "primary", round, btn_size)
+        quiet: s.skin2(p, "button", "quiet", round, btn_size)
+        danger: s.skin2(p, "button", "danger", round, btn_size)
+        plain: s.skin2(p, "button", "plain", round, btn_size)
+        input: s.skin1(p, "input", round, btn_size)
+        card: s.skin1(p, "card", card, btn_size)
     }
 }
 
@@ -219,15 +385,46 @@ priv const SIZES: [str; 6] = ["xs", "sm", "md", "lg", "xl", "title"]
 
 /// A node's `size`, by name or in points.
 pub fn Look.pt(k: Look, size: str) -> f32 {
-    for i in 0..6 { if SIZES[i] == size { return k.sizes[i] } }
-    let points = std.num.parse_f64(size) ?? 0.0
-    if points > 0.0 { std.num.clamp<f32>(points.to_f32(), 8.0, 96.0) } else { k.sizes[2] }
+    let n = size.len()
+    if n == 0 { return k.sizes[2] }
+    let b0 = size.byte(0)
+    if n == 2 {
+        let b1 = size.byte(1)
+        if b0 == 'm' && b1 == 'd' { return k.sizes[2] }
+        if b0 == 's' && b1 == 'm' { return k.sizes[1] }
+        if b0 == 'l' && b1 == 'g' { return k.sizes[3] }
+        if b0 == 'x' {
+            if b1 == 's' { return k.sizes[0] }
+            if b1 == 'l' { return k.sizes[4] }
+        }
+    } else if n == 5 && b0 == 't' && size == "title" {
+        return k.sizes[5]
+    }
+    if (b0 >= '0' && b0 <= '9') || b0 == '.' || b0 == '+' {
+        let points = std.num.parse_f64(size) ?? 0.0
+        if points > 0.0 { return std.num.clamp<f32>(points.to_f32(), 8.0, 96.0) }
+    }
+    k.sizes[2]
 }
 
 pub fn face_of(weight: str, size: str, mono: bool) -> u8 {
-    if mono { ui.FACE_MONO } else if weight == "bold" { ui.FACE_BOLD } else if weight == "medium" { ui.FACE_SEMIBOLD }
-    else if weight == "normal" { ui.FACE_REGULAR } else if size == "title" || size == "xl" { ui.FACE_BOLD }
-    else if size == "lg" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    if mono { return ui.FACE_MONO }
+    if weight.len() > 0 {
+        let w0 = weight.byte(0)
+        if w0 == 'b' && weight == "bold" { return ui.FACE_BOLD }
+        if w0 == 'm' && weight == "medium" { return ui.FACE_SEMIBOLD }
+        if w0 == 'n' && weight == "normal" { return ui.FACE_REGULAR }
+    }
+    let sn = size.len()
+    if sn == 2 {
+        let s0 = size.byte(0)
+        let s1 = size.byte(1)
+        if s0 == 'x' && s1 == 'l' { return ui.FACE_BOLD }
+        if s0 == 'l' && s1 == 'g' { return ui.FACE_SEMIBOLD }
+    } else if sn == 5 && size.byte(0) == 't' && size == "title" {
+        return ui.FACE_BOLD
+    }
+    ui.FACE_REGULAR
 }
 
 /// How tall one line of text is at `pt`: as the engine sets it, or with more room where the shell does.
@@ -241,19 +438,34 @@ pub const WIDTHS: u64 = 95
 
 /// How wide `text` is at `pt`. Exact for ASCII where the shell gave widths, about right elsewhere.
 pub fn Look.text_w(k: Look, text: str, pt: f32, face: u8) -> f32 {
+    if text.len() == 0 { return 0.0 }
     let bytes = std.bytes.of_str(text)
     k.bytes_w(bytes, 0, bytes.len(), pt, face)
 }
 
 /// How wide `bytes[from..to]` is.
 pub fn Look.bytes_w(k: Look, bytes: [u8], from: u64, to: u64, pt: f32, face: u8) -> f32 {
+    if from >= to { return 0.0 }
     let row = width_row(k.widths.len(), face, pt)
-    let known = k.widths.len() >= row + WIDTHS
     let sum: f32 = 0.0
-    for i in from..to {
-        let b = bytes[i]
-        if known && b >= 32 && b < 127 { sum += k.widths[row + (b - 32).to_u64()] }
-        else if ui.utf8_is_lead(b) { sum += other_w(face, b, 0.54) }
+    if k.widths.len() >= row + WIDTHS {
+        for i in from..to {
+            let b = bytes[i]
+            if b >= 32 && b < 127 { sum += k.widths[row + (b - 32).to_u64()] }
+            else if ui.utf8_is_lead(b) { sum += other_w(face, b, 0.54) }
+        }
+    } else if face == ui.FACE_MONO {
+        for i in from..to {
+            let b = bytes[i]
+            if b < 128 { sum += 0.6 }
+            else if ui.utf8_is_lead(b) { sum += if b >= 0xe3 { 1.2 } else { 0.6 } }
+        }
+    } else {
+        for i in from..to {
+            let b = bytes[i]
+            if b < 128 { sum += 0.54 }
+            else if ui.utf8_is_lead(b) { sum += if b >= 0xe0 { 1.0 } else { 0.54 } }
+        }
     }
     sum * pt
 }
