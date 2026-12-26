@@ -263,3 +263,111 @@ test "end-to-end passive look, model discovery, account standing, and streaming 
         Control.release(move control)
     }
 }
+
+priv fn repeated_text(unit: str, count: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(unit.len() * count)
+    for _ in 0..count { buf.push_str(unit) }
+    std.bytes.Bytes.into_str_lossy(move buf)
+}
+
+test "local harness bounds tool output, streaming line buffers, and runaway generations" {
+    // bound_tool_output leaves short output intact and truncates oversized output on a UTF-8 boundary.
+    assert bound_tool_output("short output") == "short output"
+    let big_tool = repeated_text("é", MAX_TOOL_OUTPUT_BYTES) // 2 bytes per char -> 2x MAX_TOOL_OUTPUT_BYTES
+    let bounded = bound_tool_output(big_tool)
+    assert bounded.len() < big_tool.len()
+    assert bounded.contains("[truncated ")
+    assert bounded.contains("bytes]")
+
+    // BoundedLines drops/flags lines exceeding max_bytes while delivering normal multi-chunk lines intact.
+    let reader = BoundedLines { max_bytes: 32 }
+    let l1 = bounded_lines_push(mut reader, std.bytes.of_str("{\"ok\":1}\npart").view_of())
+    assert l1.len() == 1 && l1[0] == "{\"ok\":1}" && !reader.overflowed
+    let l2 = bounded_lines_push(mut reader, std.bytes.of_str("-tail\n0123456789012345678901234567890123456789\n{\"after\":2}\n").view_of())
+    assert reader.overflowed
+    assert l2.len() == 2 && l2[0] == "part-tail" && l2[1] == "{\"after\":2}"
+    assert reader.rest.len() == 0
+
+    // curl_error_message produces clean timeout/connect diagnostics.
+    assert curl_error_message("http://127.0.0.1:11434/api/chat", 28u8, "").contains("timed out")
+    assert curl_error_message("http://127.0.0.1:1234/v1/chat/completions", 7u8, "").contains("Could not connect")
+
+    // Oversized single lines fail cleanly across Ollama, LM Studio, and Gemini CLI.
+    let huge_line = repeated_text("a", MAX_STREAM_LINE_BYTES + 16)
+    let o_err = heard("ollama", huge_line)
+    assert o_err.contains("failed ") && o_err.contains("byte limit")
+    let l_err = heard("lmstudio", huge_line)
+    assert l_err.contains("failed ") && l_err.contains("byte limit")
+    let g_err = heard("gemini", huge_line)
+    assert g_err.contains("failed ") && g_err.contains("byte limit")
+
+    // Runaway multi-chunk text generation hits MAX_STREAM_TEXT_BYTES cleanly across all three.
+    let chunk_64k = repeated_text("x", 65_536)
+    let o_state = Ollama { job: job("ollama") }
+    let l_state = LmStudio { job: job("lmstudio") }
+    let g_state = Gemini {}
+    for _ in 0..10u64 {
+        let _ = ollama_line(mut o_state, "{\"message\":{\"role\":\"assistant\",\"content\":\"$chunk_64k\"},\"done\":false}")
+        let _ = lmstudio_line(mut l_state, "data: {\"choices\":[{\"delta\":{\"content\":\"$chunk_64k\"},\"finish_reason\":null}]}")
+        let _ = gemini_line(mut g_state, "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"$chunk_64k\"}")
+    }
+    assert o_state.turn.end is .Some(.Failed { .. }) && o_state.text_buf.len() <= MAX_STREAM_TEXT_BYTES
+    assert l_state.turn.end is .Some(.Failed { .. }) && l_state.text_buf.len() <= MAX_STREAM_TEXT_BYTES
+    assert g_state.turn.end is .Some(.Failed { .. }) && g_state.text_bytes <= MAX_STREAM_TEXT_BYTES
+
+    // Gemini tool_result output is bounded cleanly.
+    let g_tool = Gemini {}
+    let _ = gemini_line(mut g_tool, r#"{"type":"tool_use","tool_id":"t9","tool_name":"vampi_read","parameters":{}}"#)
+    let huge_out = repeated_text("z", MAX_TOOL_OUTPUT_BYTES + 500)
+    let evs = gemini_line(mut g_tool, "{\"type\":\"tool_result\",\"tool_id\":\"t9\",\"status\":\"success\",\"output\":\"$huge_out\"}")
+    assert evs.len() == 1
+    match evs[0] {
+        .Tool { output, .. } => assert output.len() <= MOST_TEXT + 16,
+        _ => assert false,
+    }
+}
+
+priv fn spawn_sleeper(secs: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", "sleep $secs"]
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+}
+
+test "keeper evicts expired and exited idle programs cleanly without unnecessary rebuilds" {
+    provide { std.sys.Host } {
+        let k = no_programs()
+        defer {
+            let Kept { idle, leaving, .. } = move k
+            part_all(move idle)
+            part_all(move leaving)
+        }
+        let base_t: u64 = 1_000_000_000_000
+        // Push two live sleepers with ascending idle_since timestamps.
+        let c1 = spawn_sleeper("30")?
+        k.idle.push_linear(Open { child: move c1, voice: begin(job("ollama"), "a1"), chat: "chat-old", fit: "f", round: 0, idle_since: base_t })
+        let c2 = spawn_sleeper("30")?
+        k.idle.push_linear(Open { child: move c2, voice: begin(job("ollama"), "a2"), chat: "chat-new", fit: "f", round: 0, idle_since: base_t + IDLE_NS / 2 })
+        sync_oldest(mut k)
+        assert k.oldest_idle == base_t
+
+        // Before TTL (and even with clock jitter `now < base_t`), nothing is evicted.
+        evict_idle(mut k, base_t - 100)
+        assert k.idle.len_linear() == 2 && k.leaving.len_linear() == 0
+        evict_idle(mut k, base_t + IDLE_NS)
+        assert k.idle.len_linear() == 2 && k.leaving.len_linear() == 0
+
+        // Just after oldest expires -> only oldest moves to leaving, newest stays and oldest_idle advances.
+        evict_idle(mut k, base_t + IDLE_NS + 1)
+        assert k.idle.len_linear() == 1 && k.leaving.len_linear() == 1
+        assert k.idle.view_linear()[0].chat == "chat-new"
+        assert k.oldest_idle == base_t + IDLE_NS / 2
+
+        // trim is a no-op when within capacity and evicts oldest when over capacity.
+        trim(mut k, 0)
+        assert k.idle.len_linear() == 1
+        k.closed = true
+        evict_idle(mut k, base_t + IDLE_NS + 2)
+        assert k.idle.len_linear() == 0 && k.leaving.len_linear() == 2 && k.oldest_idle == 0
+    }
+}
+

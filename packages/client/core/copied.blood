@@ -15,14 +15,16 @@ priv const TEXT_MOST: u64 = 600_000
 priv const MODULES: u64 = 40
 
 /// A line that is ours: its kind, with `end` for the last, and its id.
-priv fn mark_in(line: str) -> Option<(str, str)> {
+priv fn mark_in(line: str) -> Option<(str, str)> from {} {
     if !line.starts_with("//@ ") { return .None }
-    let rest = line[4..line.len()].clone().replace("\t", " ")
-    let cut = rest.find(" ") ?? return .None
-    let id = rest[cut..rest.len()].trim().clone()
-    let kind = rest[0..cut].clone()
-    if id.len() == 0 || id.contains(" ") || !(kind == "page" || kind == "style" || kind == "part" || kind == "end") { return .None }
-    .Some((kind, id))
+    let i: u64 = 4
+    while i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { i += 1 }
+    if i >= line.len() { return .None }
+    let kind = line[4..i]
+    if !(kind == "page" || kind == "style" || kind == "part" || kind == "end") { return .None }
+    let id = line[i..line.len()].trim()
+    if id.len() == 0 || id.contains(" ") || id.contains("\t") { return .None }
+    .Some((kind.clone(), id.clone()))
 }
 /// Whether an id can be one: small letters, digits and dashes, and no dash first.
 fn is_plain_id(id: str) -> bool {
@@ -30,13 +32,38 @@ fn is_plain_id(id: str) -> bool {
     for i in 0..id.len() { let b = id.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false } }
     true
 }
-priv fn sum_of(body: str) -> str { std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(body)))[0..16].clone() }
+priv fn sum_of_bytes(body: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(body))[0..16].clone() }
+priv fn sum_of(body: str) -> str { sum_of_bytes(std.bytes.of_str(body).view_of()) }
 fn hash_of(source: str) -> str { sum_of(source) }
+
+/// Single-pass CR/CRLF -> LF normalization into a pre-sized `Bytes` buffer. Only called when `\r` is present.
+priv fn normalize_cr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let start = i
+        while i < s.len() && s.byte(i) != '\r' { i += 1 }
+        if i > start { out.push_str_range(s, start, i - start) }
+        if i < s.len() {
+            out.push_byte('\n')
+            if i + 1 < s.len() && s.byte(i + 1) == '\n' { i += 2 } else { i += 1 }
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
 
 /// What a copied text holds. Nothing when it is something else.
 fn copied(text: str) -> Option<Copied> {
-    let s = (if text.starts_with("\u{FEFF}") { text[3..text.len()].clone() } else { text.clone() })
-    if s.contains("\r") { s = s.replace("\r\n", "\n").replace("\r", "\n") }
+    let raw_len = text.len()
+    let no_bom = if text.starts_with("\u{FEFF}") { text[3..text.len()] } else { text }
+    if no_bom.contains("\r") {
+        let clean = normalize_cr(no_bom)
+        return copied_scan(clean, raw_len)
+    }
+    copied_scan(no_bom, raw_len)
+}
+
+priv fn copied_scan(s: str, raw_len: u64) -> Option<Copied> {
     let top: u64 = 0
     while top < s.len() && (s.byte(top) == '\n' || s.byte(top) == ' ' || s.byte(top) == '\t') { top += 1 }
     while top > 0 && s.byte(top - 1) != '\n' { top -= 1 }
@@ -44,7 +71,7 @@ fn copied(text: str) -> Option<Copied> {
     let (version, title) = headed(first.trim())
     if version == 0 && mark_in(first) is .None { return lone(s) }
     if version > VERSION { return .Some(Copied { why: "newer" }) }
-    if text.len() > TEXT_MOST { return .Some(Copied { why: "large" }) }
+    if raw_len > TEXT_MOST { return .Some(Copied { why: "large" }) }
 
     let out = Copied { title }
     let from = s.len()
@@ -53,18 +80,20 @@ fn copied(text: str) -> Option<Copied> {
     let start: u64 = 0
     while at < s.len() {
         let end = s.find_from("\n", at) ?? s.len()
-        if s.byte(at) == '/' && s[at..end].starts_with("//@ end") {
-            let sum = s[at + 7..end].trim()
-            if !open || sum.len() != 16 { return .Some(Copied { why: "cut" }) }
-            if sum_of(s[from..at]) != sum { return .Some(Copied { why: "damaged" }) }
-            out.modules[out.modules.len() - 1].source = s[start..at].clone()
-            return .Some(out.sound())
-        }
-        if s.byte(at) == '/' && mark_in(s[at..end]) is .Some(m) {
-            if open { out.modules[out.modules.len() - 1].source = s[start..at].clone() } else { from = at }
-            open = true
-            start = std.num.min<u64>(end + 1, s.len())
-            out.modules.push(Carried { kind: m.0, id: m.1, source: "" })
+        if at < end && s.byte(at) == '/' {
+            if s[at..end].starts_with("//@ end") {
+                let sum = s[at + 7..end].trim()
+                if !open || sum.len() != 16 { return .Some(Copied { why: "cut" }) }
+                if sum_of(s[from..at]) != sum { return .Some(Copied { why: "damaged" }) }
+                out.modules[out.modules.len() - 1].source = s[start..at].clone()
+                return .Some(out.sound())
+            }
+            if s[at..end].starts_with("//@ ") && mark_in(s[at..end].clone()) is .Some(m) {
+                if open { out.modules[out.modules.len() - 1].source = s[start..at].clone() } else { from = at }
+                open = true
+                start = std.num.min<u64>(end + 1, s.len())
+                out.modules.push(Carried { kind: m.0, id: m.1, source: "" })
+            }
         }
         at = end + 1
     }
@@ -177,24 +206,85 @@ priv fn titled(all: Vec<Carried>) -> str {
     if page.len() > 0 && style.len() > 0 { "$page, in $style" } else if page.len() > 0 { page } else if style.len() > 0 { style } else if all.len() > 0 { all[0].id.clone() } else { "" }
 }
 
-/// The text of `all`.
-fn copy_of(all: Vec<Carried>) -> str {
-    let body = ""
-    for m in all {
-        body.push("//@ ${m.kind} ${m.id}\n")
-        let source = "${tail_cut(m.source.replace("\r\n", "\n").replace("\r", "\n"))}\n"
-        if !source.contains("//@ ") { body.push(source); continue }
-        // A line of a source that looks like one of ours stays part of it.
-        let lines = source.split("\n")
-        for i in 0..lines.len() {
-            if i + 1 == lines.len() { break }
-            for k in ["page", "style", "part", "end"] {
-                let own = "//@ $k"
-                if lines[i].starts_with(own) && (lines[i].len() == own.len() || !(std.text.is_ascii_alnum(lines[i].byte(own.len())) || lines[i].byte(own.len()) == '_')) { body.push(" ") }
-            }
-            body.push("${lines[i]}\n")
+/// Whether a source line starts with one of our own bundle markers (`//@ page|style|part|end`).
+priv fn is_own_marker(line: str) -> bool {
+    if !line.starts_with("//@ ") { return false }
+    let rest = line[4..line.len()]
+    for k in ["page", "style", "part", "end"] {
+        if rest.starts_with(k) && (rest.len() == k.len() || !(std.text.is_ascii_alnum(rest.byte(k.len())) || rest.byte(k.len()) == '_')) {
+            return true
         }
     }
-    "// vampi $VERSION · ${std.text.join([w.clone() for w in titled(all).replace("\n", " ").replace("\t", " ").split(" ") if w.len() > 0], " ")}\n// Paste this into Vampi to add it.\n$body//@ end ${sum_of(body)}\n"
+    false
 }
-priv fn tail_cut(s: str) -> str { let to = s.len(); while to > 0 && s.byte(to - 1) == '\n' { to -= 1 }; s[0..to].clone() }
+
+/// Appends `s` with trailing `\n` trimmed and one trailing `\n`, escaping any lines matching `//@ page|style|part|end`
+/// by byte offset without splitting into an intermediate `Vec<str>`.
+priv fn push_module_source(mut out: std.bytes.Bytes, s: str) {
+    let to = tail_cut_len(s)
+    if to == 0 { out.push_byte('\n'); return }
+    let trimmed = s[0..to]
+    if !trimmed.contains("//@ ") {
+        out.push_str_range(s, 0, to)
+        out.push_byte('\n')
+        return
+    }
+    let at: u64 = 0
+    while at <= to {
+        let end = trimmed.find_from("\n", at) ?? to
+        if end > at && s.byte(at) == '/' && is_own_marker(s[at..end]) { out.push_byte(' ') }
+        if end > at { out.push_str_range(s, at, end - at) }
+        out.push_byte('\n')
+        if end >= to { break }
+        at = end + 1
+    }
+}
+
+/// Appends `title` collapsing runs of space, tab, and newline into single spaces.
+priv fn push_clean_title(mut out: std.bytes.Bytes, title: str) {
+    let i: u64 = 0
+    let wrote = false
+    while i < title.len() {
+        while i < title.len() && (title.byte(i) == ' ' || title.byte(i) == '\t' || title.byte(i) == '\n' || title.byte(i) == '\r') { i += 1 }
+        if i >= title.len() { break }
+        let start = i
+        while i < title.len() && title.byte(i) != ' ' && title.byte(i) != '\t' && title.byte(i) != '\n' && title.byte(i) != '\r' { i += 1 }
+        if wrote { out.push_byte(' ') }
+        out.push_str_range(title, start, i - start)
+        wrote = true
+    }
+}
+
+/// The text of `all`.
+fn copy_of(all: Vec<Carried>) -> str {
+    let title = titled(all)
+    let est: u64 = 96 + title.len()
+    for m in all { est += m.kind.len() + m.id.len() + m.source.len() + 16 }
+    let out = std.bytes.Bytes.with_capacity(est)
+    out.push_str("// vampi ")
+    out.push_u64(VERSION)
+    out.push_str(" · ")
+    push_clean_title(mut out, title)
+    out.push_str("\n// Paste this into Vampi to add it.\n")
+    let body_from = out.len()
+    for m in all {
+        out.push_str("//@ ")
+        out.push_str(m.kind)
+        out.push_byte(' ')
+        out.push_str(m.id)
+        out.push_byte('\n')
+        if m.source.contains("\r") {
+            let norm = normalize_cr(m.source)
+            push_module_source(mut out, norm)
+        } else {
+            push_module_source(mut out, m.source)
+        }
+    }
+    let body_to = out.len()
+    let sum = sum_of_bytes(out.view_range(body_from, body_to))
+    out.push_str("//@ end ")
+    out.push_str(sum)
+    out.push_byte('\n')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+priv fn tail_cut_len(s: str) -> u64 { let to = s.len(); while to > 0 && s.byte(to - 1) == '\n' { to -= 1 }; to }

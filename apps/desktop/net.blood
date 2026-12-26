@@ -43,6 +43,14 @@ pub enum News {
 priv const SILENT_MS: u64 = 90_000
 /// The core gives up on an answer after this long.
 priv const ANSWER_MS: u64 = 15_000
+/// Maximum response size buffered for JSON API answers (16 MiB).
+priv const MAX_ANSWER_BYTES: u64 = 16_777_216
+/// Reusable worker scratch buffer cap so one huge image does not permanently pin excess RAM.
+priv const SCRATCH_KEEP_CAP: u64 = 1_048_576
+
+priv const LIVE_TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: ANSWER_MS, total_ms: 0, idle_ms: SILENT_MS }
+priv const ASK_TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: ANSWER_MS, total_ms: ANSWER_MS, idle_ms: ANSWER_MS }
+priv const FETCH_TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: ANSWER_MS, total_ms: 60_000, idle_ms: ANSWER_MS }
 
 /// How a live connection is ended from outside.
 struct Lane { line: u64, stop: std.sync.WaitFlag }
@@ -95,6 +103,7 @@ priv fn drop_work(move w: Work) { match move w { .Hold { lane, .. } => release_l
 
 priv fn lend_a_hand(work: std.sync.Channel<Work>, news: std.sync.Channel<News>, done: std.sync.Atomic<u64>)
     needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let scratch: Vec<u8> = []
     loop {
         let next = try { Option<Work>.Some(work.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
         let .Some(w) = move next else { return }
@@ -103,8 +112,9 @@ priv fn lend_a_hand(work: std.sync.Channel<Work>, news: std.sync.Channel<News>, 
                 std.sync.Shared.with<Lane, ()>(lane, { l => hold(url, token, l, news) })
                 release_lane(move lane)
             }
-            .Do { job } => scope { do_job(job, news, std.tasks.scope_token()) }
+            .Do { job } => scope { do_job(job, news, std.tasks.scope_token(), mut scratch) }
         }
+        if scratch.len() > SCRATCH_KEEP_CAP { scratch = [] } else { scratch.clear() }
         let _ = done.fetch_add(1, .AcqRel)
     }
 }
@@ -122,7 +132,7 @@ priv fn release_lane(move lane: std.sync.Shared<Lane>) {
 priv fn end_lane(mut lanes: Vec<std.sync.Shared<Lane>>, line: u64) {
     let at = lanes.len()
     let held = lanes.view_linear()
-    for i in 0..held.len() { if std.sync.Shared.with<Lane, bool>(held[i], { l => l.line == line }) { at = i } }
+    for i in 0..held.len() { if std.sync.Shared.with<Lane, bool>(held[i], { l => l.line == line }) { at = i; break } }
     if at == lanes.len() { return }
     let gone = try { Option<std.sync.Shared<Lane>>.Some(lanes.swap_remove(at)?) } catch { std.NotFound => .None }
     if move gone is .Some(lane) { stop_lane(move lane) }
@@ -146,14 +156,30 @@ priv fn hold(url: str, token: str, lane: Lane, news: std.sync.Channel<News>)
         std.tasks.Task.join_ok<()>(move watcher)
     }
 }
+/// Builds the SSE live-stream request with reusable timeout and headers.
+priv fn live_request(url: str, token: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.get(url)
+        .with_header("Accept", "text/event-stream")?
+        .with_header("Cache-Control", "no-cache")?
+        .with_timeout(LIVE_TIMEOUT)
+    if token.len() > 0 { req = (move req).with_bearer(token)? }
+    req
+}
+
+/// Builds a JSON API request with reusable timeout and headers.
+priv fn ask_request(url: str, token: str, body: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = if body.len() > 0 { http.ClientRequest.post(url).with_json_body(body) } else { http.ClientRequest.get(url) }
+    req = (move req).with_header("Accept", "application/json")?.with_timeout(ASK_TIMEOUT)
+    if token.len() > 0 { req = (move req).with_bearer(token)? }
+    req
+}
+
 /// The status of an answer that was not 200, or 0 for one that ended.
 priv fn listen(url: str, token: str, line: u64, news: std.sync.Channel<News>, cut: std.tasks.CancelToken) -> u32
     needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     try {
-        let patience = http.ClientTimeout { connect_ms: 8_000, headers_ms: ANSWER_MS, total_ms: 0, idle_ms: SILENT_MS }
-        let req = http.ClientRequest.get(url).with_header("Accept", "text/event-stream")?.with_timeout(patience)
-        if token.len() > 0 { req = (move req).with_bearer(token)? }
-        let stream = dial(req, cut)?
+        let req = live_request(url, token)?
+        let stream = dial_bounded(req, cut, .None)?
         defer http.HttpStream.close(move stream)
         if stream.status() != 200 { return stream.status().to_u32() }
         if cut.is_cancelled() { return 0 }
@@ -161,12 +187,13 @@ priv fn listen(url: str, token: str, line: u64, news: std.sync.Channel<News>, cu
         loop {
             let .Some(bytes) = stream.next_chunk_with_cancel(cut)? else { return 0 }
             if cut.is_cancelled() { return 0 }
+            if bytes.len() == 0 { continue }
             tell(news, .Heard { line, bytes })
         }
     } catch { _ => 0 }
 }
 
-priv fn do_job(job: Job, news: std.sync.Channel<News>, cut: std.tasks.CancelToken)
+priv fn do_job(job: Job, news: std.sync.Channel<News>, cut: std.tasks.CancelToken, mut scratch: Vec<u8>)
     needs { Wake, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     match job {
         .Send { n, url, token, body } => {
@@ -174,8 +201,15 @@ priv fn do_job(job: Job, news: std.sync.Channel<News>, cut: std.tasks.CancelToke
             tell(news, .Answered { n, status, body: text })
         }
         .Fetch { src, url } => {
-            let file = if src.starts_with("data:") { in_address(src) } else { fetch(url, cut) }
-            tell(news, .Photo { src: src.clone(), picture: photo_of(file) })
+            if src.starts_with("data:") {
+                let file = in_address(src)
+                tell(news, .Photo { src: src.clone(), picture: photo_of(file) })
+            } else {
+                scratch.clear()
+                let ok = fetch_into(url, cut, mut scratch)
+                let pic = if ok { photo_of(scratch) } else { Photo {} }
+                tell(news, .Photo { src: src.clone(), picture: pic })
+            }
         }
         .Browse { url } => open_with_desktop(url)
         .NotifyAction { note } => dispatch_desktop_note(note, std.os.target(), news)
@@ -187,37 +221,42 @@ priv fn do_job(job: Job, news: std.sync.Channel<News>, cut: std.tasks.CancelToke
 priv fn ask(url: str, token: str, body: str, cut: std.tasks.CancelToken) -> (u32, str)
     needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     try {
-        let patience = http.ClientTimeout { connect_ms: 8_000, headers_ms: ANSWER_MS, total_ms: ANSWER_MS, idle_ms: ANSWER_MS }
-        let req = if body.len() > 0 { http.ClientRequest.post(url).with_json_body(body) } else { http.ClientRequest.get(url) }
-        req = (move req).with_timeout(patience)
-        if token.len() > 0 { req = (move req).with_bearer(token)? }
-        let stream = dial(req, cut)?
+        let req = ask_request(url, token, body)?
+        let stream = dial_bounded(req, cut, .Some(MAX_ANSWER_BYTES))?
         defer http.HttpStream.close(move stream)
         (stream.status().to_u32(), stream.read_all_text_with_cancel(cut)?)
     } catch { _ => (0, "") }
 }
-priv fn fetch(url: str, cut: std.tasks.CancelToken) -> Vec<u8>
+/// Downloads a photo into reusable buffer `out`, pre-sizing from `Content-Length` and rejecting
+/// declared bodies over `PHOTO_FILE` before downloading.
+priv fn fetch_into(url: str, cut: std.tasks.CancelToken, mut out: Vec<u8>) -> bool
     needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
-    let out: Vec<u8> = []
-    let whole = try {
-        let patience = http.ClientTimeout { connect_ms: 8_000, headers_ms: ANSWER_MS, total_ms: 60_000, idle_ms: ANSWER_MS }
-        let stream = dial(http.ClientRequest.get(url).with_timeout(patience), cut)?
+    out.clear()
+    try {
+        let req = http.ClientRequest.get(url).with_timeout(FETCH_TIMEOUT)
+        let stream = dial_bounded(req, cut, .Some(PHOTO_FILE))?
         defer http.HttpStream.close(move stream)
-        while stream.status() == 200 && out.len() <= PHOTO_FILE {
+        if stream.status() != 200 { return false }
+        if stream.header("content-length") is .Some(cl_raw) {
+            let cl = std.num.parse_u64(cl_raw.trim()) ?? 0
+            if cl > PHOTO_FILE { return false }
+            if cl > 0 { out.reserve(cl) }
+        }
+        while out.len() <= PHOTO_FILE {
             let .Some(bytes) = stream.next_chunk_with_cancel(cut)? else { break }
+            if out.len() + bytes.len() > PHOTO_FILE { out.clear(); return false }
             out.push_bytes(bytes.view_of())
         }
         out.len() <= PHOTO_FILE
-    } catch { _ => false }
-    if whole { out } else { [] }
+    } catch { _ => { out.clear(); false } }
 }
 
 /// Dials `req`. Without a certificate only to this network, whose servers often have none: across the internet everybody on
 /// the way could read the token.
-priv fn dial(req: http.ClientRequest, cut: std.tasks.CancelToken) -> http.HttpStream from {}
+priv fn dial_bounded(req: http.ClientRequest, cut: std.tasks.CancelToken, max_body_bytes: Option<u64>) -> http.HttpStream from {}
     needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { http.ClientError } {
     let plain = req.url.starts_with("http://")
-    let config = http.StreamConfig { allow_http: plain, allow_private_ips: true, max_body_bytes: .None }
+    let config = http.StreamConfig { allow_http: plain, allow_private_ips: true, max_body_bytes }
     if plain { provide { LocalLookup } { http.HttpStream.open_with_cancel(req, config, cut)? } } else { http.HttpStream.open_with_cancel(req, config, cut)? }
 }
 

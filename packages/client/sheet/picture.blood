@@ -51,7 +51,22 @@ pub const OP_CUT: u32 = 18
 /// `x y w h`, 4 radii, `x y blur spread colour`: the shadow a box has inside.
 pub const OP_INNER: u32 = 19
 
+/// Initial display-list capacity (in `u32` words) used to avoid repeated frame-1 vector growth reallocations.
+pub const DEFAULT_OPS_CAPACITY: u64 = 1024
+
 pub struct Picture { ops: Vec<u32> = [], ramps: Vec<Ramp> = [] }
+
+/// Constructs a `Picture` with `ops` pre-allocated to hold at least `words` display-list words.
+pub fn Picture.with_capacity(words: u64) -> Picture {
+    Picture { ops: Vec.with_capacity<u32>(words), ramps: [] }
+}
+/// Ensures `ops` can accept `extra` additional words without reallocating.
+pub fn Picture.reserve(mut p: Picture, extra: u64) { p.ops.reserve(extra) }
+
+priv fn Picture.ensure(mut p: Picture, extra: u64) {
+    if p.ops.len() == 0 { p.ops.reserve(std.num.max<u64>(extra, DEFAULT_OPS_CAPACITY)) }
+    else { p.ops.reserve(extra) }
+}
 
 @derive(Copy, Eq)
 pub struct Box { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
@@ -79,31 +94,34 @@ priv fn Picture.ready(mut p: Picture, c: Paint, slot: u32) {
 priv fn Picture.paint(mut p: Picture, c: Paint, slot: u32) { p.ops.push(if c.more > 0 { 4 + slot } else { c.stops.to_u32() }); p.ops.push(c.from); p.ops.push(c.via); p.ops.push(c.to); p.f(c.angle) }
 
 pub fn Picture.rect(mut p: Picture, b: Box, r: [f32; 4], fill: Paint, line: Paint, edge: [f32; 4], shade: Shade) {
+    let blend_words: u64 = (if fill.more > 0 { 18 } else { 0 }) + (if line.more > 0 { 18 } else { 0 })
+    p.ensure(28 + blend_words)
     p.ready(fill, 0); p.ready(line, 1)
     p.ops.push(OP_BOX); p.box(b); p.four(r); p.paint(fill, 0); p.paint(line, 1); p.four(edge)
     p.f(shade.x); p.f(shade.y); p.f(shade.blur); p.f(shade.spread); p.ops.push(shade.ink)
 }
 pub fn Picture.plain(mut p: Picture, b: Box, r: f32, c: u32) { p.rect(b, [r, r, r, r], Paint.solid(c), Paint {}, [0.0, 0.0, 0.0, 0.0], Shade {}) }
-pub fn Picture.clip(mut p: Picture, b: Box, r: [f32; 4]) { p.ops.push(OP_CLIP); p.box(b); p.four(r) }
+pub fn Picture.clip(mut p: Picture, b: Box, r: [f32; 4]) { p.ensure(9); p.ops.push(OP_CLIP); p.box(b); p.four(r) }
 pub fn Picture.end(mut p: Picture) { p.ops.push(OP_END) }
-pub fn Picture.group(mut p: Picture, alpha: f32, b: Box) { p.ops.push(OP_GROUP); p.f(alpha); p.box(b) }
+pub fn Picture.group(mut p: Picture, alpha: f32, b: Box) { p.ensure(6); p.ops.push(OP_GROUP); p.f(alpha); p.box(b) }
 pub fn Picture.text(mut p: Picture, said: u32, t: Typo, x: f32, base: f32, ink: Paint, over: Box, w: f32, marks: u32) {
+    p.ensure(18 + (if ink.more > 0 { 18 } else { 0 }))
     p.ready(ink, 0)
     p.ops.push(OP_TEXT); p.ops.push(said); p.ops.push(face_of(t.face).to_u32()); p.f(t.size); p.f(t.track); p.f(x); p.f(base); p.paint(ink, 0); p.box(over); p.f(w); p.ops.push(marks)
 }
-pub fn Picture.image(mut p: Picture, said: u32, b: Box, r: [f32; 4], fit: u32) { p.ops.push(OP_IMAGE); p.ops.push(said); p.box(b); p.four(r); p.ops.push(fit) }
-pub fn Picture.icon(mut p: Picture, said: u32, x: f32, y: f32, size: f32, stroke: f32, ink: Paint, turn: f32) { p.ready(ink, 0); p.ops.push(OP_ICON); p.ops.push(said); p.f(x); p.f(y); p.f(size); p.f(stroke); p.paint(ink, 0); p.f(turn) }
-pub fn Picture.draw(mut p: Picture, x: f32, y: f32, by: f32) { p.ops.push(OP_DRAW); p.f(x); p.f(y); p.f(by) }
+pub fn Picture.image(mut p: Picture, said: u32, b: Box, r: [f32; 4], fit: u32) { p.ensure(11); p.ops.push(OP_IMAGE); p.ops.push(said); p.box(b); p.four(r); p.ops.push(fit) }
+pub fn Picture.icon(mut p: Picture, said: u32, x: f32, y: f32, size: f32, stroke: f32, ink: Paint, turn: f32) { p.ensure(12 + (if ink.more > 0 { 18 } else { 0 })); p.ready(ink, 0); p.ops.push(OP_ICON); p.ops.push(said); p.f(x); p.f(y); p.f(size); p.f(stroke); p.paint(ink, 0); p.f(turn) }
+pub fn Picture.draw(mut p: Picture, x: f32, y: f32, by: f32) { p.ensure(4); p.ops.push(OP_DRAW); p.f(x); p.f(y); p.f(by) }
 /// A drawing that [[Sheet.shapes]] has, for shells that are no browser.
-pub fn Picture.drawn(mut p: Picture, number: u32, b: Box) { p.ops.push(OP_DRAWN); p.ops.push(number); p.box(b) }
-pub fn Picture.still(mut p: Picture, number: u32, b: Box) { p.ops.push(OP_STILL); p.ops.push(number); p.box(b) }
-pub fn Picture.frost(mut p: Picture, b: Box, r: [f32; 4], blur: f32, alpha: f32) { p.ops.push(OP_FROST); p.box(b); p.four(r); p.f(blur); p.f(alpha) }
-pub fn Picture.shift(mut p: Picture, x: f32, y: f32, by: f32, cx: f32, cy: f32) { p.ops.push(OP_MOVE); p.f(x); p.f(y); p.f(by); p.f(cx); p.f(cy) }
-pub fn Picture.field(mut p: Picture, node: u32, b: Box, shown: Box, covered: bool) { p.ops.push(OP_FIELD); p.ops.push(node); p.box(b); p.box(shown); p.ops.push(if covered { 1 } else { 0 }) }
+pub fn Picture.drawn(mut p: Picture, number: u32, b: Box) { p.ensure(6); p.ops.push(OP_DRAWN); p.ops.push(number); p.box(b) }
+pub fn Picture.still(mut p: Picture, number: u32, b: Box) { p.ensure(6); p.ops.push(OP_STILL); p.ops.push(number); p.box(b) }
+pub fn Picture.frost(mut p: Picture, b: Box, r: [f32; 4], blur: f32, alpha: f32) { p.ensure(11); p.ops.push(OP_FROST); p.box(b); p.four(r); p.f(blur); p.f(alpha) }
+pub fn Picture.shift(mut p: Picture, x: f32, y: f32, by: f32, cx: f32, cy: f32) { p.ensure(6); p.ops.push(OP_MOVE); p.f(x); p.f(y); p.f(by); p.f(cx); p.f(cy) }
+pub fn Picture.field(mut p: Picture, node: u32, b: Box, shown: Box, covered: bool) { p.ensure(11); p.ops.push(OP_FIELD); p.ops.push(node); p.box(b); p.box(shown); p.ops.push(if covered { 1 } else { 0 }) }
 
-pub fn Picture.turn(mut p: Picture, by: f32, x: f32, y: f32) { p.ops.push(OP_TURN); p.f(by); p.f(x); p.f(y) }
-pub fn Picture.cut(mut p: Picture, said: u32) { p.ops.push(OP_CUT); p.ops.push(said) }
-pub fn Picture.inner(mut p: Picture, b: Box, r: [f32; 4], k: Shade) { p.ops.push(OP_INNER); p.box(b); p.four(r); p.f(k.x); p.f(k.y); p.f(k.blur); p.f(k.spread); p.ops.push(k.ink) }
+pub fn Picture.turn(mut p: Picture, by: f32, x: f32, y: f32) { p.ensure(4); p.ops.push(OP_TURN); p.f(by); p.f(x); p.f(y) }
+pub fn Picture.cut(mut p: Picture, said: u32) { p.ensure(2); p.ops.push(OP_CUT); p.ops.push(said) }
+pub fn Picture.inner(mut p: Picture, b: Box, r: [f32; 4], k: Shade) { p.ensure(14); p.ops.push(OP_INNER); p.box(b); p.four(r); p.f(k.x); p.f(k.y); p.f(k.blur); p.f(k.spread); p.ops.push(k.ink) }
 
 /// 0 path, 1 circle, 2 rectangle, 3 line, 4 arc.
 pub fn shape_code(k: Kind) -> u32 { match k { .Circle => 1, .Rect => 2, .Line => 3, .Arc => 4, _ => 0 } }
@@ -114,6 +132,8 @@ priv fn Picture.pen(mut p: Picture, t: Tree, mut y: Type, n: Node, alpha: f32) {
 
 /// A shape inside a `Draw`, for a host that paints shapes itself.
 pub fn Picture.shape(mut p: Picture, t: Tree, n: Node, mut y: Type, alpha: f32) {
+    let blend_words: u64 = (if n.fill.more > 0 { 18 } else { 0 }) + (if n.stroke.more > 0 { 18 } else { 0 })
+    p.ensure(24 + blend_words + (if n.kind is .Poly { n.points.len.to_u64() } else { 0 }))
     p.ready(n.fill, 0); p.ready(n.stroke, 1)
     if n.kind is .Poly {
         let from = n.points.at.to_u64()

@@ -8,6 +8,7 @@ priv struct Gemini {
     turn: Turn = Turn {},
     out: Vec<str> = [],
     closed_input: bool = false,
+    text_bytes: u64 = 0,
 }
 
 /// Command-line arguments for Gemini CLI headless streaming mode. Holds no secrets.
@@ -46,6 +47,12 @@ priv fn gemini_start(job: Job) -> Gemini {
 priv fn gemini_line(mut g: Gemini, line: str) -> Vec<Event> {
     let out: Vec<Event> = []
     if g.turn.end is .Some(_) { return out }
+    if line.len() > MAX_STREAM_LINE_BYTES {
+        let msg = "Gemini CLI stream line exceeded ${MAX_STREAM_LINE_BYTES} byte limit"
+        g.turn.error = msg.clone()
+        g.turn.end = .Some(.Failed { message: msg })
+        return out
+    }
     let trimmed = line.trim()
     if trimmed.is_empty() { return out }
     let v = std.json.Value.parse(trimmed) ?? std.json.Value.Null
@@ -64,7 +71,22 @@ priv fn gemini_line(mut g: Gemini, line: str) -> Vec<Event> {
             let role = text(v, "role")
             if role == "assistant" || role == "model" {
                 let content = text(v, "content")
-                if !content.is_empty() { say(mut g.turn, content, mut out) }
+                if !content.is_empty() {
+                    if g.text_bytes + content.len() > MAX_STREAM_TEXT_BYTES {
+                        let room = if g.text_bytes < MAX_STREAM_TEXT_BYTES { MAX_STREAM_TEXT_BYTES - g.text_bytes } else { 0 }
+                        let cut = content.floor_char_boundary(room)
+                        if cut > 0 {
+                            g.text_bytes += cut
+                            say(mut g.turn, content[0..cut].clone(), mut out)
+                        }
+                        let lim_msg = "Gemini CLI response exceeded ${MAX_STREAM_TEXT_BYTES} byte limit"
+                        g.turn.error = lim_msg.clone()
+                        g.turn.end = .Some(.Failed { message: lim_msg })
+                        return out
+                    }
+                    g.text_bytes += content.len()
+                    say(mut g.turn, content, mut out)
+                }
             }
         }
         "tool_use" => {
@@ -75,7 +97,7 @@ priv fn gemini_line(mut g: Gemini, line: str) -> Vec<Event> {
             let params = field(v, "parameters")
             let input = if params.is_null() { field(v, "input").encode() } else { params.encode() }
             if input == "null" { input = "{}" }
-            tool(mut g.turn, id, tool_name(name), "running", input, "", mut out)
+            tool(mut g.turn, id, tool_name(name), "running", bound_tool_output(input), "", mut out)
         }
         "tool_result" => {
             let id = text(v, "tool_id")
@@ -85,14 +107,15 @@ priv fn gemini_line(mut g: Gemini, line: str) -> Vec<Event> {
             let output = tool_text(field(v, "output"))
             if output.is_empty() { output = tool_text(field(v, "content")) }
             if output.is_empty() { output = text(field(v, "error"), "message") }
-            tool(mut g.turn, id, "", if failed { "failed" } else { "done" }, "", output, mut out)
+            tool(mut g.turn, id, "", if failed { "failed" } else { "done" }, "", bound_tool_output(output), mut out)
         }
         "error" => {
             let msg = text(v, "message")
             if msg.is_empty() { msg = words(trimmed) }
-            if !msg.is_empty() { g.turn.error = msg.clone() }
+            let diag = clip_diag(msg)
+            if !diag.is_empty() { g.turn.error = diag.clone() }
             if lower(text(v, "severity")) != "warning" {
-                g.turn.end = .Some(.Failed { message: if msg.is_empty() { "Gemini CLI error" } else { msg } })
+                g.turn.end = .Some(.Failed { message: if diag.is_empty() { "Gemini CLI error" } else { diag } })
             }
         }
         "result" => {
@@ -103,8 +126,8 @@ priv fn gemini_line(mut g: Gemini, line: str) -> Vec<Event> {
                 let msg = text(field(v, "error"), "message")
                 if msg.is_empty() { msg = text(v, "message") }
                 if msg.is_empty() { msg = g.turn.error.clone() }
-                if msg.is_empty() { msg = "Gemini CLI failed" }
-                g.turn.end = .Some(.Failed { message: msg })
+                let diag = clip_diag(msg)
+                g.turn.end = .Some(.Failed { message: if diag.is_empty() { "Gemini CLI failed" } else { diag } })
             }
         }
         _ => {}

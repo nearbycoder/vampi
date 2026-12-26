@@ -47,7 +47,7 @@ priv fn Edit.high(e: Edit) -> u64 { std.num.max<u64>(e.from, e.at) }
 
 /// What the field shows, with what is being composed in it.
 priv fn Edit.whole(e: Edit) -> Vec<u8> {
-    let out: Vec<u8> = []
+    let out: Vec<u8> = Vec.with_capacity<u8>(e.text.len() + e.pre.len())
     if e.pre.len() == 0 { out.push_bytes(e.text.view_of()); return out }
     out.push_bytes(e.text.view_of()[0..e.low()])
     out.push_bytes(e.pre.view_of())
@@ -174,6 +174,14 @@ priv fn number_in(text: [u8]) -> Option<f64> {
 }
 /// The page did not answer: then it wants what it said last.
 priv fn Sheet.show_edit(mut s: Sheet, i: u64) {
+    if s.edit.pre.len() == 0 {
+        let cur = s.edit.text.view_of()
+        if !std.bytes.eq(s.tree.text_of(s.tree.nodes[i].value), cur) {
+            s.tree.nodes[i].value = s.tree.keep(cur)
+        }
+        s.stale = true
+        return
+    }
     let whole = s.edit.whole()
     s.tree.nodes[i].value = s.tree.keep(whole.view_of())
     s.stale = true
@@ -266,10 +274,55 @@ pub fn Sheet.compose(mut s: Sheet, text: str, at: u64) -> bool {
 }
 
 priv fn wordy(b: u8) -> bool { b >= 128 || b == '_' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
-priv fn before(b: [u8], at: u64) -> u64 { if at == 0 { 0 } else { whole_char(b, at - 1) } }
-priv fn after(b: [u8], at: u64) -> u64 { let i = std.num.min<u64>(at + 1, b.len()); while i < b.len() && (b[i] & 0xc0) == 0x80 { i += 1 }; i }
-priv fn word_before(b: [u8], at: u64) -> u64 { let i = at; while i > 0 && !wordy(b[i - 1]) { i -= 1 }; while i > 0 && wordy(b[i - 1]) { i -= 1 }; i }
-priv fn word_after(b: [u8], at: u64) -> u64 { let i = at; while i < b.len() && !wordy(b[i]) { i += 1 }; while i < b.len() && wordy(b[i]) { i += 1 }; i }
+/// Zero-allocation UTF-8 word-character classifier at valid char boundary `at`.
+/// Treats ASCII letters/digits/`_` and non-ASCII letters/symbols as word characters, while treating
+/// common Unicode spaces/punctuation (NBSP, middle dot, guillemets, en/em-dash, curly quotes, ellipsis, CJK punctuation) as separators.
+priv fn char_wordy(b: [u8], at: u64) -> bool {
+    if at >= b.len() { return false }
+    let first = b[at]
+    if first < 128 { return wordy(first) }
+    // 2-byte UTF-8 separators: U+00A0 (NBSP), U+00AB («), U+00B7 (·), U+00BB (»)
+    if first == 0xC2 && at + 1 < b.len() {
+        let c2 = b[at + 1]
+        if c2 == 0xA0 || c2 == 0xAB || c2 == 0xB7 || c2 == 0xBB { return false }
+    }
+    // 3-byte UTF-8 General Punctuation & spaces (U+2000..U+203F: en/em space, dashes, curly quotes, bullet, ellipsis)
+    if first == 0xE2 && at + 2 < b.len() && b[at + 1] == 0x80 && b[at + 2] >= 0x80 && b[at + 2] <= 0xBF { return false }
+    // 3-byte UTF-8 CJK space & punctuation (U+3000..U+3002: ideographic space, 、, 。)
+    if first == 0xE3 && at + 2 < b.len() && b[at + 1] == 0x80 && b[at + 2] >= 0x80 && b[at + 2] <= 0x82 { return false }
+    true
+}
+priv fn before(b: [u8], at: u64) -> u64 {
+    let i = whole_char(b, at)
+    if i == 0 { 0 } else { whole_char(b, i - 1) }
+}
+priv fn after(b: [u8], at: u64) -> u64 {
+    let start = whole_char(b, at)
+    if start >= b.len() { return b.len() }
+    let i = start + 1
+    while i < b.len() && (b[i] & 0xc0) == 0x80 { i += 1 }
+    i
+}
+priv fn word_before(b: [u8], at: u64) -> u64 {
+    let i = whole_char(b, at)
+    while i > 0 {
+        let prev = before(b, i)
+        if char_wordy(b, prev) { break }
+        i = prev
+    }
+    while i > 0 {
+        let prev = before(b, i)
+        if !char_wordy(b, prev) { break }
+        i = prev
+    }
+    i
+}
+priv fn word_after(b: [u8], at: u64) -> u64 {
+    let i = whole_char(b, at)
+    while i < b.len() && !char_wordy(b, i) { i = after(b, i) }
+    while i < b.len() && char_wordy(b, i) { i = after(b, i) }
+    i
+}
 
 /// A key in the field that is written in. `far` is by words, and `mod` the key of shortcuts. False when it is not for a
 /// field.
@@ -294,10 +347,31 @@ fn Sheet.edit_key(mut s: Sheet, name: str, shift: bool, far: bool, mod: bool) ->
     }
     else if mod && name == "v" { put(mut s.says, "{\"paste\":true}\n"); return true }
     else if mod && (name == "z" || name == "y") { if s.edit.back(name == "y" || shift) { s.wrote(i, true) }; return true }
-    else if name == "left" { go = .Some(if mod { 0 } else if chosen && !shift { s.edit.low() } else if far { word_before(s.edit.text.view_of(), at) } else { before(s.edit.text.view_of(), at) }) }
-    else if name == "right" { go = .Some(if mod { long } else if chosen && !shift { s.edit.high() } else if far { word_after(s.edit.text.view_of(), at) } else { after(s.edit.text.view_of(), at) }) }
+    else if name == "left" {
+        go = .Some(if mod {
+            if n.lines == 0 { 0 } else { s.line_ends(i, if chosen && !shift { s.edit.low() } else { at }).0 }
+        } else if far {
+            word_before(s.edit.text.view_of(), if chosen && !shift { s.edit.low() } else { at })
+        } else if chosen && !shift {
+            s.edit.low()
+        } else {
+            before(s.edit.text.view_of(), at)
+        })
+    }
+    else if name == "right" {
+        go = .Some(if mod {
+            if n.lines == 0 { long } else { s.line_ends(i, if chosen && !shift { s.edit.high() } else { at }).1 }
+        } else if far {
+            word_after(s.edit.text.view_of(), if chosen && !shift { s.edit.high() } else { at })
+        } else if chosen && !shift {
+            s.edit.high()
+        } else {
+            after(s.edit.text.view_of(), at)
+        })
+    }
     else if name == "home" || name == "end" {
-        let (from, to) = if far || mod { (0u64, long) } else { s.line_ends(i, at) }
+        let anchor = if chosen && !shift { if name == "home" { s.edit.low() } else { s.edit.high() } } else { at }
+        let (from, to) = if far || mod { (0u64, long) } else { s.line_ends(i, anchor) }
         go = .Some(if name == "home" { from } else { to })
     }
     else if name == "up" || name == "down" {
@@ -436,7 +510,12 @@ fn Sheet.press_field(mut s: Sheet, i: u64, x: f32, y: f32, clicks: u32, more: bo
     s.edit.wish = -1.0
     s.edit.at = at
     if !more { s.edit.from = at }
-    if clicks == 2 { s.edit.from = if at > 0 && wordy(s.edit.text[at - 1]) { word_before(s.edit.text.view_of(), at) } else { at }; s.edit.at = word_after(s.edit.text.view_of(), s.edit.from) }
+    if clicks == 2 {
+        let b = s.edit.text.view_of()
+        let prev = before(b, at)
+        s.edit.from = if at > 0 && char_wordy(b, prev) { word_before(b, at) } else { at }
+        s.edit.at = word_after(b, s.edit.from)
+    }
     if clicks > 2 { let (from, to) = s.line_ends(i, at); s.edit.from = from; s.edit.at = to }
     s.edit.drags = true
     s.wrote(i, false)

@@ -30,9 +30,18 @@ priv struct Open {
 }
 
 /// `idle` is oldest first. `leaving` waits for [[tend]] to end it.
-priv struct Kept { idle: Vec<Open>, leaving: Vec<Open>, closed: bool = false, round: u64 = 0 }
+/// `oldest_idle` caches `idle[0].idle_since` (or 0 when empty) so [[tend]] can skip TTL scans in O(1).
+priv struct Kept { idle: Vec<Open>, leaving: Vec<Open>, closed: bool = false, round: u64 = 0, oldest_idle: u64 = 0 }
 
 priv fn no_programs() -> Kept { Kept { idle: Vec.new_linear<Open>(), leaving: Vec.new_linear<Open>() } }
+
+priv fn sync_oldest(mut k: Kept) {
+    k.oldest_idle = if k.idle.len_linear() > 0 { k.idle.view_linear()[0].idle_since } else { 0 }
+}
+
+priv fn is_expired(idle_since: u64, now: u64) -> bool {
+    now > idle_since && now - idle_since > IDLE_NS
+}
 
 /// What a program must have been started with to serve `job`. Codex hears the model and effort anew
 /// with each turn.
@@ -63,14 +72,26 @@ priv fn part_all(move all: Vec<Open>) needs { std.sys.Process } {
 
 /// Moves every idle program that `leaves` says must go to `leaving`, and keeps the others' order.
 priv fn sift(mut k: Kept, leaves: |mut Open| -> bool) {
+    if k.idle.len_linear() == 0 { k.oldest_idle = 0; return }
     let all = std.mem.replace(mut k.idle, Vec.new_linear<Open>())
     std.Vec.drain_with(move all) { move o => if leaves(mut o) { k.leaving.push_linear(move o) } else { k.idle.push_linear(move o) } }
+    sync_oldest(mut k)
+}
+
+/// Moves every idle program directly into `leaving` without per-item predicates.
+priv fn drain_idle_to_leaving(mut k: Kept) {
+    if k.idle.len_linear() == 0 { k.oldest_idle = 0; return }
+    let all = std.mem.replace(mut k.idle, Vec.new_linear<Open>())
+    std.Vec.drain_with(move all) { move o => k.leaving.push_linear(move o) }
+    k.oldest_idle = 0
 }
 
 /// Lets the longest idle go until `others` working programs and the idle ones are few enough.
 priv fn trim(mut k: Kept, others: u64) {
     let room = if others < MOST_OPEN { MOST_OPEN - others } else { 1 }
-    let extra = if k.idle.len_linear() > room { k.idle.len_linear() - room } else { 0 }
+    let len = k.idle.len_linear()
+    if len <= room { return }
+    let extra = len - room
     sift(mut k) { mut _o =>
         let go = extra > 0
         if go { extra -= 1 }
@@ -78,13 +99,33 @@ priv fn trim(mut k: Kept, others: u64) {
     }
 }
 
+/// Evicts expired or exited idle programs without rebuilding `k.idle` when nothing needs eviction.
+priv fn evict_idle(mut k: Kept, now: u64) needs { std.sys.Process } {
+    if k.closed { drain_idle_to_leaving(mut k); return }
+    let len = k.idle.len_linear()
+    if len == 0 { k.oldest_idle = 0; return }
+    let ttl_due = k.oldest_idle > 0 && is_expired(k.oldest_idle, now)
+    let any_dead = false
+    if !ttl_due {
+        for i in 0..len {
+            if (k.idle[i].child.try_wait() ?? .None) is .Some(_) { any_dead = true; break }
+        }
+        if !any_dead { return }
+    }
+    sift(mut k) { mut o => is_expired(o.idle_since, now) || (o.child.try_wait() ?? .None) is .Some(_) }
+}
+
 /// The program that waits for `chat`, whatever it was started with. The caller now owns it.
 priv fn take(c: Control, chat: str) -> Option<Open> {
     let others = working(c, chat)
     std.sync.Shared.with_mutex(c.kept) { mut k =>
-        let at = k.idle.len_linear()
-        for i in 0..k.idle.len_linear() { if k.idle.view_linear()[i].chat == chat { at = i } }
-        let found = (try std.Vec.remove(mut k.idle, at)).ok()
+        let len = k.idle.len_linear()
+        if len == 0 { return .None }
+        let at = len
+        let view = k.idle.view_linear()
+        for i in 0..len { if view[i].chat == chat { at = i; break } }
+        let found = if at < len { (try std.Vec.remove(mut k.idle, at)).ok() } else { .None }
+        if at == 0 { sync_oldest(mut k) }
         // Its place, or the new program's, is one of those that may be open.
         trim(mut k, others + 1)
         found
@@ -100,7 +141,14 @@ priv fn keep(c: Control, move o: Open) needs { std.sys.Process, std.sys.Clock } 
     std.sync.Shared.with_mutex(c.kept) { mut k =>
         if !k.closed {
             let given = std.mem.replace(mut hand, Vec.new_linear<Open>())
-            std.Vec.drain_with(move given) { move x => if x.round == k.round { k.idle.push_linear(move x) } else { k.leaving.push_linear(move x) } }
+            std.Vec.drain_with(move given) { move x =>
+                if x.round == k.round {
+                    if k.idle.len_linear() == 0 { k.oldest_idle = x.idle_since }
+                    k.idle.push_linear(move x)
+                } else {
+                    k.leaving.push_linear(move x)
+                }
+            }
             trim(mut k, others)
         }
     }
@@ -114,7 +162,7 @@ priv fn round_now(c: Control) -> u64 { std.sync.Shared.with_mutex(c.kept) { mut 
 pub fn Control.renew(c: Control) {
     std.sync.Shared.with_mutex(c.kept) { mut k =>
         k.round += 1
-        sift(mut k) { mut _o => true }
+        drain_idle_to_leaving(mut k)
     }
 }
 
@@ -132,9 +180,11 @@ pub fn tend(c: Control) needs { std.sys.Process, std.sys.Clock } {
         let gone = Vec.new_linear<Open>()
         let over = std.sync.Shared.with_mutex(c.kept) { mut k =>
             let closed = k.closed
-            sift(mut k) { mut o => closed || now - o.idle_since > IDLE_NS || (o.child.try_wait() ?? .None) is .Some(_) }
-            let going = std.mem.replace(mut k.leaving, Vec.new_linear<Open>())
-            std.Vec.drain_with(move going) { move o => gone.push_linear(move o) }
+            if closed || k.idle.len_linear() > 0 { evict_idle(mut k, now) }
+            if k.leaving.len_linear() > 0 {
+                let going = std.mem.replace(mut k.leaving, Vec.new_linear<Open>())
+                std.Vec.drain_with(move going) { move o => gone.push_linear(move o) }
+            }
             closed
         }
         part_all(move gone)

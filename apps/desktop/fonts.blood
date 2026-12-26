@@ -5,6 +5,52 @@ namespace vampi_desktop
 /// beside the program on Windows.
 priv const FONT_FOLDERS: [str; 3] = ["../share/vampi/fonts", "../Resources/fonts", "fonts"]
 
+/// Caches resolved native font file paths (`name -> full path`, or `""` for missing files)
+/// so repeated font lookups avoid filesystem `stat` calls.
+pub struct FontPathCache {
+    folder: str = ""
+    paths: Map<str, str> = Map.new<str, str>()
+    hits: u64 = 0
+    stats: u64 = 0
+}
+
+pub fn FontPathCache.new(folder: str) -> FontPathCache {
+    FontPathCache { folder: folder.clone(), paths: Map.new<str, str>() }
+}
+
+/// Resolves the native font file path for `name` (with or without `.ttf`/`.otf`), caching both hits and misses.
+pub fn FontPathCache.resolve(mut c: FontPathCache, name: str) -> Option<str> needs { std.sys.Fs } {
+    if c.paths.lookup(name) is .Some(cached) {
+        c.hits += 1
+        return if cached.len() > 0 { .Some(cached) } else { .None }
+    }
+    if c.folder.len() == 0 || name.len() == 0 {
+        c.paths.insert(name.clone(), "")
+        return .None
+    }
+    let file = if name.ends_with(".ttf") || name.ends_with(".otf") { name.clone() } else { "$name.ttf" }
+    let path = std.path.join(c.folder, file)
+    c.stats += 1
+    if there(path) {
+        c.paths.insert(name.clone(), path.clone())
+        .Some(path)
+    } else {
+        c.paths.insert(name.clone(), "")
+        .None
+    }
+}
+
+/// Resolves the native font file path for font face index `face`.
+pub fn FontPathCache.resolve_face(mut c: FontPathCache, face: u8) -> Option<str> needs { std.sys.Fs } {
+    c.resolve(vampi_client.font_file(face))
+}
+
+pub fn FontPathCache.clear(mut c: FontPathCache) {
+    c.paths = Map.new<str, str>()
+    c.hits = 0
+    c.stats = 0
+}
+
 /// What the fonts of pages lack comes from here.
 fn load_wide_font(mut window: ui.Window) needs { ui.WindowHost } {
     // Linux looks in one other font only, which has no Chinese, Japanese or Korean.
