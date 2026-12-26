@@ -9,7 +9,7 @@ namespace vampi_client.sheet
 const LARGE: f32 = 120.0
 
 /// A font file: TrueType, with its outlines in `glyf`. Whatever is wrong in it reads as nothing.
-struct Outlines { face: u8, data: Vec<u8> = [], loca: u64 = 0, glyf: u64 = 0, cmap: u64 = 0, long: bool = false, count: u64 = 0, em: f32 = 1000.0 }
+struct Outlines { face: u8, data: Vec<u8> = [], loca: u64 = 0, glyf: u64 = 0, cmap: u64 = 0, long: bool = false, count: u64 = 0, em: f32 = 1000.0, ascii: Vec<u64> = [] }
 
 priv fn two(d: [u8], at: u64) -> u64 { if at + 2 > d.len() { 0 } else { (d[at].to_u64() << 8) | d[at + 1].to_u64() } }
 priv fn four_of(d: [u8], at: u64) -> u64 { (two(d, at) << 16) | two(d, at + 2) }
@@ -43,10 +43,19 @@ fn Outlines.of(face: u8, move data: Vec<u8>) -> Outlines {
     o.long = long
     o.cmap = best
     o.count = count
+    if best != 0 && count > 0 {
+        let ascii: Vec<u64> = Vec.with_capacity<u64>(128)
+        for c in 0u32..128 { ascii.push(o.glyph_uncached(c)) }
+        o.ascii = move ascii
+    }
     o
 }
 /// The number of the glyph of a letter, 0 when there is none.
 fn Outlines.glyph(o: Outlines, c: u32) -> u64 {
+    if c < 128 && o.ascii.len() == 128 { return o.ascii[c.to_u64()] }
+    o.glyph_uncached(c)
+}
+fn Outlines.glyph_uncached(o: Outlines, c: u32) -> u64 {
     let d = o.data.view_of()
     let c = c.to_u64()
     if o.cmap == 0 { return 0 }
@@ -60,20 +69,21 @@ fn Outlines.glyph(o: Outlines, c: u32) -> u64 {
         return 0
     }
     if c > 0xFFFF { return 0 }
-    let n = two(d, o.cmap + 6) / 2
-    for i in 0..n {
-        let last = two(d, o.cmap + 14 + i * 2)
-        if c > last { continue }
-        let first = two(d, o.cmap + 16 + (n + i) * 2)
-        if c < first { return 0 }
-        let by = two(d, o.cmap + 16 + (n * 2 + i) * 2)
-        let at = o.cmap + 16 + (n * 3 + i) * 2
-        let jump = two(d, at)
-        if jump == 0 { return (c + by) % 65536 }
-        let g = two(d, at + jump + (c - first) * 2)
-        return if g == 0 { 0 } else { (g + by) % 65536 }
+    let n = std.num.min<u64>(two(d, o.cmap + 6) / 2, d.len() / 8)
+    let (lo, hi) = (0u64, n)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c > two(d, o.cmap + 14 + mid * 2) { lo = mid + 1 } else { hi = mid }
     }
-    0
+    if lo >= n { return 0 }
+    let first = two(d, o.cmap + 16 + (n + lo) * 2)
+    if c < first { return 0 }
+    let by = two(d, o.cmap + 16 + (n * 2 + lo) * 2)
+    let at = o.cmap + 16 + (n * 3 + lo) * 2
+    let jump = two(d, at)
+    if jump == 0 { return (c + by) % 65536 }
+    let g = two(d, at + jump + (c - first) * 2)
+    if g == 0 { 0 } else { (g + by) % 65536 }
 }
 /// Where the outline of a glyph is and where it ends.
 priv fn Outlines.span(o: Outlines, glyph: u64) -> (u64, u64) {
@@ -220,16 +230,18 @@ fn Sheet.large_label(mut s: Sheet, k: vampi_client.shapes.Shape, text: [u8]) -> 
     let .Some(rule) = vampi_client.FontRule.of(k.face) else { return .Some(move d) }
     for o in s.outlines {
         if o.face != k.face { continue }
+        d.reserve(text.len() * 64)
         let wide = vampi_client.font_w(k.face, text, k.size)
         let pen = k.n[0] - (if k.anchor == 1 { wide / 2.0 } else if k.anchor == 2 { wide } else { 0.0 })
         let before: u32 = 0
         let i: u64 = 0
         let z = k.size / o.em
         while i < text.len() {
-            let c = vampi_client.char_in(text, mut i)
+            let c = if text[i] < 0x80 { let b = text[i].to_u32(); i += 1; b } else { vampi_client.char_in(text, mut i) }
             let step = rule.step(before, c) * k.size
+            let gx = if before == 0 { pen } else { pen + step - rule.step(0, c) * k.size }
             before = c
-            o.write(o.glyph(c), Way { xx: z, yy: -z, x: pen + step - rule.step(0, c) * k.size, y: k.n[1] + k.drop() }, 0, mut d)
+            o.write(o.glyph(c), Way { xx: z, yy: -z, x: gx, y: k.n[1] + k.drop() }, 0, mut d)
             pen += step
         }
     }
@@ -279,13 +291,14 @@ fn Sheet.mark_large(mut s: Sheet, mut m: Marks, w: Script, x: f32, base: f32, tr
         let z = w.size / s.outlines[found.to_u64()].em
         let seen = Box { x: over.x - left, y: over.y - top, ..over }
         while i < text.len() {
-            let c = vampi_client.char_in(text, mut i)
+            let c = if text[i] < 0x80 { let b = text[i].to_u32(); i += 1; b } else { vampi_client.char_in(text, mut i) }
             let step = rule.step(before, c) * w.size
+            let gx = if before == 0 { pen } else { pen + step - rule.step(0, c) * w.size }
             before = c
             let g = s.outlines[found.to_u64()].glyph(c)
-            let way = Way { xx: z, yy: -z, x: pen + step - rule.step(0, c) * w.size, y: base - top }
+            let way = Way { xx: z, yy: -z, x: gx, y: base - top }
             pen += step + track
-            let d: Vec<u8> = []
+            let d: Vec<u8> = Vec.with_capacity<u8>(128)
             s.outlines[found.to_u64()].write(g, way, 0, mut d)
             if d.len() > 0 { s.shapes.add(vampi_client.shapes.Shape { form: .Path, fill: clear_ink(m.part(ink, seen, s.outlines[found.to_u64()].box_of(g, way))), closed: true, place }, d.view_of(), []) }
         }

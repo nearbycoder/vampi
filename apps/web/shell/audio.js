@@ -71,27 +71,197 @@ function concatBytes(chunks) {
   return out
 }
 
+const IDLE_SUSPEND_MS = 30_000
+const PRESET_BUFFER_CACHE_MAX = 64
+
+function renderPresetBuffer(ctx, steps) {
+  const sampleRate = ctx.sampleRate || 44100
+  let totalMs = 0
+  for (const raw of steps) {
+    const atMs = Math.max(0, Number(raw.at_ms) || 0)
+    const durMs = Math.max(5, Math.min(15_000, Number(raw.duration_ms) || 200))
+    if (atMs + durMs > totalMs) totalMs = atMs + durMs
+  }
+  const totalSamples = Math.max(1, Math.ceil(((totalMs + 5) / 1000) * sampleRate))
+  const buf = ctx.createBuffer(1, totalSamples, sampleRate)
+  const out = buf.getChannelData(0)
+
+  for (const raw of steps) {
+    const startSample = Math.max(0, Math.floor(((Number(raw.at_ms) || 0) / 1000) * sampleRate))
+    const freq = raw.note ? (parseNote(raw.note) ?? 440) : Math.max(20, Math.min(20000, Number(raw.freq) || 440))
+    const freqEnd = Number(raw.freq_end) || 0
+    const durS = Math.max(0.005, Math.min(15, (Number(raw.duration_ms) || 200) / 1000))
+    const lenSamples = Math.min(totalSamples - startSample, Math.max(1, Math.round(durS * sampleRate)))
+    const wave = String(raw.wave ?? 'sine').toLowerCase()
+    const gainPeak = Math.max(0.0001, Math.min(1.0, Number(raw.gain ?? 0.5)))
+    const adsr = raw.adsr ?? raw
+    const a = Math.max(0.001, (Number(adsr.attack_ms ?? 5)) / 1000)
+    const d = Math.max(0.001, (Number(adsr.decay_ms ?? 40)) / 1000)
+    const s = Math.max(0.0001, Math.min(1, Number(adsr.sustain ?? 0.7)))
+    const r = Math.min(durS * 0.6, Math.max(0.002, (Number(adsr.release_ms ?? 60)) / 1000))
+    const tA = Math.min(a, durS * 0.4)
+    const tD = Math.min(a + d, durS - r)
+    const tR = Math.max(a, durS - r)
+    const sustainGain = Math.max(0.0001, gainPeak * s)
+
+    const isNoise = wave === 'noise' || wave === 'white'
+    const oscType = wave === 'saw' ? 'sawtooth' : wave === 'tri' ? 'triangle' : (['sine', 'square', 'triangle', 'sawtooth'].includes(wave) ? wave : 'sine')
+    const ratio = freqEnd > 0 ? Math.max(20, freqEnd) / freq : 1
+    let phase = 0
+    let seed = 0x9e3779b9
+    let hpAlpha = 0, hpPrevX = 0, hpPrevY = 0
+    if (isNoise && freq >= 3000) {
+      const rc = 1 / (2 * Math.PI * freq)
+      hpAlpha = rc / (rc + 1 / sampleRate)
+    }
+
+    for (let i = 0; i < lenSamples; i++) {
+      const t = i / sampleRate
+      let env
+      if (t < tA) {
+        env = 0.0001 + (gainPeak - 0.0001) * (t / tA)
+      } else if (t < tD) {
+        const span = Math.max(1e-6, tD - tA)
+        env = gainPeak + (sustainGain - gainPeak) * ((t - tA) / span)
+      } else if (t < tR) {
+        env = sustainGain
+      } else {
+        const span = Math.max(1e-6, durS - tR)
+        env = sustainGain + (0.0001 - sustainGain) * Math.min(1, (t - tR) / span)
+      }
+
+      let sample
+      if (isNoise) {
+        seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5
+        const white = ((seed >>> 0) / 0xffffffff) * 2 - 1
+        if (hpAlpha > 0) {
+          const y = hpAlpha * (hpPrevY + white - hpPrevX)
+          hpPrevX = white; hpPrevY = y
+          sample = y
+        } else {
+          sample = white
+        }
+      } else {
+        const f = freqEnd > 0 ? freq * Math.pow(ratio, t / durS) : freq
+        phase += f / sampleRate
+        if (phase >= 1) phase -= Math.floor(phase)
+        if (oscType === 'sine') sample = Math.sin(2 * Math.PI * phase)
+        else if (oscType === 'square') sample = phase < 0.5 ? 1 : -1
+        else if (oscType === 'triangle') sample = phase < 0.25 ? 4 * phase : (phase < 0.75 ? 2 - 4 * phase : 4 * phase - 4)
+        else sample = 2 * phase - 1
+      }
+      out[startSample + i] += sample * env
+    }
+  }
+
+  for (let i = 0; i < totalSamples; i++) {
+    if (out[i] > 1) out[i] = 1
+    else if (out[i] < -1) out[i] = -1
+  }
+  return buf
+}
+
 export class AudioEngine {
   constructor(opts = {}) {
     this.getAuth = opts.getAuth ?? (() => ({ origin: location.origin, token: '' }))
     this.onWord = opts.onWord ?? (() => {})
     this.onStatus = opts.onStatus ?? (() => {})
+    this.idleSuspendMs = opts.idleSuspendMs ?? IDLE_SUSPEND_MS
     this.ctx = null
+    this.idleTimer = null
     this.noiseBuffer = null
+    this.presetBuffers = new Map()
     this.activeSources = new Set()
     this.wordTimers = []
     this.speakAbort = null
     this.activeAudioEl = null
   }
 
+  cancelIdleSuspend() {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+  }
+
+  scheduleIdleSuspend(extraMs = 0) {
+    this.cancelIdleSuspend()
+    if (!this.ctx || this.idleSuspendMs <= 0) return
+    const wait = Math.max(0, Math.ceil(extraMs)) + this.idleSuspendMs
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.activeSources.size > 0 || this.activeAudioEl || this.speakAbort) {
+        this.scheduleIdleSuspend()
+        return
+      }
+      if (this.ctx && this.ctx.state === 'running' && typeof this.ctx.suspend === 'function') {
+        this.ctx.suspend().catch(() => {})
+      }
+    }, wait)
+  }
+
   ensureContext() {
+    this.cancelIdleSuspend()
     if (!this.ctx) {
       const AC = self.AudioContext || self.webkitAudioContext
       if (!AC) return null
       this.ctx = new AC()
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {})
+    if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      this.ctx.resume().catch(() => {})
+    }
     return this.ctx
+  }
+
+  getCachedBuffer(key) {
+    const buf = this.presetBuffers.get(key)
+    if (buf !== undefined) {
+      this.presetBuffers.delete(key)
+      this.presetBuffers.set(key, buf)
+    }
+    return buf
+  }
+
+  cacheBuffer(key, buf) {
+    if (this.presetBuffers.has(key)) this.presetBuffers.delete(key)
+    else if (this.presetBuffers.size >= PRESET_BUFFER_CACHE_MAX) {
+      this.presetBuffers.delete(this.presetBuffers.keys().next().value)
+    }
+    this.presetBuffers.set(key, buf)
+    return buf
+  }
+
+  getPresetBuffer(ctx, presetName) {
+    const name = String(presetName ?? '').toLowerCase()
+    const steps = PRESETS[name]
+    if (!steps) return null
+    const key = `${ctx.sampleRate || 44100}:${name}`
+    const cached = this.getCachedBuffer(key)
+    if (cached) return cached
+    return this.cacheBuffer(key, renderPresetBuffer(ctx, steps))
+  }
+
+  playBuffer(ctx, buf, startTime, gainScale = 1) {
+    this.cancelIdleSuspend()
+    const src = ctx.createBufferSource()
+    src.buffer = buf
+    let gainNode = null
+    if (gainScale !== 1) {
+      gainNode = ctx.createGain()
+      gainNode.gain.setValueAtTime(Math.max(0.0001, Math.min(2.0, gainScale)), startTime)
+      src.connect(gainNode)
+      gainNode.connect(ctx.destination)
+    } else {
+      src.connect(ctx.destination)
+    }
+    this.activeSources.add(src)
+    src.onended = () => {
+      this.activeSources.delete(src)
+      if (gainNode) { try { gainNode.disconnect() } catch {} }
+      if (this.activeSources.size === 0) this.scheduleIdleSuspend()
+    }
+    src.start(startTime)
+    return src
   }
 
   getNoiseBuffer(ctx) {
@@ -151,29 +321,39 @@ export class AudioEngine {
     const now = ctx.currentTime + 0.005
     if (Array.isArray(spec.sequence)) {
       let cursor = 0
+      let maxEndMs = 0
       for (const step of spec.sequence) {
         const at = step.at_ms !== undefined ? step.at_ms : (step.delay_ms !== undefined ? cursor + step.delay_ms : cursor)
-        if (step.preset && PRESETS[step.preset]) {
-          for (const sub of PRESETS[step.preset]) {
-            this.scheduleTone(ctx, { ...sub, gain: step.gain !== undefined ? sub.gain * (step.gain / 0.5) : sub.gain }, now + (at + sub.at_ms) / 1000)
-          }
+        const presetKey = step.preset ? String(step.preset).toLowerCase() : ''
+        if (presetKey && PRESETS[presetKey]) {
+          const buf = this.getPresetBuffer(ctx, presetKey)
+          const gainScale = step.gain !== undefined ? Math.max(0.0001, Math.min(2.0, Number(step.gain) / 0.5)) : 1
+          this.playBuffer(ctx, buf, now + at / 1000, gainScale)
+          const endMs = at + buf.duration * 1000
+          if (endMs > maxEndMs) maxEndMs = endMs
           if (step.at_ms === undefined && step.delay_ms === undefined) cursor = at + 160
         } else {
           this.scheduleTone(ctx, step, now + at / 1000)
+          const durMs = Math.max(5, Math.min(15_000, Number(step.duration_ms) || 200))
+          if (at + durMs > maxEndMs) maxEndMs = at + durMs
           if (step.at_ms === undefined && step.delay_ms === undefined) cursor = at + (step.duration_ms ?? 200)
         }
       }
+      this.scheduleIdleSuspend(maxEndMs + 20)
       return
     }
     if (spec.preset) {
-      const steps = PRESETS[String(spec.preset).toLowerCase()]
-      if (steps) {
-        for (const s of steps) this.scheduleTone(ctx, s, now + (s.at_ms ?? 0) / 1000)
+      const buf = this.getPresetBuffer(ctx, spec.preset)
+      if (buf) {
+        const gainScale = spec.gain !== undefined ? Math.max(0.0001, Math.min(2.0, Number(spec.gain) / 0.5)) : 1
+        this.playBuffer(ctx, buf, now, gainScale)
+        this.scheduleIdleSuspend(buf.duration * 1000 + 20)
         return
       }
       return this.playServerSynth(spec)
     }
     this.scheduleTone(ctx, spec, now)
+    this.scheduleIdleSuspend(Math.max(5, Math.min(15_000, Number(spec.duration_ms) || 200)) + 20)
   }
 
   scheduleTone(ctx, raw, startTime) {
@@ -217,7 +397,11 @@ export class AudioEngine {
       src.connect(env)
     }
     this.activeSources.add(src)
-    src.onended = () => { this.activeSources.delete(src); try { env.disconnect() } catch {} }
+    src.onended = () => {
+      this.activeSources.delete(src)
+      try { env.disconnect() } catch {}
+      if (this.activeSources.size === 0) this.scheduleIdleSuspend()
+    }
     src.start(startTime)
     src.stop(startTime + durS + 0.02)
   }
@@ -255,7 +439,11 @@ export class AudioEngine {
         this.activeSources.add(src)
         this.scheduleWordCallbacks(words, onWord)
         await new Promise(done => {
-          src.onended = () => { this.activeSources.delete(src); done() }
+          src.onended = () => {
+            this.activeSources.delete(src)
+            if (this.activeSources.size === 0) this.scheduleIdleSuspend()
+            done()
+          }
           src.start(0)
         })
         return
@@ -293,6 +481,10 @@ export class AudioEngine {
     const clean = String(text ?? '').trim()
     if (!clean) return
     this.stop()
+    this.cancelIdleSuspend()
+    if (this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      this.ctx.resume().catch(() => {})
+    }
     const abort = new AbortController()
     this.speakAbort = abort
     const onWord = opts.onWord ?? this.onWord
@@ -360,6 +552,7 @@ export class AudioEngine {
       if (!opts.noFallback) this.speakFallback(clean, opts, onWord)
     } finally {
       if (this.speakAbort === abort) this.speakAbort = null
+      if (this.activeSources.size === 0 && !this.activeAudioEl) this.scheduleIdleSuspend()
     }
   }
 
@@ -388,5 +581,6 @@ export class AudioEngine {
     this.activeSources.clear()
     if (this.activeAudioEl) { try { this.activeAudioEl.pause() } catch {}; this.activeAudioEl = null }
     try { self.speechSynthesis?.cancel() } catch {}
+    if (this.ctx && this.ctx.state === 'running') this.scheduleIdleSuspend()
   }
 }

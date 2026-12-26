@@ -1,9 +1,86 @@
 namespace vampi
 
 test "only names that no website can have are taken for this server" {
-    for host in ["127.0.0.1:1897", "localhost:1897", "192.168.1.20", "box", "my-computer.local:1897", "box.tail1234.ts.net", "Vampi.Example.org:443", ""] { assert is_ours(host, "vampi.example.org") }
-    for host in ["evil.example", "evil.example:1897", "127.0.0.1.evil.example", "local.evil.example:1897", "vampi.example.org.evil.example", "xlocal.com"] { assert !is_ours(host, "vampi.example.org") }
+    for host in ["127.0.0.1", "127.0.0.1:1897", "localhost", "localhost:1897", "vampi.example.org", "vampi.example.org:443", "192.168.1.20", "box", "my-computer.local:1897", "box.tail1234.ts.net", "Vampi.Example.org:443", ""] { assert is_ours(host, "vampi.example.org") }
+    for host in ["evil.example", "evil.example:1897", "127.0.0.1.evil.example", "localhost.evil.example:1897", "localhost://evil.example", "127.0.0.1://evil.example", "local.evil.example:1897", "vampi.example.org.evil.example", "xlocal.com"] { assert !is_ours(host, "vampi.example.org") }
+    assert !is_ours("evil.example:1897", "") && !is_ours(":1897", "") == false
     assert host_in("https://Vampi.Example.org/x") == "vampi.example.org" && host_in("http://10.0.0.1:1897") == "10.0.0.1"
+    // Fast path for exact 127.0.0.1, localhost, and own performs zero heap allocations.
+    let before = std.perf.heap_allocs()
+    for _ in 0..100 {
+        assert is_ours("127.0.0.1:1897", "vampi.example.org")
+        assert is_ours("127.0.0.1", "vampi.example.org")
+        assert is_ours("localhost:1897", "vampi.example.org")
+        assert is_ours("localhost", "vampi.example.org")
+        assert is_ours("vampi.example.org:443", "vampi.example.org")
+        assert is_ours("vampi.example.org", "vampi.example.org")
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "static file serving emits deterministic ETags, 304 Not Modified, and immutable/no-cache Cache-Control" {
+    provide { std.sys.Host } {
+        let temp = std.fs_ops.TempFile.create("vampi-desk-static")?
+        defer temp.remove()
+        let web = "${temp.path()}-web"
+        defer { let _ = try std.sys.Fs.remove_tree(web) }
+        std.sys.Fs.create_dir(web)?
+        std.sys.Fs.create_dir(std.path.join(web, "fonts"))?
+
+        std.sys.Fs.write(std.path.join(web, "index.html"), std.bytes.of_str("<!doctype html><title>Vampi</title>"))?
+        std.sys.Fs.write(std.path.join(web, "core.wasm"), std.bytes.of_str("\0asm\u{1}\0\0\0"))?
+        std.sys.Fs.write(std.path.join(web, "sheet.js"), std.bytes.of_str("export const x = 1"))?
+        std.sys.Fs.write(std.path.join(web, "app.a1b2c3d4.js"), std.bytes.of_str("export const y = 2"))?
+        std.sys.Fs.write(std.path.join(web, "fonts/sans-400.woff2"), std.bytes.of_str("wOF2-fake-font-bytes"))?
+
+        // Mutable assets: no-cache + deterministic ETag.
+        let .Reply(r_html) = file("index.html", web, .None) else { assert false; return }
+        assert r_html.status == 200
+        assert r_html.header("cache-control") == .Some("no-cache")
+        let .Some(etag_html) = r_html.header("etag") else { assert false; return }
+        assert etag_html.starts_with("\"") && etag_html.ends_with("\"")
+
+        // Deterministic across repeated reads.
+        let .Reply(r_html2) = file("index.html", web, .None) else { assert false; return }
+        assert r_html2.header("etag") == .Some(etag_html.clone())
+
+        // Exact, weak, list, and wildcard If-None-Match return 304 Not Modified with empty body.
+        for inm in [etag_html.clone(), "W/$etag_html", "\"other\", $etag_html", "*"] {
+            let .Reply(r304) = file("index.html", web, .Some(inm.clone())) else { assert false; return }
+            assert r304.status == 304 && r304.body.as_bytes().len() == 0
+            assert r304.header("etag") == .Some(etag_html.clone())
+            assert r304.header("cache-control") == .Some("no-cache")
+        }
+
+        // Mismatched If-None-Match returns 200 OK with body.
+        let .Reply(r_miss) = file("index.html", web, .Some("\"stale-etag\"")) else { assert false; return }
+        assert r_miss.status == 200 && body_str(r_miss.body).contains("Vampi")
+
+        // Content change updates ETag and invalidates old If-None-Match.
+        std.sys.Fs.write(std.path.join(web, "index.html"), std.bytes.of_str("<!doctype html><title>Vampi v2</title>"))?
+        let .Reply(r_new) = file("index.html", web, .Some(etag_html.clone())) else { assert false; return }
+        assert r_new.status == 200 && r_new.header("etag") != .Some(etag_html.clone())
+
+        // core.wasm and sheet.js use no-cache.
+        let .Reply(r_wasm) = file("core.wasm", web, .None) else { assert false; return }
+        assert r_wasm.status == 200 && r_wasm.header("cache-control") == .Some("no-cache") && r_wasm.header("etag") is .Some(_)
+        let .Reply(r_js) = file("sheet.js", web, .None) else { assert false; return }
+        assert r_js.status == 200 && r_js.header("cache-control") == .Some("no-cache")
+
+        // Fonts and content-hashed assets use long-lived immutable Cache-Control + ETag + 304.
+        let .Reply(r_font) = file("fonts/sans-400.woff2", web, .None) else { assert false; return }
+        assert r_font.status == 200 && r_font.header("cache-control") == .Some("public, max-age=31536000, immutable")
+        let .Some(etag_font) = r_font.header("etag") else { assert false; return }
+        let .Reply(r_font304) = file("fonts/sans-400.woff2", web, .Some(etag_font.clone())) else { assert false; return }
+        assert r_font304.status == 304 && r_font304.header("cache-control") == .Some("public, max-age=31536000, immutable")
+
+        let .Reply(r_hashed) = file("app.a1b2c3d4.js", web, .None) else { assert false; return }
+        assert r_hashed.status == 200 && r_hashed.header("cache-control") == .Some("public, max-age=31536000, immutable")
+
+        // Traversal and dotfiles remain blocked.
+        let .Reply(r_bad) = file("../index.html", web, .None) else { assert false; return }
+        assert r_bad.status == 404
+    }
 }
 
 test "guest share tokens authenticate only for scoped endpoints and are blocked from owner routes" {

@@ -34,16 +34,24 @@ const fade = (g, a, b, from, to) => {
 const straight = (g, a, b, from, to) => { g.addColorStop(from, css(a)); g.addColorStop(to, css(b)) }
 // The fonts. Each face number is a family of its own, so that a canvas needs no weights.
 const SYSTEM = { mono: 'ui-monospace,monospace', serif: 'Georgia,serif', type: 'ui-monospace,monospace', terminal: 'ui-monospace,monospace' }
-export const family = face => { const name = FACES[face]?.split(' ')[0] ?? 'sans-400'; return `"v-${name}",${SYSTEM[name.split('-')[0]] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
+const faceName = face => { const raw = FACES[face]; if (!raw) return 'sans-400'; const sp = raw.indexOf(' '); return sp < 0 ? raw : raw.slice(0, sp) }
+const familyCache = Object.create(null)
+const probeCache = Object.create(null)
+const computeFamily = face => { const name = faceName(face), dash = name.indexOf('-'), group = dash < 0 ? name : name.slice(0, dash); return `"v-${name}",${SYSTEM[group] ?? 'system-ui,sans-serif'},"Noto Color Emoji"` }
+for (const face in FACES) { familyCache[face] = computeFamily(face); probeCache[face] = `16px "v-${faceName(face)}"` }
+export const family = face => familyCache[face] ?? (familyCache[face] = computeFamily(face))
+const isBasicLatin = text => { for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 0x7e) return false; return true }
 
 // `changed()` when a font has come, and `kept(files)` with the files a start without the server needs.
 class Fonts {
   constructor(base, changed, kept) {
     this.base = base; this.changed = changed; this.kept = kept; this.faces = new Map(); this.there = new Map()
+    this.latinReady = new Set(); this.probes = Object.assign(Object.create(null), probeCache)
     this.waiting = 0; this.got = false; this.lost = new Set(); this.wait = 1000; this.later = 0
     // A field a person types in asks for its font by itself.
     document.fonts.addEventListener('loadingerror', e => { for (const [face, l] of this.faces) if (l.some(f => e.fontfaces.includes(f.font))) this.lose(face) })
   }
+  probeOf(face) { return this.probes[face] ?? (this.probes[face] = `16px "v-${faceName(face)}"`) }
   // Adds a face the first time it is drawn. The browser fetches the pieces that the words need.
   use(face) {
     if (this.faces.has(face)) return
@@ -57,20 +65,37 @@ class Fonts {
   }
   // A canvas does not wait for a font, so whatever it says is asked for by hand.
   want(face, text) {
-    // To ask the browser costs more than to write the word, so what is there is remembered.
-    const had = this.there.get(face) ?? this.there.set(face, new Set()).get(face)
-    if (had.has(text)) return true
+    const latin = isBasicLatin(text)
+    if (latin && this.latinReady.has(face)) return true
     if (this.lost.has(face)) return false
+    // To ask the browser costs more than to write the word, so what is there is remembered.
+    let had = this.there.get(face)
+    if (had?.has(text)) return true
     this.use(face)
-    const font = `16px "v-${FACES[face]?.split(' ')[0] ?? 'sans-400'}"`
-    if (document.fonts.check(font, text)) { if (had.size > 4000) had.clear(); had.add(text); return true }
+    const baseLoaded = this.faces.get(face)?.[0]?.font?.status === 'loaded'
+    if (latin && baseLoaded) { this.latinReady.add(face); return true }
+    const font = this.probeOf(face)
+    if (document.fonts.check(font, text)) {
+      if (latin && text.length > 0 && (baseLoaded || document.fonts.check(font, 'A'))) {
+        this.latinReady.add(face)
+      } else {
+        if (!had) this.there.set(face, had = new Set())
+        if (had.size > 4000) had.clear()
+        had.add(text)
+      }
+      return true
+    }
     this.waiting++
-    document.fonts.load(font, text).then(() => { this.got = true; this.wait = 1000 }, () => this.lose(face)).then(() => { if (--this.waiting === 0 && this.got) { this.got = false; this.changed(); this.kept?.(this.files()) } })
+    document.fonts.load(font, text).then(() => {
+      if (this.faces.get(face)?.[0]?.font?.status === 'loaded') this.latinReady.add(face)
+      this.got = true; this.wait = 1000
+    }, () => this.lose(face)).then(() => { if (--this.waiting === 0 && this.got) { this.got = false; this.changed(); this.kept?.(this.files()) } })
     return false
   }
   // A font that could not be fetched is never asked for again by the browser. So it is made anew, a little later or when there is
   // a network again.
   lose(face) {
+    this.latinReady.delete(face)
     this.lost.add(face)
     if (!this.later) { this.later = setTimeout(() => this.again(), this.wait); this.wait = Math.min(this.wait * 2, 8000) }
   }
@@ -78,6 +103,7 @@ class Fonts {
     clearTimeout(this.later); this.later = 0
     if (!this.lost.size) return
     for (const face of this.lost) {
+      this.latinReady.delete(face)
       this.there.delete(face)
       this.faces.set(face, this.faces.get(face).map(f => f.font.status === 'error' ? (document.fonts.delete(f.font), this.add(f.name, f.piece)) : f))
     }
@@ -94,13 +120,15 @@ const NAMES = new Set(Object.values(FACES).map(l => l.split(' ')[0]))
 
 const BOX = 1, CLIP = 2, END = 3, GROUP = 4, TEXT = 5, IMAGE = 6, ICON = 7, DRAW = 8, SHAPE = 9, POLY = 10, FROST = 11, MOVE = 12, FIELD = 13, STILL = 15, BLEND = 16, TURN = 17, CUT = 18, INNER = 19
 const LONG = [0, 28, 9, 1, 6, 18, 11, 12, 4, 23, 0, 11, 6, 11, 0, 6, 18, 4, 2, 14]
+const PATH_CACHE_MAX = 1024
+const IMAGE_CACHE_MAX = 256
 
 export class Painter {
   constructor(canvas, { fonts, icons, repaint }) {
     this.canvas = canvas
     this.ctx = canvas.getContext('2d', { alpha: false })
     this.fonts = fonts; this.icons = icons; this.repaint = repaint
-    this.paths = new Map(); this.images = new Map(); this.spare = []
+    this.paths = new Map(); this.images = new Map(); this.pinnedImages = new Set(); this.spare = []
     // Finished pictures as they came out, by number and size: they are laid down again without painting. `raw` when one lacks something yet.
     this.stills = new Map(); this.kept = 0; this.raw = false
     this.fields = []; this.blends = [0, 0] // where the last two BLEND steps are
@@ -127,16 +155,52 @@ export class Painter {
     for (const [n, old] of this.stills) { if (this.kept <= most) break; this.stills.delete(n); this.kept -= old.width * old.height; this.free(old) }
   }
   free(c) { this.spare.push(c); if (this.spare.length > 24) this.spare.shift() }
-  path(d) { let p = this.paths.get(d); if (!p) { if (this.paths.size > 3000) this.paths.clear(); this.paths.set(d, p = new Path2D(d)) } return p }
+  path(d) {
+    let p = this.paths.get(d)
+    if (p !== undefined) {
+      this.paths.delete(d)
+      this.paths.set(d, p)
+      return p
+    }
+    p = new Path2D(d)
+    if (this.paths.size >= PATH_CACHE_MAX) {
+      this.paths.delete(this.paths.keys().next().value)
+    }
+    this.paths.set(d, p)
+    return p
+  }
+  evictImage() {
+    for (const [key, entry] of this.images) {
+      if (this.pinnedImages.has(key) || entry.pinned) continue
+      this.images.delete(key)
+      return true
+    }
+    return false
+  }
+  pinImage(src) {
+    this.pinnedImages.add(src)
+    const entry = this.images.get(src)
+    if (entry) entry.pinned = true
+  }
+  unpinImage(src) {
+    this.pinnedImages.delete(src)
+    const entry = this.images.get(src)
+    if (entry) entry.pinned = false
+    while (this.images.size > IMAGE_CACHE_MAX && this.evictImage()) {}
+  }
   image(src) {
     let i = this.images.get(src)
-    if (!i) {
-      if (this.images.size > 300) this.images.clear()
-      this.images.set(src, i = new Image())
-      i.decoding = 'async'
-      i.onload = () => { i.ready = true; this.repaint() }
-      i.src = src
+    if (i !== undefined) {
+      this.images.delete(src)
+      this.images.set(src, i)
+      return i
     }
+    while (this.images.size >= IMAGE_CACHE_MAX && this.evictImage()) {}
+    this.images.set(src, i = new Image())
+    if (this.pinnedImages.has(src)) i.pinned = true
+    i.decoding = 'async'
+    i.onload = () => { i.ready = true; this.repaint() }
+    i.src = src
     return i
   }
   // A paint that begins at word `at`: a colour, or a gradient over a box as CSS has it.
