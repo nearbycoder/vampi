@@ -159,3 +159,223 @@ test "iOS and Android host constants and link parsing stay in sync" {
     let .Some((url, code)) = pair_link("vampi://pair?url=https%3A%2F%2Fvampi.example.com&code=ABCD-EFGH") else { assert false; return }
     assert url == "https://vampi.example.com" && code == "ABCD-EFGH"
 }
+
+test "short taps absorb micro-jitter and stray pointer events are ignored" {
+    let f = Fingers {}
+    assert f.feel(.Down, 1, 100.0, 200.0, 1000.0) == .Point { what: .Down, x: 100.0, y: 200.0 }
+    // Small micro-movements inside TAP_JITTER (3pt) do not trigger drag/move jitter.
+    assert f.feel(.Move, 1, 101.5, 201.0, 1010.0) == .Nothing
+    assert f.feel(.Move, 1, 99.0, 202.0, 1020.0) == .Nothing
+    // Stray move / up for an unknown pointer id is ignored and does not disturb finger 1.
+    assert f.feel(.Move, 99, 50.0, 50.0, 1025.0) == .Nothing
+    assert f.feel(.Up, 99, 50.0, 50.0, 1026.0) == .Nothing
+    // Lifting within TAP_JITTER snaps cleanly to the original tap-down anchor.
+    assert f.feel(.Up, 1, 101.0, 201.0, 1040.0) == .Point { what: .Up, x: 100.0, y: 200.0 }
+    assert f.next() == 0.0
+
+    // Moving past TAP_JITTER transitions immediately into smooth dragging; identical duplicate moves are skipped.
+    assert felt(mut f, .Down, 2, 100.0, 200.0, 2000.0) == "down"
+    assert felt(mut f, .Move, 2, 104.0, 200.0, 2010.0) == "move"
+    assert felt(mut f, .Move, 2, 104.0, 200.0, 2015.0) == "nothing"
+    assert felt(mut f, .Move, 2, 104.5, 200.0, 2020.0) == "move"
+    assert f.feel(.Up, 2, 104.5, 200.0, 2030.0) == .Point { what: .Up, x: 104.5, y: 200.0 }
+}
+
+test "pinch-zoom smooths velocity, rejects micro-jitter, clamps spikes, and cancels cleanly" {
+    let f = Fingers {}
+    let _ = f.feel(.Down, 0, 100.0, 100.0, 1000.0)
+    let _ = f.feel(.Down, 1, 200.0, 100.0, 1005.0)
+    // Within PINCH_DEADZONE (12pt): stays quiet.
+    assert felt(mut f, .Move, 1, 211.0, 100.0, 1010.0) == "nothing"
+    // Crosses PINCH_DEADZONE -> engages zoom without jump.
+    assert felt(mut f, .Move, 1, 220.0, 100.0, 1020.0) == "nothing"
+    // Tiny micro-jitter below ZOOM_EPS does not emit noise, and accumulates until > ZOOM_EPS.
+    assert felt(mut f, .Move, 1, 220.2, 100.0, 1025.0) == "nothing"
+    assert felt(mut f, .Move, 1, 220.4, 100.0, 1030.0) == "nothing"
+    assert felt(mut f, .Move, 1, 220.7, 100.0, 1035.0) == "larger"
+
+    // Velocity smoothing damps a sudden large spread spike on consecutive frames, and clamps extreme jumps.
+    let f2 = Fingers {}
+    let _ = f2.feel(.Down, 0, 100.0, 100.0, 2000.0)
+    let _ = f2.feel(.Down, 1, 200.0, 100.0, 2005.0)
+    let _ = f2.feel(.Move, 1, 220.0, 100.0, 2010.0) // anchor gap = 120
+    let z1 = f2.feel(.Move, 1, 232.0, 100.0, 2020.0) // raw_by = 132/120 = 1.1
+    assert z1 is .Zoom { by, .. } && (by - 1.1).abs() < 0.001
+    // Extreme jump (gap 132 -> 500, raw clamped to 2.0) smoothed against prev 1.1 over dt=16ms (alpha=0.5 -> ~1.55).
+    let z2 = f2.feel(.Move, 1, 600.0, 100.0, 2036.0)
+    assert z2 is .Zoom { by, .. } && by > 1.3 && by < 1.7
+    // Immediate direction reversal responds without fighting prior positive velocity.
+    let z3 = f2.feel(.Move, 1, 220.0, 100.0, 2050.0)
+    assert z3 is .Zoom { by, .. } && by < 1.0
+
+    // Cancelling during an active pinch clears all zoom/hold state and emits Nothing (Leave already sent on 2nd finger).
+    assert f2.cancel() == .Nothing
+    assert !f2.zooms && f2.apart == 0.0 && f2.zoom_at == 0.0 && f2.next() == 0.0 && f2.down.len() == 0
+    // Cancelling during a single-finger press emits Leave and clears timers.
+    assert felt(mut f2, .Down, 5, 20.0, 30.0, 3000.0) == "down"
+    assert f2.next() == 3000.0 + HELD_MS
+    assert f2.cancel() == .Leave
+    assert f2.next() == 0.0 && f2.down.len() == 0 && !f2.lone
+    // Repeated cancel when idle is a no-op.
+    assert f2.cancel() == .Nothing
+}
+
+test "store caches content stamps to skip unchanged flash writes and persists atomically via temp+rename" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-mobile-store")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+        let cache = StoreCache {}
+
+        // First write creates the file atomically (0600, no leftover .tmp) and returns true.
+        assert write_file_cached(dir, Letter { name: "state.e1", text: "{\"v\":1}" }, mut cache)?
+        let path = "$dir/state.e1"
+        assert !std.sys.Fs.exists("$path.tmp")?
+        let st1 = std.sys.Fs.stat(path)?
+        assert st1.mode & 511 == 384
+        assert std.sys.Fs.read_text(path)? == "{\"v\":1}"
+
+        // Unchanged write hits in-memory StoreCache and skips disk I/O (inode unchanged).
+        assert !write_file_cached(dir, Letter { name: "state.e1", text: "{\"v\":1}" }, mut cache)?
+        let st2 = std.sys.Fs.stat(path)?
+        assert st2.inode == st1.inode
+
+        // Cold cache still skips flash write by checking on-disk contents first.
+        let cold = StoreCache {}
+        assert !write_file_cached(dir, Letter { name: "state.e1", text: "{\"v\":1}" }, mut cold)?
+        let st3 = std.sys.Fs.stat(path)?
+        assert st3.inode == st1.inode
+
+        // Changed content writes atomically and persists cleanly.
+        assert write_file_cached(dir, Letter { name: "state.e1", text: "{\"v\":2}" }, mut cache)?
+        assert !std.sys.Fs.exists("$path.tmp")?
+        assert std.sys.Fs.read_text(path)? == "{\"v\":2}"
+
+        // Empty text deletes the file once; repeated empty write is skipped.
+        assert write_file_cached(dir, Letter { name: "state.e1", text: "" }, mut cache)?
+        assert !std.sys.Fs.exists(path)?
+        assert !write_file_cached(dir, Letter { name: "state.e1", text: "" }, mut cache)?
+
+        // Invalid path-traversal names are rejected without writing.
+        assert !write_file_cached(dir, Letter { name: "../escape", text: "bad" }, mut cache)?
+        assert !std.sys.Fs.exists("$dir/../escape")?
+    }
+}
+
+test "store post and write_all_files skip unchanged writes after seed and guard in-flight keys" {
+    let mail = std.sync.Shared.new_mutex(Mail {})
+    defer std.sync.Shared.release_mutex(move mail)
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-mobile-queue")?
+        defer tmp.close_quiet()
+        let dir = tmp.path()
+
+        assert post(mail, Letter { name: "prefs", text: "{\"theme\":\"night\"}" })
+        write_all_files(mail, dir)
+        let path = "$dir/prefs"
+        let st1 = std.sys.Fs.stat(path)?
+
+        // Posting identical content after write_all_files skips queueing and does not trigger a writer job.
+        assert !post(mail, Letter { name: "prefs", text: "{\"theme\":\"night\"}" })
+        assert !std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool { m.writes })
+        assert std.sys.Fs.stat(path)?.inode == st1.inode
+
+        // Seeding a fresh Mail from read_files (and secrets) suppresses redundant first saves.
+        let mail2 = std.sync.Shared.new_mutex(Mail {})
+        defer std.sync.Shared.release_mutex(move mail2)
+        let kept = read_files(dir, ["prefs"])
+        assert kept.len() == 1 && kept[0].1 == "{\"theme\":\"night\"}"
+        kept.push((SECRETS.clone(), "{\"homes\":[]}"))
+        seed_cache(mail2, kept)
+        assert !post(mail2, Letter { name: "prefs", text: "{\"theme\":\"night\"}" })
+        assert !post(mail2, Letter { name: SECRETS, text: "{\"homes\":[]}" })
+        assert post(mail2, Letter { name: SECRETS, text: "{\"homes\":[1]}" })
+
+        // In-flight guard: if key "prefs" is currently being written with a new value, posting back the
+        // previously cached value MUST still queue so the older in-flight write cannot win.
+        assert post(mail, Letter { name: "prefs", text: "{\"theme\":\"day\"}" })
+        let popped = next_letter(mail)
+        assert popped is .Some(_)
+        assert !post(mail, Letter { name: "prefs", text: "{\"theme\":\"night\"}" }) // already writing, so false, but MUST be queued!
+        assert std.sync.Shared.with_mutex(mail, |mut m: Mail| -> u64 { m.letters.len() }) == 1
+        let popped2 = next_letter(mail)
+        assert popped2 is .Some(l) && l.text == "{\"theme\":\"night\"}"
+        assert next_letter(mail) is .None
+    }
+}
+
+test "SSE buffer batches partial chunks until event boundaries and bounds oversized frames" {
+    let sse = SseBuffer {}
+    // Empty chunks produce nothing.
+    assert sse.push(std.bytes.of_str("").view_of()) is .None
+    // Partial event split across chunks waits until `\n\n`.
+    assert sse.push(std.bytes.of_str("event: news\n").view_of()) is .None
+    assert sse.push(std.bytes.of_str("data: {\"a\":1}\n").view_of()) is .None
+    let .Some(b1) = sse.push(std.bytes.of_str("\nevent: news\ndata: {\"a\":2}").view_of()) else { assert false; return }
+    assert std.text.from_utf8_lossy(b1.view_of()) == "event: news\ndata: {\"a\":1}\n\n"
+    // Trailing partial remains buffered until completed (also supports CRLF `\r\n\r\n`).
+    let .Some(b2) = sse.push(std.bytes.of_str("\r\n\r\n").view_of()) else { assert false; return }
+    assert std.text.from_utf8_lossy(b2.view_of()) == "event: news\ndata: {\"a\":2}\r\n\r\n"
+    assert sse.flush() is .None
+
+    // EOF flush drains any incomplete trailing bytes.
+    assert sse.push(std.bytes.of_str("data: partial").view_of()) is .None
+    let .Some(tail) = sse.flush() else { assert false; return }
+    assert std.text.from_utf8_lossy(tail.view_of()) == "data: partial"
+    assert sse.flush() is .None
+
+    // Oversized partial frame without delimiter flushes once SSE_FLUSH_BYTES is reached.
+    let big = "x".repeat(SSE_FLUSH_BYTES)
+    let .Some(flushed) = sse.push(std.bytes.of_str(big).view_of()) else { assert false; return }
+    assert flushed.len() == SSE_FLUSH_BYTES
+}
+
+test "inbox coalesces wakes and adjacent SSE chunks while preserving message order" {
+    let mail = std.sync.Shared.new_mutex(Mail {})
+    // Empty Heard chunk neither enqueues nor requests a wake.
+    assert !enqueue_news(mail, .Heard { line: 1, bytes: [] })
+    assert take_inbox(mail).len() == 0
+
+    // Burst of messages triggers only a single wake until take_inbox drains.
+    assert enqueue_news(mail, .Opened { line: 1 })
+    assert !enqueue_news(mail, .Heard { line: 1, bytes: std.bytes.of_str("data: 1\n\n").view_of().to_vec() })
+    assert !enqueue_news(mail, .Heard { line: 1, bytes: std.bytes.of_str("data: 2\n\n").view_of().to_vec() })
+    assert !enqueue_news(mail, .Heard { line: 2, bytes: std.bytes.of_str("data: other\n\n").view_of().to_vec() })
+    assert !enqueue_news(mail, .Answered { n: 7, status: 200, body: "{}" })
+    assert !enqueue_news(mail, .Heard { line: 1, bytes: std.bytes.of_str("data: 3\n\n").view_of().to_vec() })
+
+    let drained = take_inbox(mail)
+    // Two adjacent line-1 Heard chunks merged into 1; different line and Answered kept in order -> 5 items total.
+    assert drained.len() == 5
+    assert drained[0] is .Opened { line: 1 }
+    assert drained[1] is .Heard { line: 1, bytes } && std.text.from_utf8_lossy(bytes.view_of()) == "data: 1\n\ndata: 2\n\n"
+    assert drained[2] is .Heard { line: 2, bytes } && std.text.from_utf8_lossy(bytes.view_of()) == "data: other\n\n"
+    assert drained[3] is .Answered { n: 7, status: 200, .. }
+    assert drained[4] is .Heard { line: 1, bytes } && std.text.from_utf8_lossy(bytes.view_of()) == "data: 3\n\n"
+
+    // After take_inbox, wake coalescing is re-armed for the next arrival.
+    assert enqueue_news(mail, .Dropped { line: 1, status: 0 })
+    assert !enqueue_news(mail, .Dropped { line: 2, status: 503 })
+    assert take_inbox(mail).len() == 2
+    std.sync.Shared.release_mutex(move mail)
+}
+
+test "shell wake coalescing balances visible finger timers, hidden throttle, and sleep linger" {
+    // Visible: picks sooner of core wake and finger hold timer, clamping overdue timers to 0.
+    assert coalesce_wake(-1.0, 0.0, 0.0, 1000.0, true) == -1.0
+    assert coalesce_wake(500.0, 0.0, 0.0, 1000.0, true) == 500.0
+    assert coalesce_wake(500.0, 1200.0, 0.0, 1000.0, true) == 200.0
+    assert coalesce_wake(100.0, 1200.0, 0.0, 1000.0, true) == 100.0
+    assert coalesce_wake(-1.0, 1150.0, 0.0, 1000.0, true) == 150.0
+    assert coalesce_wake(50.0, 900.0, 0.0, 1000.0, true) == 0.0
+
+    // Hidden & awake: enforces HIDDEN_MS floor on positive wakes, preserves -1 when idle.
+    assert coalesce_wake(-1.0, 0.0, 0.0, 1000.0, false) == -1.0
+    assert coalesce_wake(16.0, 0.0, 0.0, 1000.0, false) == HIDDEN_MS
+    assert coalesce_wake(1000.0, 0.0, 0.0, 1000.0, false) == 1000.0
+
+    // Hidden & asleep: respects sooner of clamped core wake and remaining LINGER_MS deadline.
+    assert coalesce_wake(-1.0, 0.0, 1000.0, 1000.0, false) == LINGER_MS + 1.0
+    assert coalesce_wake(5000.0, 0.0, 1000.0, 1000.0 + LINGER_MS - 500.0, false) == 501.0
+    assert coalesce_wake(100.0, 0.0, 1000.0, 1000.0, false) == HIDDEN_MS
+}
