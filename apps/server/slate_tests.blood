@@ -1,0 +1,115 @@
+namespace vampi
+
+/// Captures encoded slate notes emitted by [[crypt.Behind]] for batch flush testing.
+priv layer CaptureSlate(out: std.sync.Channel<(u64, Vec<u8>)>): crypt.Slate {
+    fn write(n: u64, note: [u8]) {
+        let b = std.bytes.Bytes.with_capacity(note.len())
+        b.push_bytes(note)
+        let _ = out.try_send((n, b.into_vec()))
+    }
+    fn settled(_n: u64) {}
+    fn turn() {}
+}
+
+/// Generates `count` valid chained slate notes (`b0..b<count>`) using `crypt.Behind`.
+priv fn capture_notes(dir: str, count: u64) -> Vec<(u64, Vec<u8>)> needs { std.sys.Fs, std.sys.Clock } fails { crypt.Broken, sql.Error } {
+    let captured: std.sync.Channel<(u64, Vec<u8>)> = std.sync.Channel.unbounded()
+    let (writes, written): (std.sync.Channel<crypt.Job>, std.sync.Channel<crypt.News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    defer { std.sync.Channel.release(move captured); std.sync.Channel.release(move writes); std.sync.Channel.release(move written) }
+    provide { sql.sqlite.Open(std.path.join(dir, "capture.db"), .{}), CaptureSlate(captured), crypt.Behind(writes, written, false) } {
+        for i in 0..count {
+            crypt.Store.write([.Set { key: "b$i", value: "val-$i" }])?
+        }
+    }
+    let out: Vec<(u64, Vec<u8>)> = []
+    while captured.try_recv() is .Ok(item) { out.push(move item) }
+    out
+}
+
+test "slate flush_batch coalesces burst entries into one contiguous write and recovers cleanly after crash" {
+    provide { std.sys.Host } {
+        let temp = std.fs_ops.TempFile.create("vampi-slate-batch")?
+        defer temp.remove()
+        let dir = "${temp.path()}-dir"
+        let (syncs, synced): (std.sync.Channel<u64>, std.sync.Channel<u64>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+        defer { std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced); let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.create_dir(dir)?
+
+        let entries = capture_notes(dir, 40)?
+        assert entries.len() == 40
+        let expected = coalesce_entries(entries.clone(), [])
+        let (parsed, parsed_len) = crypt.notes(expected.view_of())
+        assert parsed.len() == 40 && parsed_len == expected.len()
+
+        // Flush the entire 40-entry burst in one contiguous write to slate0.
+        let s = blank("")
+        flush_slate_batch(mut s, dir, entries.clone(), syncs, synced)?
+        assert s.size[0] == expected.len() && s.last[0] == 40 && syncs.try_recv() is .Ok(0)
+
+        // Exact on-disk bytes match the single contiguous coalesced buffer.
+        let disk = std.sys.Fs.read(slate_file(dir, 0))?
+        assert std.bytes.eq(disk.view_of(), expected.view_of())
+
+        // Append a torn/corrupted trailing fragment to simulate mid-write power loss.
+        write_file(slate_file(dir, 0), disk.len(), std.bytes.of_str("corrupted-tail-bytes"))?
+        assert std.sys.Fs.lstat(slate_file(dir, 0))?.len == expected.len() + 20
+
+        // Recovery reads all 40 valid notes and stops cleanly before the corrupt tail.
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } {
+            let recovered = read_slate(dir)?
+            assert recovered.size[0] == expected.len() && recovered.last[0] == 40
+            provide { crypt.OnSql } {
+                let rows = crypt.Store.scan("b", "c", crypt.ALL, false, "")?
+                assert rows.len() == 40
+                assert crypt.Store.read("b0")? == .Some("val-0")
+                assert crypt.Store.read("b39")? == .Some("val-39")
+            }
+        }
+    }
+}
+
+test "slate flush_batch error leaves slate state intact and sync_slate coalesces duplicate carry notifications" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Threads } {
+        let temp = std.fs_ops.TempFile.create("vampi-slate-sync")?
+        defer temp.remove()
+        let (dir, memory) = ("${temp.path()}-dir", "${temp.path()}-mem")
+        defer { let _ = try std.sys.Fs.remove_tree(dir); let _ = try std.sys.Fs.remove_tree(memory) }
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.create_dir(memory)?
+
+        let entries = capture_notes(dir, 12)?
+        let (syncs, synced): (std.sync.Channel<u64>, std.sync.Channel<u64>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+        defer { std.sync.Channel.release(move syncs); std.sync.Channel.release(move synced) }
+
+        // Error handling: writing to a nonexistent directory fails with crypt.Broken without corrupting offsets.
+        let bad = blank("")
+        let failed = (try flush_slate_batch(mut bad, std.path.join(dir, "missing/sub"), entries.clone(), syncs, synced)) is .Err(_)
+        assert failed && bad.size[0] == 0 && bad.last[0] == 0
+
+        // Quick-dir batch write followed by multiple duplicate CARRY notifications in the same flush tick.
+        provide { sql.sqlite.Open(std.path.join(dir, "crypt.db"), .{}) } {
+            let files = open_slate(dir, memory)?
+            let quick = files.quick.clone()
+            assert quick.len() > 0
+            flush_slate_batch(mut files, dir, entries.clone(), syncs, synced)?
+            // Queue two more duplicate CARRY notifications for file 0 in the same tick.
+            let _ = syncs.try_send(CARRY)
+            let _ = syncs.try_send(CARRY)
+            syncs.close()
+            sync_slate(dir, quick, syncs, synced)
+            // All three notifications receive acks and disk quick0 has exact contiguous bytes.
+            let acks: u64 = 0
+            while synced.try_recv() is .Ok(x) { assert x == CARRY; acks += 1 }
+            assert acks == 3
+            let expected = coalesce_entries(entries, [])
+            let on_disk = std.sys.Fs.read(quick_file(dir, 0))?
+            assert std.bytes.eq(on_disk.view_of(), expected.view_of())
+            // Delete memory folder to simulate power loss; disk quick0 alone recovers all 12 notes.
+            std.sys.Fs.remove_tree(quick)?
+            let _ = read_slate(dir)?
+            provide { crypt.OnSql } {
+                assert crypt.Store.scan("b", "c", crypt.ALL, false, "")?.len() == 12
+            }
+        }
+    }
+}

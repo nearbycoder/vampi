@@ -48,6 +48,445 @@ pub struct Flow {
     priv items: Vec<Item> = []
     priv lines: Vec<f32> = []
     priv told: Told = Told {}
+    priv ascii_ok: Vec<u8> = []
+}
+
+priv const ASCII_PRINTABLE: str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+priv fn is_ascii_bytes(b: [u8]) -> bool {
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        if b[i] >= 0x80 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn is_ascii_printable(b: [u8]) -> bool {
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        let c = b[i]
+        if c < 0x20 || c >= 0x7F { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn ascii_parts(a: u8, b: u8) -> bool {
+    (a == '-' || a == '?') && ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z'))
+}
+
+priv fn single_span_sum(text: [u8], typo: Typo, folds: bool) -> u64 {
+    let h = std.hash.fnv1a(text) ^ (if folds { 0x55 } else { 0 })
+    h = std.hash.mix64(h ^ (text.len().to_u32().to_u64() << 32) ^ typo.face.to_u64())
+    h = std.hash.mix64(h ^ (typo.size.to_bits().to_u64() << 32) ^ typo.leading.to_bits().to_u64())
+    h = h ^ typo.track.to_bits().to_u64()
+    std.num.max<u64>(std.hash.mix64(h), 1)
+}
+
+priv fn Flow.face_has_ascii(mut f: Flow, own: u8) -> bool {
+    if f.ascii_ok.len() < 256 {
+        f.ascii_ok.reserve(256)
+        while f.ascii_ok.len() < 256 { f.ascii_ok.push(0) }
+    }
+    let slot = own.to_u64()
+    let cached = f.ascii_ok[slot]
+    if cached != 0 { return cached == 1 }
+    let ok = vampi_client.font_has(own, std.bytes.of_str(ASCII_PRINTABLE).view_of())
+    f.ascii_ok[slot] = if ok { 1 } else { 2 }
+    ok
+}
+
+priv fn ascii_word_key(face: u32, text: [u8]) -> u64 {
+    std.hash.mix64(std.hash.fnv1a(text) ^ std.hash.mix64(face.to_u64() + 0x9E37))
+}
+
+priv fn ascii_told_sum(d: Told) -> u64 {
+    let h = std.hash.fnv1a(d.text.view_of()) ^ (if d.folds { 0x55 } else { 0 })
+    for s in d.spans {
+        h = std.hash.mix64(h ^ (s.to.to_u64() << 32) ^ s.typo.face.to_u64())
+        h = std.hash.mix64(h ^ (s.typo.size.to_bits().to_u64() << 32) ^ s.typo.leading.to_bits().to_u64())
+        h = h ^ s.typo.track.to_bits().to_u64()
+    }
+    if d.own is .Some(o) { h = std.hash.mix64(h ^ (o.size.to_bits().to_u64() << 32) ^ o.leading.to_bits().to_u64()) ^ o.face.to_u64() }
+    std.num.max<u64>(std.hash.mix64(h), 1)
+}
+
+priv fn ascii_stand_span(mut s: Span) {
+    let r = vampi_client.font_ink(face_of(s.typo.face))
+    s.up = std.f32.round((r.up + 0.00005) * s.typo.size)
+    s.down = std.f32.round((r.down + 0.00005) * s.typo.size)
+    s.high = grid(s.typo.leading * s.typo.size)
+    s.above = std.f32.floor((s.high - s.up - s.down) / 2.0) + s.up
+}
+
+priv fn ascii_unit(mut y: Type, face: u32, text: [u8], mut guess: bool) -> f32 {
+    let key = ascii_word_key(face, text)
+    if y.widths.lookup(key) is .Some(w) { return w }
+    let own = face_of(face)
+    let w = vampi_client.font_w(own, text, 1.0)
+    if y.measured && !vampi_client.font_has(own, text) {
+        guess = true
+        if y.asked.insert(key) { y.wants.push(Want { face, text: std.text.from_utf8_lossy(text) }) }
+        return w
+    }
+    y.widths.insert(key, w)
+    w
+}
+
+priv fn ascii_width(mut y: Type, s: Typo, text: [u8], mut guess: bool) -> f32 {
+    if text.len() == 0 { return 0.0 }
+    let w = ascii_unit(mut y, s.face, text, mut guess) * s.size
+    if s.track != 0.0 { w + count_chars(text).to_f32() * s.track } else { w }
+}
+
+priv struct AsciiFilling { first: u64, x: f32 = 0.0, spaces: f32 = 0.0, spaced: u32 = 0, count: u32 = 0, y: f32 = 0.0, over: bool = false }
+
+priv fn ascii_put(mut p: Para, mut fill: AsciiFilling, word: Word, from: u32, to: u32, w: f32) {
+    let x = fill.x + fill.spaces
+    let last = p.bits.len()
+    if last > fill.first && p.bits[last - 1].run == word.run && (p.bits[last - 1].to <= from) && p.bits[last - 1].said == NONE {
+        p.bits[last - 1].to = to
+        p.bits[last - 1].gap = 0.0
+        p.bits[last - 1].w = x + w - p.bits[last - 1].x
+    } else if to > from || last == fill.first {
+        p.bits.push(Bit { run: word.run, x, w, said: NONE, from, to, lead: if fill.spaced == word.run && !(last > fill.first && p.bits[last - 1].run == word.run) { fill.spaces } else { 0.0 } })
+    }
+    fill.x = x + w
+    fill.spaces = 0.0
+}
+
+priv fn ascii_end_line(mut p: Para, mut fill: AsciiFilling) {
+    let above: f32 = 0.0
+    let below: f32 = 0.0
+    let first = if p.spans.len() > 0 { p.spans[0] } else { Span { to: 0, typo: Typo {}, up: 13.0, down: 3.0, high: 20.0, above: 15.0 } }
+    let seen = false
+    for q in fill.first..p.bits.len() {
+        let s = p.spans[p.bits[q].run.to_u64()]
+        above = std.num.max<f32>(above, s.above)
+        below = std.num.max<f32>(below, s.high - s.above)
+        seen = true
+    }
+    if p.own is .Some(o) { above = std.num.max<f32>(above, o.above); below = std.num.max<f32>(below, o.high - o.above) }
+    else if !seen { above = first.above; below = first.high - first.above }
+    p.lines.push(Line { from: fill.first.to_u32(), to: p.bits.len().to_u32(), w: fill.x, y: fill.y, h: above + below, base: fill.y + above })
+    fill.y += above + below
+    fill.first = p.bits.len()
+    fill.x = 0.0
+    fill.spaces = 0.0
+    fill.count += 1
+}
+
+/// Fast-path paragraph measurement for pure-ASCII text; delegates any non-ASCII text to [[Type.para]].
+fn Flow.para_fast(mut f: Flow, mut y: Type) -> u32 {
+    let sum = ascii_told_sum(f.told)
+    if y.by.lookup(sum) is .Some(ix) {
+        y.paras[ix.to_u64()].used = y.turn
+        return ix
+    }
+    if !is_ascii_bytes(f.told.text.view_of()) { return y.para(f.told) }
+    y.fresh += 1
+    let p = Para {
+        sum,
+        text: f.told.text.clone(),
+        spans: f.told.spans.clone(),
+        own: if f.told.own is .Some(typo) { .Some(Span { to: 0, typo }) } else { .None },
+        folds: f.told.folds,
+        used: y.turn,
+    }
+    p.words.reserve(std.num.max<u64>(p.text.len() / 5 + 1, 4))
+    f.measure_ascii(mut y, mut p)
+    let ix = y.paras.len().to_u32()
+    if y.free.len() > 0 {
+        ix = y.free[y.free.len() - 1]
+        y.free.truncate(y.free.len() - 1)
+        y.paras[ix.to_u64()] = move p
+    } else {
+        y.paras.push(move p)
+    }
+    y.by.insert(sum, ix)
+    ix
+}
+
+/// Pure-ASCII text measurement with zero UTF-8 boundary scanning, single-lookup space width,
+/// consecutive identical-word skip, and per-span FontRule caching.
+priv fn Flow.measure_ascii(mut f: Flow, mut y: Type, mut p: Para) {
+    let guess = false
+    for s in mut p.spans { ascii_stand_span(mut s) }
+    if p.own is .Some(o) { let o = o; ascii_stand_span(mut o); p.own = .Some(o) }
+    let b: [u8] = p.text.view_of()
+    let from: u64 = 0
+    let line: f32 = 0.0
+    let glued = false
+    let stuck: f32 = 0.0
+    for q in 0..p.spans.len() {
+        let typo = p.spans[q].typo
+        let own = face_of(typo.face)
+        let rule_opt = vampi_client.FontRule.of(own)
+        let all_ascii = f.face_has_ascii(own)
+        let has_space_w = false
+        let space_w: f32 = 0.0
+        let prev_start: u64 = 0
+        let prev_end: u64 = 0
+        let prev_w: f32 = 0.0
+        let to = p.spans[q].to.to_u64()
+        let i = from
+        while i < to {
+            let start = i
+            let before: u8 = 0
+            while i < to {
+                let c = b[i]
+                if c == ' ' || c == '\n' || c == '\t' || c == '\r' { break }
+                if before != 0 && ascii_parts(before, c) { break }
+                before = c
+                i += 1
+            }
+            let end = i
+            while i < to && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') { i += 1 }
+            let w: f32 = 0.0
+            if end > start {
+                let wlen = end - start
+                if prev_end > prev_start && wlen == (prev_end - prev_start) && std.bytes.eq(b[start..end], b[prev_start..prev_end]) {
+                    w = prev_w
+                } else {
+                    let word_slice = b[start..end]
+                    let key = ascii_word_key(typo.face, word_slice)
+                    let unit_w: f32 = 0.0
+                    if y.widths.lookup(key) is .Some(cached) {
+                        unit_w = cached
+                    } else if all_ascii && rule_opt is .Some(rule) && is_ascii_printable(word_slice) {
+                        let sum: f32 = 0.0
+                        let prev_c: u32 = 0
+                        let k: u64 = 0
+                        while k < wlen {
+                            let ch = word_slice[k].to_u32()
+                            sum += rule.step(prev_c, ch)
+                            prev_c = ch
+                            k += 1
+                        }
+                        unit_w = sum
+                        y.widths.insert(key, unit_w)
+                    } else {
+                        unit_w = ascii_unit(mut y, typo.face, word_slice, mut guess)
+                    }
+                    w = unit_w * typo.size
+                    if typo.track != 0.0 { w += wlen.to_f32() * typo.track }
+                    prev_start = start
+                    prev_end = end
+                    prev_w = w
+                }
+            }
+            let gap: f32 = 0.0
+            if i > end {
+                if !has_space_w {
+                    space_w = ascii_width(mut y, typo, [' '], mut guess)
+                    has_space_w = true
+                }
+                gap = space_w * (i - end).to_f32()
+            }
+            let ends = i < to && b[i] == '\n'
+            if glued && w > 0.0 && p.words.len() > 0 {
+                let last = p.words.len() - 1
+                let was = p.words[last]
+                if was.to > was.from && p.spans[was.run.to_u64()].typo == typo {
+                    let kern = if rule_opt is .Some(r) {
+                        let a = b[was.to.to_u64() - 1].to_u32()
+                        let c = b[start].to_u32()
+                        (r.step(a, c) - r.step(0, c)) * typo.size
+                    } else { 0.0 }
+                    p.words[last].w += kern
+                    line += kern
+                    stuck += kern
+                }
+            }
+            p.words.push(Word { from: start.to_u32(), to: end.to_u32(), w, gap, gap_to: i.to_u32(), run: q.to_u32(), glued, ends })
+            stuck = if glued { stuck + w } else { w }
+            p.least = std.num.max<f32>(p.least, stuck)
+            line += w
+            p.wide = std.num.max<f32>(p.wide, line)
+            line += gap
+            if !p.folds && gap > 0.0 && (ends || i == p.text.len()) { p.wide = std.num.max<f32>(p.wide, line) }
+            if ends { i += 1; line = 0.0 }
+            glued = !ends && i == end && i == to
+        }
+        from = to
+    }
+    p.wide = grid_up(p.wide)
+    p.guess = guess
+}
+
+/// Fast-path line wrapping for pure-ASCII paragraphs with pre-allocated output Vecs and O(L) word squeezing.
+fn Flow.lay_fast(mut f: Flow, mut y: Type, ix: u32, room: f32, most: u32) -> f32 {
+    let i = ix.to_u64()
+    let room = if room < 0.0 { std.f32.MAX } else { room }
+    if y.paras[i].room == room && y.paras[i].most == most { return y.paras[i].high }
+    if y.paras[i].room >= 0.0 && y.paras[i].most == most && y.paras[i].lines.len() == 1 && y.paras[i].wide <= room + 0.02 && y.paras[i].wide <= y.paras[i].room + 0.02 { return y.paras[i].high }
+    if !is_ascii_bytes(y.paras[i].text.view_of()) { return y.lay(ix, room, most) }
+    let p = std.mem.replace(mut y.paras[i], Para {})
+    p.room = room
+    p.most = most
+    p.lines.clear()
+    p.bits.clear()
+    let est_lines: u64 = if most == 1 { 1 } else if room > 0.0 && room < 1.0e12 && p.wide > room {
+        let raw = (p.wide / room).to_u64() + 2
+        if most > 0 { std.num.min<u64>(raw, most.to_u64() + 1) } else { std.num.min<u64>(raw, p.words.len() + 2) }
+    } else { 2 }
+    p.lines.reserve(est_lines)
+    p.bits.reserve(std.num.max<u64>(est_lines, p.spans.len()))
+    let guess = p.guess
+    f.break_up_ascii(mut y, mut p, room, most, mut guess)
+    p.guess = guess
+    let high = p.high
+    y.paras[i] = move p
+    high
+}
+
+priv fn Flow.break_up_ascii(mut f: Flow, mut y: Type, mut p: Para, room: f32, most: u32, mut guess: bool) {
+    let fill = AsciiFilling { first: 0 }
+    let one = most == 1
+    let i: u64 = 0
+    let n = p.words.len()
+    let begun = false
+    while i < n {
+        let to = i + 1
+        let w = p.words[i].w
+        while to < n && p.words[to].glued && !p.words[to - 1].ends { w += p.words[to].w; to += 1 }
+        if !one && begun && fill.x + fill.spaces + w > room + 0.02 {
+            ascii_end_line(mut p, mut fill)
+            begun = false
+            if most > 0 && fill.count >= most { fill.over = true; break }
+        }
+        if !one && w > room + 0.02 && room > 0.0 {
+            for k in i..to { if !fill.over { f.squeeze_ascii(mut y, mut p, mut fill, k, room, most, mut guess) } }
+            if fill.over { break }
+        } else {
+            for k in i..to { let word = p.words[k]; ascii_put(mut p, mut fill, word, word.from, word.to, word.w) }
+        }
+        begun = true
+        let last = p.words[to - 1]
+        fill.spaces = last.gap
+        fill.spaced = last.run
+        if last.gap > 0.0 && p.bits.len() > fill.first && p.bits[p.bits.len() - 1].run == last.run { p.bits[p.bits.len() - 1].gap = last.gap }
+        if last.ends {
+            ascii_end_line(mut p, mut fill)
+            begun = false
+            if most > 0 && fill.count >= most && to < n { fill.over = true; i = to; break }
+            if to == n { ascii_end_line(mut p, mut fill) }
+        }
+        i = to
+    }
+    if begun || p.lines.len() == 0 { ascii_end_line(mut p, mut fill) }
+    let wide = if p.lines.len() > 0 { p.lines[p.lines.len() - 1].w } else { 0.0 }
+    if fill.over || (one && wide > room + 0.02) { f.shorten_ascii(mut y, mut p, room, mut guess) }
+    let b: [u8] = p.text.view_of()
+    for q in 0..p.bits.len() { if p.bits[q].said == NONE { p.bits[q].said = y.say(b[p.bits[q].from.to_u64()..p.bits[q].to.to_u64()]) } }
+    p.high = if p.text.len() == 0 { 0.0 } else { fill.y }
+}
+
+priv fn Flow.squeeze_ascii(mut f: Flow, mut y: Type, mut p: Para, mut fill: AsciiFilling, k: u64, room: f32, most: u32, mut guess: bool) {
+    let word = p.words[k]
+    let typo = p.spans[word.run.to_u64()].typo
+    let own = face_of(typo.face)
+    let word_from = word.from.to_u64()
+    let word_to = word.to.to_u64()
+    let b = p.text.view_of()
+    let rule_opt = vampi_client.FontRule.of(own)
+    let fast = f.face_has_ascii(own) && rule_opt is .Some(_) && is_ascii_printable(b[word_from..word_to])
+    let from = word_from
+    let i = from
+    let w: f32 = 0.0
+    if fast {
+        let .Some(rule) = rule_opt else { return }
+        let unit_sum: f32 = 0.0
+        let prev_c: u32 = 0
+        while i < word_to {
+            let ch = b[i].to_u32()
+            let next_sum = unit_sum + rule.step(prev_c, ch)
+            let wide = next_sum * typo.size
+            if typo.track != 0.0 { wide += (i + 1 - from).to_f32() * typo.track }
+            if fill.x + fill.spaces + wide > room + 0.02 && (i > from || fill.x > 0.0) {
+                if i > from { ascii_put(mut p, mut fill, word, from.to_u32(), i.to_u32(), w) }
+                ascii_end_line(mut p, mut fill)
+                if most > 0 && fill.count >= most { fill.over = true; return }
+                from = i
+                next_sum = rule.step(0, ch)
+                wide = next_sum * typo.size
+                if typo.track != 0.0 { wide += typo.track }
+            }
+            unit_sum = next_sum
+            prev_c = ch
+            w = wide
+            i += 1
+        }
+    } else {
+        while i < word_to {
+            let j = i + 1
+            let wide = ascii_width(mut y, typo, b[from..j], mut guess)
+            if fill.x + fill.spaces + wide > room + 0.02 && (i > from || fill.x > 0.0) {
+                if i > from { ascii_put(mut p, mut fill, word, from.to_u32(), i.to_u32(), w) }
+                ascii_end_line(mut p, mut fill)
+                if most > 0 && fill.count >= most { fill.over = true; return }
+                from = i
+                wide = ascii_width(mut y, typo, b[i..j], mut guess)
+            }
+            w = wide
+            i = j
+        }
+    }
+    ascii_put(mut p, mut fill, word, from.to_u32(), i.to_u32(), w)
+}
+
+priv fn Flow.shorten_ascii(mut f: Flow, mut y: Type, mut p: Para, room: f32, mut guess: bool) {
+    let at = p.lines.len() - 1
+    let line = p.lines[at]
+    let q = p.bits.len()
+    while q > line.from.to_u64() {
+        q -= 1
+        let bit = p.bits[q]
+        let typo = p.spans[bit.run.to_u64()].typo
+        let dots = ascii_width(mut y, typo, std.bytes.of_str("…").view_of(), mut guess)
+        let left = room - dots - bit.x
+        if left < 0.0 && q > line.from.to_u64() { p.bits.truncate(q); continue }
+        let b = p.text.view_of()
+        let bit_from = bit.from.to_u64()
+        let bit_to = bit.to.to_u64()
+        let end = bit_to
+        let w = bit.w
+        if bit.w > left {
+            let own = face_of(typo.face)
+            let rule_opt = vampi_client.FontRule.of(own)
+            let fast = f.face_has_ascii(own) && rule_opt is .Some(_) && is_ascii_printable(b[bit_from..bit_to])
+            let i = bit_from
+            w = 0.0
+            if fast {
+                let .Some(rule) = rule_opt else { return }
+                while i < bit_to {
+                    let step = rule.step(0, b[i].to_u32()) * typo.size
+                    if typo.track != 0.0 { step += typo.track }
+                    if w + step > left { break }
+                    w += step
+                    i += 1
+                }
+            } else {
+                while i < bit_to {
+                    let step = ascii_width(mut y, typo, b[i..i + 1], mut guess)
+                    if w + step > left { break }
+                    w += step
+                    i += 1
+                }
+            }
+            end = i
+        }
+        let s: Vec<u8> = b[bit_from..end].to_vec()
+        s.push_bytes(std.bytes.of_str("…").view_of())
+        let said = y.say(s.view_of())
+        p.bits[q] = Bit { said, w: w + dots, to: end.to_u32(), gap: 0.0, ..bit }
+        p.lines[at].w = bit.x + w + dots
+        p.lines[at].to = p.bits.len().to_u32()
+        return
+    }
 }
 
 pub const ICON: f32 = 18.0
@@ -113,11 +552,21 @@ priv fn Flow.read_texts(mut f: Flow, t: Tree, mut y: Type) {
     for i in 0..t.nodes.len() {
         let n = t.nodes[i]
         if n.kind is .Text {
-            f.told.clear()
-            f.told.folds = n.lines == 1
+            let folds = n.lines == 1
             let own = base.within(n)
+            if n.end == i.to_u32() + 1 && !folds && !own.upper {
+                let raw = t.text_of(n.text)
+                let sum = single_span_sum(raw, own, false)
+                if y.by.lookup(sum) is .Some(ix) {
+                    y.paras[ix.to_u64()].used = y.turn
+                    f.at[i].para = ix
+                    continue
+                }
+            }
+            f.told.clear()
+            f.told.folds = folds
             if n.end == i.to_u32() + 1 { f.told.add(t.text_of(n.text), own) } else { f.tell(t, i, own); f.told.own = .Some(own) }
-            f.at[i].para = y.para(f.told)
+            f.at[i].para = f.para_fast(mut y)
         } else if n.kind is .Trusted {
             f.told.clear()
             f.told.folds = !n.pairs
@@ -127,7 +576,7 @@ priv fn Flow.read_texts(mut f: Flow, t: Tree, mut y: Type) {
                 f.told.add(code, Typo { face: face_id(MONO, 600, false), size: 20.0, leading: 1.4, track: 2.0 })
                 if more.len() < code.len() || more.len() != rest.len() { f.told.add(std.bytes.of_str("\n").view_of(), Typo { face: face_id(MONO, 400, false), size: 12.0, leading: 1.5 }); f.told.add(more, Typo { face: face_id(MONO, 400, false), size: 12.0, leading: 1.5 }) }
             } else { f.told.add(t.text_of(n.text), Typo { face: face_id(t.font, n.weight, false), size: n.size, leading: 1.3 }) }
-            f.at[i].para = y.para(f.told)
+            f.at[i].para = f.para_fast(mut y)
         } else if n.kind is .Entry && !n.hidden() {
             f.told.clear()
             // What is being written keeps its spaces.
@@ -139,7 +588,7 @@ priv fn Flow.read_texts(mut f: Flow, t: Tree, mut y: Type) {
                 for _ in 0..count_chars(t.text_of(n.value)) { dots.push_bytes(std.bytes.of_str("•").view_of()) }
                 f.told.add(dots.view_of(), own)
             } else { f.told.add(t.text_of(if n.value.len > 0 { n.value } else { n.hint }), own) }
-            f.at[i].para = y.para(f.told)
+            f.at[i].para = f.para_fast(mut y)
         }
     }
 }
@@ -476,11 +925,11 @@ priv fn Flow.content_h(mut f: Flow, t: Tree, mut y: Type, i: u64, n: Node) -> f3
     match n.kind {
         .Text => {
             let p = f.at[i].para
-            let h = y.lay(p, w - n.side_w(), n.lines)
+            let h = f.lay_fast(mut y, p, w - n.side_w(), n.lines)
             f.at[i].base = if y.paras[p.to_u64()].lines.len() > 0 { y.paras[p.to_u64()].lines[0].base + n.pad[0] + n.edge[0] } else { h }
             return h
         }
-        .Trusted => { let p = f.at[i].para; return y.lay(p, std.num.max<f32>(w - n.side_w(), 1.0), 0) }
+        .Trusted => { let p = f.at[i].para; return f.lay_fast(mut y, p, std.num.max<f32>(w - n.side_w(), 1.0), 0) }
         .Icon => { let s = if n.size > 0.0 { n.size } else { ICON }; f.at[i].base = s; return s }
         .Entry => {
             let q = n.field_pad()
