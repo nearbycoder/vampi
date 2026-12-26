@@ -1,0 +1,284 @@
+/// Bounded in-memory conditional HTTP cache (`ETag` / `Last-Modified` -> `304 Not Modified`).
+///
+/// Stores up to [[CACHE_MAX_ENTRIES]] (256) URLs with LRU eviction, keeping each URL's validators
+/// (`etag`, `last_modified`) plus its last response headers and body. When a server answers
+/// `304 Not Modified`, unchanged feeds return immediately without re-parsing JSON/XML and without
+/// burning GitHub API quota; when relative timestamps (`"ago"`) expire, the cached body can be
+/// re-rendered locally from the `304` hit instead of re-downloading the full payload.
+namespace tap
+
+/// Default maximum number of URLs held in a [[ConditionalCache]].
+pub const CACHE_MAX_ENTRIES: u64 = 256
+
+/// Default maximum body bytes cached per URL (matches the 2 MB web body limit).
+pub const CACHE_MAX_ENTRY_BYTES: u64 = 2_097_152
+
+/// One cached HTTP response entry.
+pub struct CachedResponse {
+    url: str,
+    etag: str,
+    last_modified: str,
+    status: i64,
+    head: str,
+    body: str,
+    stored_at_ms: i64,
+}
+
+/// Telemetry counters for a [[ConditionalCache]].
+@derive(Copy)
+pub struct CacheStats {
+    hits: u64 = 0,
+    misses: u64 = 0,
+    not_modified: u64 = 0,
+    evictions: u64 = 0,
+    invalidations: u64 = 0,
+}
+
+priv struct CacheSlot {
+    entry: CachedResponse,
+    last_used: u64,
+}
+
+/// Bounded in-memory LRU conditional-cache table (default cap: 256 URLs).
+pub struct ConditionalCache {
+    priv max_entries: u64 = CACHE_MAX_ENTRIES,
+    priv max_entry_bytes: u64 = CACHE_MAX_ENTRY_BYTES,
+    priv slots: Vec<CacheSlot> = [],
+    priv index: Map<str, u64> = Map.new(),
+    priv tick: u64 = 0,
+    priv stats: CacheStats = CacheStats {},
+}
+
+/// Creates a bounded conditional cache with the default 256-URL cap.
+pub fn ConditionalCache.new() -> ConditionalCache {
+    ConditionalCache {}
+}
+
+/// Creates a bounded conditional cache with custom entry and per-entry body limits.
+pub fn ConditionalCache.with_capacity(max_entries: u64, max_entry_bytes: u64 = CACHE_MAX_ENTRY_BYTES) -> ConditionalCache {
+    ConditionalCache { max_entries, max_entry_bytes }
+}
+
+/// Number of cached URLs currently stored.
+pub fn ConditionalCache.len(c: ConditionalCache) -> u64 { c.slots.len() }
+
+/// Maximum number of URLs this cache will retain before LRU eviction.
+pub fn ConditionalCache.capacity(c: ConditionalCache) -> u64 { c.max_entries }
+
+/// Current cache hit/miss/304/eviction/invalidation counters.
+pub fn ConditionalCache.stats(c: ConditionalCache) -> CacheStats { c.stats }
+
+/// Whether `url` currently has a cached entry.
+pub fn ConditionalCache.contains(c: ConditionalCache, url: str) -> bool { c.index.contains(url) }
+
+/// Inspects `url` without updating LRU recency or hit/miss statistics.
+pub fn ConditionalCache.peek(c: ConditionalCache, url: str) -> Option<CachedResponse> {
+    match c.index.lookup(url) {
+        .Some(idx) => .Some(c.slots[idx].entry.clone()),
+        .None => .None,
+    }
+}
+
+/// Looks up `url`, updating LRU recency and hit/miss counters.
+pub fn ConditionalCache.get(mut c: ConditionalCache, url: str) -> Option<CachedResponse> {
+    match c.index.lookup(url) {
+        .Some(idx) => {
+            c.tick += 1
+            c.slots[idx].last_used = c.tick
+            c.stats.hits += 1
+            .Some(c.slots[idx].entry.clone())
+        }
+        .None => {
+            c.stats.misses += 1
+            .None
+        }
+    }
+}
+
+/// Conditional request headers (`If-None-Match` / `If-Modified-Since`) for `url`, if cached.
+pub fn ConditionalCache.conditional_headers(c: ConditionalCache, url: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if c.index.lookup(url) is .Some(idx) {
+        let e = c.slots[idx].entry.clone()
+        if e.etag != "" { out.push("If-None-Match: ${e.etag}") }
+        if e.last_modified != "" { out.push("If-Modified-Since: ${e.last_modified}") }
+    }
+    out
+}
+
+/// Stores a `2xx` response for `url` if it carries at least one safe validator (`ETag` or
+/// `Last-Modified`), respects `Cache-Control: no-store`, and fits within size bounds.
+///
+/// If the response cannot be cached (no validators, `no-store`, or oversized), any stale cached
+/// entry for `url` is invalidated and `false` is returned.
+pub fn ConditionalCache.store(mut c: ConditionalCache, url: str, status: i64, head: str, body: str, now_ms: i64) -> bool {
+    if c.max_entries == 0 || status < 200 || status >= 300 {
+        let _ = c.invalidate(url)
+        return false
+    }
+    if has_cache_directive(header_in(head, "cache-control"), "no-store") {
+        let _ = c.invalidate(url)
+        return false
+    }
+    if body.len() > c.max_entry_bytes || head.len() > MAX_HEAD {
+        let _ = c.invalidate(url)
+        return false
+    }
+    let etag = header_safe(header_in(head, "etag"))
+    let last_modified = header_safe(header_in(head, "last-modified"))
+    if etag == "" && last_modified == "" {
+        let _ = c.invalidate(url)
+        return false
+    }
+
+    let entry = CachedResponse {
+        url: url.clone(),
+        etag,
+        last_modified,
+        status,
+        head: head.clone(),
+        body: body.clone(),
+        stored_at_ms: now_ms,
+    }
+    c.tick += 1
+    let used = c.tick
+
+    if c.index.lookup(url) is .Some(idx) {
+        c.slots[idx] = CacheSlot { entry, last_used: used }
+        return true
+    }
+
+    if c.slots.len() < c.max_entries {
+        let idx = c.slots.len()
+        c.slots.push(CacheSlot { entry, last_used: used })
+        c.index.insert(url.clone(), idx)
+        return true
+    }
+
+    // Evict the exact least-recently-used slot in-place (slots.len() <= 256).
+    let evict_idx: u64 = 0
+    let oldest = c.slots[0].last_used
+    for i in 1..c.slots.len() {
+        if c.slots[i].last_used < oldest {
+            oldest = c.slots[i].last_used
+            evict_idx = i
+        }
+    }
+    let evicted_url = c.slots[evict_idx].entry.url.clone()
+    let _ = c.index.remove(evicted_url)
+    c.slots[evict_idx] = CacheSlot { entry, last_used: used }
+    c.index.insert(url.clone(), evict_idx)
+    c.stats.evictions += 1
+    true
+}
+
+/// Applies a `304 Not Modified` response to the cached entry for `url`, refreshing validators and
+/// merging fresh headers (e.g. `Cache-Control`, `X-Poll-Interval`, `ETag`, `X-RateLimit-*`) onto
+/// the cached headers without duplicating header lines. Returns the updated [[CachedResponse]].
+pub fn ConditionalCache.apply_not_modified(mut c: ConditionalCache, url: str, reply_head: str, now_ms: i64) -> Option<CachedResponse> {
+    if has_cache_directive(header_in(reply_head, "cache-control"), "no-store") {
+        let _ = c.invalidate(url)
+        return .None
+    }
+    let .Some(idx) = c.index.lookup(url) else {
+        c.stats.misses += 1
+        return .None
+    }
+
+    let prev = c.slots[idx].entry.clone()
+    let fresh_etag = header_safe(header_in(reply_head, "etag"))
+    let fresh_mod = header_safe(header_in(reply_head, "last-modified"))
+    let merged_head = merge_headers(prev.head, reply_head)
+    let updated = CachedResponse {
+        url: prev.url,
+        etag: if fresh_etag != "" { fresh_etag } else { prev.etag },
+        last_modified: if fresh_mod != "" { fresh_mod } else { prev.last_modified },
+        status: prev.status,
+        head: if merged_head.len() <= MAX_HEAD { merged_head } else { prev.head },
+        body: prev.body,
+        stored_at_ms: now_ms,
+    }
+    c.tick += 1
+    c.slots[idx] = CacheSlot { entry: updated.clone(), last_used: c.tick }
+    c.stats.hits += 1
+    c.stats.not_modified += 1
+    .Some(updated)
+}
+
+/// Removes `url` from the cache in O(1) time. Returns `true` if an entry was removed.
+pub fn ConditionalCache.invalidate(mut c: ConditionalCache, url: str) -> bool {
+    let .Some(idx) = c.index.remove(url) else { return false }
+    let last_idx = c.slots.len() - 1
+    if idx != last_idx {
+        let moved = c.slots[last_idx].clone()
+        let moved_url = moved.entry.url.clone()
+        c.slots[idx] = move moved
+        c.index.insert(moved_url, idx)
+    }
+    let _ = try c.slots.pop()
+    c.stats.invalidations += 1
+    true
+}
+
+/// Empties all entries from the cache (preserving telemetry counters).
+pub fn ConditionalCache.clear(mut c: ConditionalCache) {
+    if c.slots.len() > 0 { c.stats.invalidations += c.slots.len() }
+    c.slots = []
+    c.index.clear()
+}
+
+/// Whether `cache_control` contains `directive` as a standalone comma-separated token
+/// (case-insensitive, matching both bare directives like `no-store` and `directive=value`).
+priv fn has_cache_directive(cache_control: str, directive: str) -> bool {
+    if cache_control == "" { return false }
+    for part in cache_control.split(",") {
+        let p = part.trim()
+        if std.text.eq_ignore_ascii_case(p, directive) { return true }
+        if p.len() > directive.len() && p.byte(directive.len()) == '=' && std.text.eq_ignore_ascii_case(p[0..directive.len()], directive) {
+            return true
+        }
+    }
+    false
+}
+
+/// Merges headers from a `304 Not Modified` reply (`fresh_head`) over `cached_head`, keeping the
+/// cached status line and deduplicating header names case-insensitively so repeated 304s never
+/// grow the stored header block.
+priv fn merge_headers(cached_head: str, fresh_head: str) -> str {
+    let out = std.text.Builder.new()
+    let status_line = cached_head[0..cached_head.find("\n") ?? cached_head.len()].trim().clone()
+    out.push_str(if status_line != "" { status_line } else { "HTTP/1.1 200 OK" })
+    out.push_str("\r\n")
+
+    let seen: Set<str> = Set.new()
+    // Fresh 304 headers take precedence.
+    let first_fresh = true
+    for line in fresh_head.lines() {
+        if first_fresh { first_fresh = false; continue }
+        let trimmed = line.trim()
+        if trimmed == "" { continue }
+        let colon = trimmed.find(":") ?? 0
+        if colon == 0 { continue }
+        let key = std.text.ascii_lower_str(trimmed[0..colon].trim().clone())
+        if seen.insert(key) {
+            out.push_str(trimmed)
+            out.push_str("\r\n")
+        }
+    }
+    // Preserve cached headers not overridden by the 304 response.
+    let first_cached = true
+    for line in cached_head.lines() {
+        if first_cached { first_cached = false; continue }
+        let trimmed = line.trim()
+        if trimmed == "" { continue }
+        let colon = trimmed.find(":") ?? 0
+        if colon == 0 { continue }
+        let key = std.text.ascii_lower_str(trimmed[0..colon].trim().clone())
+        if seen.insert(key) {
+            out.push_str(trimmed)
+            out.push_str("\r\n")
+        }
+    }
+    out.push_str("\r\n")
+    out.finish()
+}

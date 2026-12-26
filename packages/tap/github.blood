@@ -2,19 +2,20 @@
 ///
 /// Pull requests and issues come from GraphQL, one point of the hourly 5000 per page of 50. A
 /// smaller first look costs the same point and takes as long, so there is none: the answer is
-/// compared with the last one instead. The rest is REST with an ETag, where "nothing new" is free.
+/// compared with the last one instead. The rest is REST with an ETag and conditional cache, where
+/// `304 Not Modified` costs no API quota.
 namespace tap
 
 priv const PR: str = "id number title url isDraft state reviewDecision additions deletions createdAt updatedAt headRefName author{login} repository{nameWithOwner} totalCommentsCount labels(first:10){nodes{name}} commits(last:1){nodes{commit{statusCheckRollup{state}}}}"
 priv const ISSUE: str = "id number title url state createdAt updatedAt author{login} repository{nameWithOwner} comments{totalCount} labels(first:10){nodes{name}}"
 priv const PAGE: str = "pageInfo{hasNextPage endCursor}"
 
-priv fn fetch_github(source: std.json.Value, old: Memory) -> veins.Got needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+priv fn fetch_github(source: std.json.Value, old: Memory, mut cache: ConditionalCache) -> veins.Got needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
     let what = veins.str_at(source, "github")
     let repo = veins.str_at(source, "repo")
-    if what == "notifications" { return rest(source, old, "notifications?per_page=50")? }
-    if what == "repo_runs" { return rest(source, old, "repos/$repo/actions/runs?per_page=50")? }
-    if what == "repo_releases" { return rest(source, old, "repos/$repo/releases?per_page=30")? }
+    if what == "notifications" { return rest(source, old, "notifications?per_page=50", mut cache)? }
+    if what == "repo_runs" { return rest(source, old, "repos/$repo/actions/runs?per_page=50", mut cache)? }
+    if what == "repo_releases" { return rest(source, old, "repos/$repo/releases?per_page=30", mut cache)? }
     graph(source, old, what, repo)?
 }
 
@@ -51,7 +52,7 @@ priv fn graph(source: std.json.Value, old: Memory, what: str, repo: str) -> vein
         let call = args.clone()
         if after != "" { call.push("--raw-field"); call.push("after=$after") }
         let r = gh(call, look.now)?
-        let list = graph_list(r, repo)?
+        let list = graph_list(r, repo, look.now)?
         let nodes = veins.at(list, "nodes")
         for i in 0..nodes.len() { if nodes.at_view(i) is .Some(n) && n.is_null() { hidden += 1 } }
         for i in veins.github_items(what, repo, nodes, mut look) { items.push(i.clone()) }
@@ -69,7 +70,7 @@ priv fn hidden_note(n: u64) -> str {
 
 /// The list in a GraphQL answer. Items hidden from this sign-in are fine to miss. Any other error
 /// fails the read, since records would be dropped for items GitHub only failed to load.
-priv fn graph_list(r: Reply, repo: str) -> std.json.Value fails { Trouble } {
+priv fn graph_list(r: Reply, repo: str, now: i64) -> std.json.Value fails { Trouble } {
     let v = std.json.Value.parse(r.body) ?? fail Trouble { why: "GitHub sent an answer that could not be read", wait_ms: 2 * veins.MINUTE }
     let data = veins.at(v, "data")
     let list = if data.get_view("repository") is .Some(x) { veins.at(x, "list") } else { veins.at(data, "list") }
@@ -77,7 +78,10 @@ priv fn graph_list(r: Reply, repo: str) -> std.json.Value fails { Trouble } {
     for i in 0..errors.len() {
         let e = match errors.at_view(i) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         let kind = veins.str_at(e, "type")
-        if kind == "RATE_LIMITED" { fail Trouble { why: "GitHub's hourly limit is used up", wait_ms: 15 * veins.MINUTE } }
+        if kind == "RATE_LIMITED" {
+            let rl = parse_rate_limit(r.head, now)
+            fail Trouble { why: "GitHub's hourly limit is used up", wait_ms: rl.wait_ms(15 * veins.MINUTE, veins.MINUTE) }
+        }
         if kind == "NOT_FOUND" && list.is_null() { fail Trouble { why: "GitHub has no repository $repo that you can see", wait_ms: veins.HOUR } }
         if (kind != "FORBIDDEN" && kind != "NOT_FOUND") || list.is_null() {
             fail Trouble { why: "GitHub: ${first_line(veins.str_at(e, "message"))}", wait_ms: 2 * veins.MINUTE }
@@ -87,21 +91,32 @@ priv fn graph_list(r: Reply, repo: str) -> std.json.Value fails { Trouble } {
     list
 }
 
-/// Runs `gh` and returns its answer when it is a success or "not modified".
-priv fn gh(args: Vec<str>, now: i64) -> Reply needs { std.sys.Process } fails { Trouble } {
+/// Runs `gh` and returns its parsed HTTP reply, enforcing bounded response size caps.
+priv fn gh_raw(args: Vec<str>) -> Reply needs { std.sys.Process } fails { Trouble } {
     let said = run("gh", args, 45)?
+    if said.out.len() > MAX_GH_BODY + MAX_HEAD {
+        fail Trouble { why: "GitHub sent more than 4 MB", wait_ms: veins.HOUR }
+    }
     let .Some(r) = parse_reply(said.out) else {
         if said.code == 4 || said.err.contains("gh auth login") { fail Trouble { why: "gh is not signed in; run this in a terminal: gh auth login", wait_ms: 10 * veins.MINUTE } }
         fail Trouble { why: "gh could not reach GitHub: ${first_line(said.err)}", wait_ms: veins.MINUTE }
     }
+    check_reply_size(r, MAX_GH_BODY, "GitHub")?
+    r
+}
+
+/// Runs `gh` and returns its answer when it is a success or "not modified".
+priv fn gh(args: Vec<str>, now: i64) -> Reply needs { std.sys.Process } fails { Trouble } {
+    let r = gh_raw(args)?
     if (r.status >= 200 && r.status < 300) || r.status == 304 { return r }
     fail github_trouble(r, now)
 }
 
 priv fn github_trouble(r: Reply, now: i64) -> Trouble {
     let said = first_line(veins.str_at(std.json.Value.parse(r.body) ?? std.json.Value.Null, "message"))
-    let retry = retry_after(r, now)
-    let spent = header(r, "x-ratelimit-remaining") == "0"
+    let rl = parse_rate_limit(r.head, now)
+    let retry = rl.retry_after_ms ?? 0
+    let spent = match rl.remaining { .Some(n) => n == 0, .None => false }
     if r.status == 401 { return Trouble { why: "GitHub did not accept gh's sign-in; run this in a terminal: gh auth login", wait_ms: 10 * veins.MINUTE } }
     if r.status == 429 || (r.status == 403 && (spent || retry > 0 || said.contains("rate limit"))) {
         let wait = if retry > 0 { retry } else if spent { until_reset(r, now) } else { 2 * veins.MINUTE }
@@ -113,24 +128,49 @@ priv fn github_trouble(r: Reply, now: i64) -> Trouble {
 }
 
 priv fn until_reset(r: Reply, now: i64) -> i64 {
-    std.num.clamp((std.num.parse_i64(header(r, "x-ratelimit-reset")) ?? 0) * 1000 - now, veins.MINUTE, veins.HOUR)
+    let reset_ms = parse_rate_limit_reset_ms(header(r, "x-ratelimit-reset"), now) ?? 0
+    std.num.clamp(reset_ms, veins.MINUTE, veins.HOUR)
 }
 
 /// The wait after a good answer. The last of an hour's allowance is left for the person's own use.
 priv fn calm(r: Reply, now: i64) -> i64 {
-    let left = std.num.parse_i64(header(r, "x-ratelimit-remaining")) ?? 5000
-    let poll = std.num.min(std.num.parse_i64(header(r, "x-poll-interval")) ?? 0, 3600) * 1000
+    let rl = parse_rate_limit(r.head, now)
+    let left = rl.remaining ?? 5000
+    let poll = rl.poll_interval_ms ?? 0
     std.num.max(std.num.max(poll, veins.POLL_MS), if left < 200 { until_reset(r, now) } else { 0 })
 }
 
-priv fn rest(source: std.json.Value, old: Memory, path: str) -> veins.Got needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
+priv fn rest(source: std.json.Value, old: Memory, path: str, mut cache: ConditionalCache) -> veins.Got needs { std.sys.Process, std.sys.Clock } fails { Trouble } {
     let look = veins.Look { now: now_ms(), until: now_ms() + 6 * veins.HOUR }
+    let cache_key = "https://api.github.com/$path"
     let args: Vec<str> = ["api", "--method", "GET", "--hostname", "github.com", "--include"]
-    for h in news_only(old, look.now) { args.push("--header"); args.push(h.clone()) }
+    for h in conditional_headers_for(cache_key, old, look.now, cache) { args.push("--header"); args.push(h.clone()) }
     args.push(path.clone())
-    let r = gh(args, look.now)?
+    let r = gh_raw(args)?
+    if !((r.status >= 200 && r.status < 300) || r.status == 304) {
+        if r.status == 401 || r.status == 403 || r.status == 404 || r.status == 410 {
+            let _ = cache.invalidate(cache_key)
+        }
+        fail github_trouble(r, look.now)
+    }
     let wait_ms = calm(r, look.now)
-    if r.status == 304 { return .Unchanged { state: remember(old, source), wait_ms } }
+    if r.status == 304 {
+        let cached = cache.apply_not_modified(cache_key, r.head, look.now)
+        if old.sum != "" && look.now < old.until {
+            return .Unchanged { state: remember(refresh_memory(old, r), source), wait_ms }
+        }
+        let .Some(entry) = cached else {
+            fail Trouble { why: "GitHub answered 304 with no cached copy", wait_ms: veins.MINUTE }
+        }
+        let merged = Reply { status: entry.status, head: entry.head, body: entry.body }
+        return parse_rest_reply(source, old, merged, mut look, wait_ms)?
+    }
+    let got = parse_rest_reply(source, old, r, mut look, wait_ms)?
+    let _ = cache.store(cache_key, r.status, r.head, r.body, look.now)
+    got
+}
+
+priv fn parse_rest_reply(source: std.json.Value, old: Memory, r: Reply, mut look: veins.Look, wait_ms: i64) -> veins.Got fails { Trouble } {
     let v = std.json.Value.parse(r.body) ?? fail Trouble { why: "GitHub sent an answer that could not be read", wait_ms: 2 * veins.MINUTE }
     let list = if v.is_array() { v } else { veins.at(v, "workflow_runs") }
     if !list.is_array() { fail Trouble { why: "GitHub sent an answer without a list", wait_ms: 2 * veins.MINUTE } }

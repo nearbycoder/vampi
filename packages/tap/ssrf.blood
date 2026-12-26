@@ -1,0 +1,434 @@
+/// Hardened, fast-path SSRF protection for IPv4, IPv6, and hostnames.
+///
+/// Parses IPv4 and IPv6 literals directly from ASCII bytes without heap allocation, covering
+/// loopback, RFC 1918 private networks, link-local, cloud metadata (`169.254.169.254` and
+/// `fd00:ec2::254`), IPv4-mapped/translated/NAT64 IPv6 forms (`::ffff:127.0.0.1`, etc.),
+/// obfuscated numeric IPv4 hostnames (`2130706433`, `0177.0.0.1`, `0x7f000001`, `127.1`),
+/// zone-scoped IPv6 (`fe80::1%eth0`), and RFC 6598 CGNAT (`100.64.0.0/10`).
+namespace tap
+
+/// Policy controlling optional SSRF ranges.
+///
+/// `allow_cgnat`: RFC 6598 Carrier-Grade NAT / shared address space (`100.64.0.0/10`) is
+/// **blocked by default** (`false`) because many cloud, ISP, and overlay networks (e.g. Tailscale)
+/// assign internal services inside `100.64.0.0/10`. Set `allow_cgnat: true` only when an explicit
+/// deployment requires reading from shared-address peers.
+@derive(Copy)
+pub struct SsrfPolicy {
+    allow_cgnat: bool = false,
+}
+
+/// Classification of a parsed IP address for SSRF decisions and diagnostics.
+@derive(Copy)
+pub enum IpBlock {
+    Public
+    Loopback
+    Private
+    LinkLocal
+    Metadata
+    Cgnat
+    Ipv4Mapped
+    Unspecified
+    Multicast
+    Reserved
+    Invalid
+}
+
+/// Short human-readable label for a non-public [[IpBlock]] classification.
+pub fn IpBlock.label(b: IpBlock) -> str {
+    match b {
+        .Public => "public",
+        .Loopback => "loopback",
+        .Private => "private",
+        .LinkLocal => "link-local",
+        .Metadata => "metadata",
+        .Cgnat => "cgnat",
+        .Ipv4Mapped => "ipv4-mapped",
+        .Unspecified => "unspecified",
+        .Multicast => "multicast",
+        .Reserved => "reserved",
+        .Invalid => "invalid",
+    }
+}
+
+/// Whether `b` is allowed on the public internet.
+pub fn IpBlock.is_public(b: IpBlock) -> bool {
+    b is .Public
+}
+
+/// Stack-allocated 128-bit IPv6 address (8 x 16-bit big-endian groups).
+@derive(Copy)
+priv struct Ipv6 {
+    g0: u16 = 0, g1: u16 = 0, g2: u16 = 0, g3: u16 = 0,
+    g4: u16 = 0, g5: u16 = 0, g6: u16 = 0, g7: u16 = 0,
+}
+
+priv fn Ipv6.get(a: Ipv6, i: u64) -> u16 {
+    if i == 0 { a.g0 } else if i == 1 { a.g1 } else if i == 2 { a.g2 } else if i == 3 { a.g3 }
+    else if i == 4 { a.g4 } else if i == 5 { a.g5 } else if i == 6 { a.g6 } else { a.g7 }
+}
+
+priv fn Ipv6.set(mut a: Ipv6, i: u64, v: u16) {
+    if i == 0 { a.g0 = v } else if i == 1 { a.g1 = v } else if i == 2 { a.g2 = v } else if i == 3 { a.g3 = v }
+    else if i == 4 { a.g4 = v } else if i == 5 { a.g5 = v } else if i == 6 { a.g6 = v } else { a.g7 = v }
+}
+
+/// Fast-path numeric parser for canonical dotted-quad IPv4 (`a.b.c.d`) over `s[start..end]`.
+/// Rejects leading zeros (octal ambiguity), values > 255, whitespace, and trailing characters.
+priv fn parse_ipv4_slice(s: str, start: u64, end: u64) -> Option<u32> {
+    if start >= end || end - start > 15 { return .None }
+    let out: u32 = 0
+    let octet: u32 = 0
+    let digits: u64 = 0
+    let parts: u64 = 0
+    let first_zero = false
+    for i in start..end {
+        let b = s.byte(i)
+        if b == '.' {
+            if digits == 0 || parts >= 3 { return .None }
+            out = (out << 8) | octet
+            octet = 0
+            digits = 0
+            first_zero = false
+            parts += 1
+        } else if b >= '0' && b <= '9' {
+            if digits == 0 && b == '0' { first_zero = true }
+            else if first_zero { return .None } // reject octal/leading-zero like 0177.0.0.1
+            if digits >= 3 { return .None }
+            octet = octet * 10 + (b - '0').to_u32()
+            if octet > 255 { return .None }
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if parts != 3 || digits == 0 { return .None }
+    .Some((out << 8) | octet)
+}
+
+/// Fast-path numeric IPv4 parser with zero heap allocations.
+priv fn parse_ipv4_fast(s: str) -> Option<u32> {
+    parse_ipv4_slice(s, 0, s.len())
+}
+
+priv fn hex_val(b: u8) -> i64 {
+    if b >= '0' && b <= '9' { (b - '0').to_i64() }
+    else if b >= 'a' && b <= 'f' { (b - 'a' + 10).to_i64() }
+    else if b >= 'A' && b <= 'F' { (b - 'A' + 10).to_i64() }
+    else { -1 }
+}
+
+/// Fast-path numeric IPv6 parser (handles optional `[...]` brackets, `::` compression, and
+/// embedded dotted-quad IPv4 suffixes such as `::ffff:127.0.0.1` or `64:ff9b::169.254.169.254`).
+/// Rejects zone identifiers (`%...`) so callers classify them explicitly.
+priv fn parse_ipv6_fast(s: str) -> Option<Ipv6> {
+    let start: u64 = 0
+    let end: u64 = s.len()
+    if end >= 2 && s.byte(0) == '[' && s.byte(end - 1) == ']' {
+        start = 1
+        end -= 1
+    }
+    if start >= end || end - start > 45 { return .None }
+    // Zone IDs are never public internet addresses.
+    for i in start..end { if s.byte(i) == '%' { return .None } }
+
+    let raw = Ipv6 {}
+    let count: u64 = 0
+    let has_compress = false
+    let compress_at: u64 = 0
+    let pos = start
+
+    if end - pos >= 2 && s.byte(pos) == ':' && s.byte(pos + 1) == ':' {
+        has_compress = true
+        compress_at = 0
+        pos += 2
+    } else if s.byte(pos) == ':' {
+        return .None
+    }
+
+    while pos < end {
+        if count > 0 && !(has_compress && count == compress_at && pos > start + 1 && s.byte(pos - 1) == ':' && s.byte(pos - 2) == ':') {
+            if s.byte(pos) != ':' { return .None }
+            pos += 1
+            if pos >= end { return .None }
+            if s.byte(pos) == ':' {
+                if has_compress { return .None }
+                has_compress = true
+                compress_at = count
+                pos += 1
+                if pos == end { break }
+                continue
+            }
+        }
+
+        // Look ahead for embedded IPv4 dotted-quad suffix (must extend to `end`).
+        let scan = pos
+        let has_dot = false
+        while scan < end && s.byte(scan) != ':' {
+            if s.byte(scan) == '.' { has_dot = true }
+            scan += 1
+        }
+        if has_dot {
+            if scan != end { return .None }
+            if count + 2 > 8 { return .None }
+            let .Some(v4) = parse_ipv4_slice(s, pos, end) else { return .None }
+            raw.set(count, (v4 >> 16).to_u16())
+            raw.set(count + 1, (v4 & 0xffff).to_u16())
+            count += 2
+            pos = end
+            break
+        }
+
+        // Parse 1..=4 hex digits.
+        let val: u32 = 0
+        let digits: u64 = 0
+        while pos < end && s.byte(pos) != ':' {
+            let hv = hex_val(s.byte(pos))
+            if hv < 0 || digits >= 4 { return .None }
+            val = (val << 4) | hv.to_u32()
+            digits += 1
+            pos += 1
+        }
+        if digits == 0 || count >= 8 { return .None }
+        raw.set(count, val.to_u16())
+        count += 1
+
+        // Handle `::` immediately following a group (e.g. `fe80::` or `2001:db8::1`).
+        if pos + 1 < end && s.byte(pos) == ':' && s.byte(pos + 1) == ':' {
+            if has_compress { return .None }
+            has_compress = true
+            compress_at = count
+            pos += 2
+            if pos == end { break }
+        }
+    }
+
+    if has_compress {
+        if count >= 8 { return .None }
+        let out = Ipv6 {}
+        let zeros = 8 - count
+        for i in 0..compress_at { out.set(i, raw.get(i)) }
+        for i in compress_at..count { out.set(i + zeros, raw.get(i)) }
+        return .Some(out)
+    }
+    if count != 8 { return .None }
+    .Some(raw)
+}
+
+/// Classifies an IPv4 address (`u32` network byte order) against IANA special-purpose ranges.
+priv fn classify_v4(ip: u32, policy: SsrfPolicy) -> IpBlock {
+    // Cloud metadata endpoint (AWS / GCP / Azure / OpenStack IMDS): 169.254.169.254
+    if ip == 0xa9fe_a9fe { return .Metadata }
+    let first = ip >> 24
+    // 0.0.0.0/8 — "this network" / unspecified (RFC 1122)
+    if first == 0 { return .Unspecified }
+    // 127.0.0.0/8 — loopback (RFC 1122)
+    if first == 127 { return .Loopback }
+    // 10.0.0.0/8 — RFC 1918 private
+    if first == 10 { return .Private }
+    // 172.16.0.0/12 — RFC 1918 private
+    if (ip >> 20) == 0xac1 { return .Private }
+    // 192.168.0.0/16 — RFC 1918 private
+    if (ip >> 16) == 0xc0a8 { return .Private }
+    // 169.254.0.0/16 — link-local (RFC 3927)
+    if (ip >> 16) == 0xa9fe { return .LinkLocal }
+    // 100.64.0.0/10 — CGNAT / shared address space (RFC 6598)
+    if (ip >> 22) == 0x191 {
+        return if policy.allow_cgnat { .Public } else { .Cgnat }
+    }
+    // 224.0.0.0/4 — multicast (RFC 5771)
+    if (ip >> 28) == 0xe { return .Multicast }
+    // 240.0.0.0/4 — reserved & limited broadcast 255.255.255.255
+    if ip >= 0xf000_0000 { return .Reserved }
+    // IETF protocol assignments (192.0.0.0/24), TEST-NET-1 (192.0.2.0/24), 6to4 relay (192.88.99.0/24),
+    // benchmarking (198.18.0.0/15), TEST-NET-2 (198.51.100.0/24), TEST-NET-3 (203.0.113.0/24).
+    let top24 = ip >> 8
+    if top24 == 0xc00000 || top24 == 0xc00002 || top24 == 0xc05863
+        || (ip >> 17) == 0x6309 || top24 == 0xc63364 || top24 == 0xcb0071 {
+        return .Reserved
+    }
+    .Public
+}
+
+/// Classifies an IPv6 address against IANA special-purpose ranges, IPv4-mapped/translated/NAT64
+/// prefixes, ULA, link-local, loopback, and AWS IPv6 metadata (`fd00:ec2::254`).
+priv fn classify_v6(a: Ipv6, policy: SsrfPolicy) -> IpBlock {
+    // Unspecified (::) and Loopback (::1)
+    if a.g0 == 0 && a.g1 == 0 && a.g2 == 0 && a.g3 == 0 && a.g4 == 0 && a.g5 == 0 {
+        if a.g6 == 0 && a.g7 == 0 { return .Unspecified }
+        if a.g6 == 0 && a.g7 == 1 { return .Loopback }
+        // Deprecated IPv4-compatible IPv6 (::/96)
+        return .Ipv4Mapped
+    }
+    // IPv4-mapped IPv6 (::ffff:0:0/96): inspect embedded IPv4 for precise diagnostics, and always block.
+    if a.g0 == 0 && a.g1 == 0 && a.g2 == 0 && a.g3 == 0 && a.g4 == 0 && a.g5 == 0xffff {
+        let embedded = (a.g6.to_u32() << 16) | a.g7.to_u32()
+        let inner = classify_v4(embedded, SsrfPolicy { allow_cgnat: false })
+        return match inner {
+            .Public => .Ipv4Mapped,
+            _ => inner,
+        }
+    }
+    // IPv4-translated IPv6 (::ffff:0:0:0/96)
+    if a.g0 == 0 && a.g1 == 0 && a.g2 == 0 && a.g3 == 0 && a.g4 == 0xffff && a.g5 == 0 {
+        return .Ipv4Mapped
+    }
+    // NAT64 well-known prefix (64:ff9b::/96)
+    if a.g0 == 0x0064 && a.g1 == 0xff9b && a.g2 == 0 && a.g3 == 0 && a.g4 == 0 && a.g5 == 0 {
+        let embedded = (a.g6.to_u32() << 16) | a.g7.to_u32()
+        let inner = classify_v4(embedded, policy)
+        return match inner {
+            .Public => .Ipv4Mapped,
+            _ => inner,
+        }
+    }
+    // NAT64 local-use prefix (64:ff9b:1::/48)
+    if a.g0 == 0x0064 && a.g1 == 0xff9b && a.g2 == 0x0001 { return .Reserved }
+    // AWS IMDSv2 IPv6 metadata endpoint (fd00:ec2::254)
+    if a.g0 == 0xfd00 && a.g1 == 0x0ec2 && a.g2 == 0 && a.g3 == 0 && a.g4 == 0 && a.g5 == 0 && a.g6 == 0 && a.g7 == 0x0254 {
+        return .Metadata
+    }
+    // Unique Local Addresses (fc00::/7)
+    if (a.g0 & 0xfe00) == 0xfc00 { return .Private }
+    // Link-Local (fe80::/10)
+    if (a.g0 & 0xffc0) == 0xfe80 { return .LinkLocal }
+    // Multicast (ff00::/8)
+    if (a.g0 & 0xff00) == 0xff00 { return .Multicast }
+    // Only Global Unicast (2000::/3) is eligible for public internet access.
+    if a.g0 < 0x2000 || a.g0 > 0x3fff { return .Reserved }
+    // 6to4 (2002::/16) embeds IPv4
+    if a.g0 == 0x2002 { return .Reserved }
+    // Teredo / IETF protocol assignments (2001::/23) and documentation (2001:db8::/32)
+    if a.g0 == 0x2001 && (a.g1 < 0x0200 || a.g1 == 0x0db8) { return .Reserved }
+    // Documentation prefix (3fff::/20)
+    if a.g0 == 0x3fff && a.g1 < 0x1000 { return .Reserved }
+    .Public
+}
+
+/// Classifies an IPv4 or IPv6 literal string (with optional `[...]` brackets) using fast-path
+/// numeric parsing. Zone-scoped IPv6 addresses (`fe80::1%eth0`) are never considered public.
+pub fn classify_ip(addr: str, policy: SsrfPolicy = SsrfPolicy {}) -> IpBlock {
+    let s = addr.trim()
+    if s.len() == 0 { return .Invalid }
+    if s.contains(":") {
+        // Check zone-scoped IPv6 (e.g. `fe80::1%eth0` or `[fe80::1%25eth0]`).
+        if (try s.find("%")).ok() is .Some(pct) {
+            let start: u64 = if s.byte(0) == '[' { 1 } else { 0 }
+            if pct > start {
+                if parse_ipv6_fast(s[start..pct].clone()) is .Some(v6) {
+                    let kind = classify_v6(v6, policy)
+                    return if kind is .Public { .LinkLocal } else { kind }
+                }
+            }
+            return .Invalid
+        }
+        return match parse_ipv6_fast(s) {
+            .Some(v6) => classify_v6(v6, policy),
+            .None => .Invalid,
+        }
+    }
+    match parse_ipv4_fast(s) {
+        .Some(v4) => classify_v4(v4, policy),
+        .None => .Invalid,
+    }
+}
+
+/// Whether `addr` parses as an ordinary public-internet IPv4 or IPv6 address under `policy`.
+pub fn is_public_ip(addr: str, policy: SsrfPolicy = SsrfPolicy {}) -> bool {
+    classify_ip(addr, policy).is_public()
+}
+
+/// Whether `host` is an IPv4 or IPv6 literal (including bracketed IPv6 or zone-scoped literals).
+priv fn is_ip_literal(host: str) -> bool {
+    if host.len() == 0 { return false }
+    if host.starts_with("[") && host.ends_with("]") { return true }
+    if host.contains(":") { return true }
+    parse_ipv4_fast(host) is .Some(_)
+}
+
+/// Detects obfuscated legacy numeric IPv4 hostnames that bypass standard dotted-quad parsers:
+/// - decimal integer: `2130706433` (`127.0.0.1`)
+/// - hexadecimal: `0x7f000001`, `0x7f.0.0.1`
+/// - octal dotted-quad: `0177.0.0.1`
+/// - shorthand 2/3-part IPv4: `127.1`, `127.0.1`, `169.254.43518`
+///
+/// Standard DNS TLDs cannot be purely numeric or hex-prefixed, so any 1-4 part dot-separated host
+/// whose labels are all numeric/hex integers is rejected as an obfuscated IPv4 literal.
+priv fn is_obfuscated_ipv4_host(host: str) -> bool {
+    let s = strip_trailing_dots(host)
+    if s.len() == 0 || s.contains(":") { return false }
+    let parts: u64 = 0
+    let pos: u64 = 0
+    let end = s.len()
+    while pos < end {
+        let seg_start = pos
+        while pos < end && s.byte(pos) != '.' { pos += 1 }
+        let seg_end = pos
+        if seg_start == seg_end { return false }
+        parts += 1
+        if parts > 4 { return false }
+        if !is_legacy_int_label(s, seg_start, seg_end) { return false }
+        if pos < end && s.byte(pos) == '.' {
+            pos += 1
+            if pos == end { return false }
+        }
+    }
+    parts >= 1 && parts <= 4
+}
+
+priv fn is_legacy_int_label(s: str, start: u64, end: u64) -> bool {
+    let len = end - start
+    if len == 0 { return false }
+    // Hex form: 0x... / 0X...
+    if len >= 3 && s.byte(start) == '0' && (s.byte(start + 1) == 'x' || s.byte(start + 1) == 'X') {
+        for i in (start + 2)..end {
+            if hex_val(s.byte(i)) < 0 { return false }
+        }
+        return true
+    }
+    // Decimal or octal digits only.
+    for i in start..end {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn strip_trailing_dots(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '.' { end -= 1 }
+    s[0..end].clone()
+}
+
+/// Checks a URL host (before DNS resolution) for SSRF issues that could bypass basic URL checks:
+/// non-public IP literals (including IPv4-mapped IPv6, metadata, CGNAT, zone-scoped IPv6),
+/// obfuscated numeric IPv4 hostnames, and private/metadata hostnames (including trailing-dot forms).
+pub fn ssrf_host_problem(host: str, policy: SsrfPolicy = SsrfPolicy {}) -> Option<str> {
+    let trimmed = host.trim()
+    if trimmed.len() == 0 { return .Some("the address has no host") }
+
+    if is_ip_literal(trimmed) {
+        let kind = classify_ip(trimmed, policy)
+        if !kind.is_public() {
+            return .Some("`$trimmed` is a private address (${kind.label()}); only the public web can be read")
+        }
+        return .None
+    }
+
+    if is_obfuscated_ipv4_host(trimmed) {
+        return .Some("`$trimmed` is an obfuscated numeric address; only the public web can be read")
+    }
+
+    let lower = std.text.ascii_lower_str(strip_trailing_dots(trimmed))
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+        || lower == "metadata.goog"
+        || lower == "metadata.google.internal"
+        || lower == "instance-data" {
+        return .Some("`$trimmed` is on a private network; only the public web can be read")
+    }
+    .None
+}
