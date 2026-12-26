@@ -33,11 +33,15 @@ priv fn pin<Msg>(mut v: ui.View<Msg>, anchor: str) {
 }
 
 priv fn align_of(word: str, other: ui.Align) -> ui.Align {
-    if word == "start" { .Start } else if word == "center" { .Center } else if word == "end" { .End } else { other }
+    if word.len() == 0 { return other }
+    let b = word.byte(0)
+    if b == 's' && word == "start" { .Start } else if b == 'c' && word == "center" { .Center } else if b == 'e' && word == "end" { .End } else { other }
 }
 
 priv fn justify_of(word: str) -> ui.Justify {
-    if word == "center" { .Center } else if word == "end" { .End } else if word == "between" { .SpaceBetween } else { .Start }
+    if word.len() == 0 { return .Start }
+    let b = word.byte(0)
+    if b == 'c' && word == "center" { .Center } else if b == 'e' && word == "end" { .End } else if b == 'b' && word == "between" { .SpaceBetween } else { .Start }
 }
 
 priv fn is_box(kind: Kind) -> bool { kind is .Col | .Card | .Scroll | .Stack }
@@ -59,8 +63,9 @@ priv fn faded(k: Look, n: Node, by: f32) -> Option<f32> {
 /// What a box that can be pressed is called when the view does not say: the first words in it.
 priv fn first_words(n: Vec<Node>, i: u64) -> str {
     for j in i + 1..n[i].end {
-        let words = if n[j].label.len() > 0 { n[j].label } else { n[j].text }
-        if words.len() > 0 && !(n[j].kind is .Input) { return words.clone() }
+        if n[j].kind is .Input { continue }
+        if n[j].label.len() > 0 { return n[j].label.clone() }
+        if n[j].text.len() > 0 { return n[j].text.clone() }
     }
     ""
 }
@@ -117,8 +122,9 @@ priv fn least_w(k: Look, n: Vec<Node>, i: u64) -> f32 {
 /// The width node `i` takes in a line of a wrapping row. A small row that stays on one line, such as a
 /// chip, keeps all its words and goes to the next line instead of being squeezed.
 priv fn chip_w(k: Look, n: Vec<Node>, i: u64, room: f32) -> f32 {
-    let least = least_w(k, n, i)
-    if !(n[i].kind is .Row) || !(n[i].wrap is .Some(false)) || n[i].wide || !(n[i].w is .None | .Some(.Hug)) { return least }
+    if !(n[i].kind is .Row) || !(n[i].wrap is .Some(false)) || n[i].wide || !(n[i].w is .None | .Some(.Hug)) {
+        return least_w(k, n, i)
+    }
     let sum = if n[i].pad.specified { n[i].pad.left + n[i].pad.right } else { 0.0 }
     let count: u64 = 0
     loop (j: u64 = i + 1) {
@@ -151,38 +157,44 @@ priv fn natural_w(n: Vec<Node>, i: u64, place: Place) -> ui.Sizing {
 
 /// Opens a box, clickable when the node has actions.
 priv fn open_box(k: Look, node: Node, keep: Store, scrolls: bool, tall: bool, w: ui.Sizing, place: Place, mut v: ui.View<Msg>) -> ui.Group {
-    let card = node.kind is .Card
+    open_box_as(k, node, node.kind, node.h, node.gap, node.justify, keep, scrolls, tall, w, place, mut v)
+}
+
+/// Opens a box with overridden layout kind/height/gap/justify, avoiding cloning the entire `Node`.
+priv fn open_box_as(k: Look, node: Node, kind: Kind, h_opt: Option<ui.Sizing>, gap_opt: Option<f32>, justify: str, keep: Store, scrolls: bool, tall: bool, w: ui.Sizing, place: Place, mut v: ui.View<Msg>) -> ui.Group {
+    let card = kind is .Card
     let live = node.act.len() > 0
     let fill: Option<ui.Color> = if node.bg is .Some(c) { .Some(c) } else if card { k.card.bg } else { .None }
     let edge: Option<ui.Color> = if node.border is .Some(c) { .Some(c) } else if card { k.card.border } else { .None }
     // A pointer or a press lightens what is there. On something as large as the window it would only flicker.
-    let answers = live && !(node.w is .Some(.Fill) && node.h is .Some(.Fill))
-    let hover = brighter(k, fill, 0.05)
-    let down = brighter(k, fill, 0.08)
+    let answers = live && !(node.w is .Some(.Fill) && h_opt is .Some(.Fill))
     let hot = live && node.tag == k.hot
+    let hover_bg: Option<ui.Color> = if hot { .Some(brighter(k, fill, 0.08)) } else if answers { .Some(brighter(k, fill, 0.05)) } else { .None }
+    let pressed_bg: Option<ui.Color> = if answers { .Some(brighter(k, fill, 0.08)) } else { .None }
+    let bg: Option<ui.Color> = if hot { hover_bg } else { fill }
     let style = v.style(ui.Style {
         radius: node.radius ?? (if card { k.card.radius } else if live { k.plain.radius } else { 0.0 })
-        bg: if hot { .Some(down) } else { fill }
+        bg
         border: edge
         border_w: if edge is .Some(_) { 1.0 } else { 0.0 }
-        hover_bg: if hot { .Some(down) } else if answers { .Some(hover) } else { .None }
-        pressed_bg: if answers { .Some(down) } else { .None }
+        hover_bg
+        pressed_bg
         hover_border: if answers && card { .Some(lift(k, edge ?? k.p.line, 0.12)) } else { .None }
         opacity: node.opacity
         clip_children: node.across
     })
     // Sections that share a scroll are as tall as what is in them, whatever they ask for.
-    let high: ui.Sizing = if place.flat && node.h is .Some(.Fill) { .Hug } else { node.h ?? (if tall { .Fill } else { .Hug }) }
+    let high: ui.Sizing = if place.flat && h_opt is .Some(.Fill) { .Hug } else { h_opt ?? (if tall { .Fill } else { .Hug }) }
     let b = ui.Box {
         style, w, h: high, min_w: node.min_w, max_w: node.max_w
-        gap: node.gap ?? k.gap, max_h: node.max_h
-        align: align_of(node.align, if node.kind is .Row && !node.tall { .Center } else { .Start }), justify: justify_of(node.justify)
+        gap: gap_opt ?? k.gap, max_h: node.max_h
+        align: align_of(node.align, if kind is .Row && !node.tall { .Center } else { .Start }), justify: justify_of(justify)
         pad: if node.pad.specified { node.pad } else if card { ui.Insets.xy(k.card.pad, k.card.pad_y) } else { ui.Insets.zero() }
         min_h: std.num.max<f32>(node.min_h, if answers && k.narrow { k.touch } else { 0.0 })
     }
     let g = if scrolls { v.open_scroll(node.key, b) }
-        else if node.kind is .Row { v.open_row(node.key, b) }
-        else if node.kind is .Stack { v.open_stack(node.key, b) }
+        else if kind is .Row { v.open_row(node.key, b) }
+        else if kind is .Stack { v.open_stack(node.key, b) }
         else { v.open_col(node.key, b) }
     if !scrolls {
         press(node, keep, mut v)
@@ -215,22 +227,70 @@ priv fn hugs(k: Look, n: Vec<Node>, i: u64, room: f32) -> (f32, f32) {
         let own = text_room(k, n[i], room)
         return (own, if n[i].lines == 1 { own } else { 0.0 })
     }
-    let soft: f32 = 0.0
     if n[i].kind is .Row && n[i].wrap is .Some(false) {
-        loop (j: u64 = i + 1) {
-            if j >= n[i].end { break }
-            if n[j].kind is .Text && n[j].lines == 1 && (n[j].w is .None | .Some(.Hug)) { soft += text_room(k, n[j], room) }
-            continue(n[j].end)
-        }
+        let (_, own, soft) = measure_hug(k, n, i, room, false)
+        return (own, soft)
     }
-    let own = if soft > 0.0 { chip_w(k, n, i, room) } else { least_w(k, n, i) }
-    (own, std.num.min<f32>(soft, own))
+    let own = least_w(k, n, i)
+    (own, 0.0)
 }
 
+/// Measures `(least, own, soft)` for a `.Hug` child in a single pass, avoiding duplicate subtree walks.
+priv fn measure_hug(k: Look, n: Vec<Node>, i: u64, room: f32, wrap_row: bool) -> (f32, f32, f32) {
+    if n[i].kind is .Text {
+        let tw = k.text_w(n[i].text, k.pt(n[i].size), n[i].face)
+        let least = if n[i].min_w > 0.0 { n[i].min_w } else { std.num.min<f32>(tw, 130.0) }
+        let pad = if n[i].pad.specified { n[i].pad.left + n[i].pad.right } else { 0.0 }
+        let own = std.num.min<f32>(tw + pad, room)
+        return (least, own, if n[i].lines == 1 { own } else { 0.0 })
+    }
+    if n[i].kind is .Row && n[i].wrap is .Some(false) {
+        let is_chip = !n[i].wide && (n[i].w is .None | .Some(.Hug))
+        let pad = if n[i].pad.specified { n[i].pad.left + n[i].pad.right } else { 0.0 }
+        let chip_sum = pad
+        let least_sum = pad
+        let soft: f32 = 0.0
+        let count: u64 = 0
+        loop (j: u64 = i + 1) {
+            if j >= n[i].end { break }
+            if n[j].kind is .Text {
+                let tw = k.text_w(n[j].text, k.pt(n[j].size), n[j].face)
+                if is_chip { chip_sum += tw }
+                least_sum += if n[j].w is .Some(.Fixed { pt }) { pt } else if n[j].min_w > 0.0 { n[j].min_w } else { std.num.min<f32>(tw, 130.0) }
+                if n[j].lines == 1 && (n[j].w is .None | .Some(.Hug)) {
+                    let tpad = if n[j].pad.specified { n[j].pad.left + n[j].pad.right } else { 0.0 }
+                    soft += std.num.min<f32>(tw + tpad, room)
+                }
+            } else {
+                let lw = least_w(k, n, j)
+                if is_chip { chip_sum += lw }
+                least_sum += lw
+            }
+            count += 1
+            continue(n[j].end)
+        }
+        let g = if count > 1 { (count - 1).to_f32() * (n[i].gap ?? k.gap) } else { 0.0 }
+        let lw = if n[i].min_w > 0.0 { n[i].min_w } else { std.num.min<f32>(least_sum + g, 240.0) }
+        let cw = if is_chip {
+            let total = chip_sum + g
+            std.num.min<f32>(if n[i].max_w > 0.0 { std.num.min<f32>(total, n[i].max_w) } else { total }, room)
+        } else { lw }
+        let least = if wrap_row { cw } else { lw }
+        let own = if soft > 0.0 { cw } else { lw }
+        return (least, own, std.num.min<f32>(soft, own))
+    }
+    let lw = least_w(k, n, i)
+    (lw, lw, 0.0)
+}
+
+/// Names a pressable box without an explicit label using the first words inside it, without cloning.
 priv fn name_box(n: Vec<Node>, i: u64, mut v: ui.View<Msg>) {
     if n[i].act.len() == 0 || n[i].label.len() > 0 { return }
-    let words = first_words(n, i)
-    if words.len() > 0 { v.describe(0, words) }
+    for j in i + 1..n[i].end {
+        if n[j].kind is .Input { continue }
+        if n[j].label.len() > 0 { v.describe(0, n[j].label); return }
+        if n[j].text.len() > 0 { v.describe(0, n[j].text); return }
+    }
 }
 
 /// Draws the children of `i` as given: top to bottom, or on top of each other.
@@ -256,23 +316,35 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
     let supple: f32 = 0.0
     let inner_supple: f32 = 0.0
     let loose = n[i].justify.len() > 0 && n[i].justify != "start"
-    loop (j: u64 = i + 1) {
-        if j >= n[i].end { break }
-        if n[j].kind is .Space && n[j].w is .None { loose = true }
-        continue(n[j].end)
+    if !loose {
+        loop (j: u64 = i + 1) {
+            if j >= n[i].end { break }
+            if n[j].kind is .Space && n[j].w is .None { loose = true; break }
+            continue(n[j].end)
+        }
     }
+    let wrap_true = n[i].wrap is .Some(true)
     let inside = Place { row: true, room, loose, flat: place.flat, over: place.over }
     loop (j: u64 = i + 1) {
         if j >= n[i].end { break }
-        let least = if n[i].wrap is .Some(true) { chip_w(k, n, j, room) } else { least_w(k, n, j) }
-        need += least
         count += 1
         if is_box(n[j].kind) { boxes += 1 }
-        match natural_w(n, j, inside) { .Fill => { shares += 1 }, .Fixed { pt } => { fixed += pt }, .Hug => {
-            let (own, soft) = hugs(k, n, j, room)
-            fixed += own
-            if n[j].kind is .Text { supple += soft } else { inner_supple += soft }
-        } }
+        match natural_w(n, j, inside) {
+            .Fill => {
+                need += if wrap_true { chip_w(k, n, j, room) } else { least_w(k, n, j) }
+                shares += 1
+            }
+            .Fixed { pt } => {
+                need += if wrap_true { chip_w(k, n, j, room) } else { least_w(k, n, j) }
+                fixed += pt
+            }
+            .Hug => {
+                let (least, own, soft) = measure_hug(k, n, j, room, wrap_true)
+                need += least
+                fixed += own
+                if n[j].kind is .Text { supple += soft } else { inner_supple += soft }
+            }
+        }
         continue(n[j].end)
     }
     let gaps = if count > 1 { (count - 1).to_f32() * gap } else { 0.0 }
@@ -288,7 +360,8 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         let kept_inside = if inner_supple > 0.0 { 1.0 - std.num.min<f32>((short - first) / inner_supple, 1.0) } else { 1.0 }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
-            let width = if natural_w(n, j, inside) is .Fill { share } else if natural_w(n, j, inside) is .Hug && short > 0.0 {
+            let nw = natural_w(n, j, inside)
+            let width = if nw is .Fill { share } else if short > 0.0 && nw is .Hug {
                 let (own, soft) = hugs(k, n, j, room)
                 if soft > 0.0 { own - soft * (1.0 - (if n[j].kind is .Text { kept } else { kept_inside })) } else { room }
             } else { room }
@@ -298,10 +371,10 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         v.end(move g)
         return
     }
-    if boxes >= 2 && k.narrow && !(n[i].wrap is .Some(true)) {
+    if boxes >= 2 && k.narrow && !wrap_true {
         // Columns side by side become one scroll of sections, so a thumb never meets a scroll in a scroll.
         let scrolls = n[i].tall && !place.flat
-        let g = open_box(k, Node { kind: .Col, h: .None, gap: .Some(std.num.max<f32>(gap, 12.0)), ..n[i] }, keep, scrolls, scrolls, .Fill, place, mut v)
+        let g = open_box_as(k, n[i], .Col, .None, .Some(std.num.max<f32>(gap, 12.0)), n[i].justify, keep, scrolls, scrolls, .Fill, place, mut v)
         if scrolls { pin(mut v, n[i].anchor) } else { name_box(n, i, mut v) }
         loop (j: u64 = i + 1) {
             if j >= n[i].end { break }
@@ -311,12 +384,13 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         v.end(move g)
         return
     }
-    let g = open_box(k, Node { kind: .Col, justify: "", ..n[i] }, keep, false, false, .Fill, place, mut v)
+    let g = open_box_as(k, n[i], .Col, n[i].h, n[i].gap, "", keep, false, false, .Fill, place, mut v)
     name_box(n, i, mut v)
     let j: u64 = i + 1
     let line: u64 = 0
+    let row_justify = justify_of(n[i].justify)
     while j < n[i].end {
-        let r = v.open_row_ix(line, ui.Box { gap, align: .Center, justify: justify_of(n[i].justify) })
+        let r = v.open_row_ix(line, ui.Box { gap, align: .Center, justify: row_justify })
         // What goes on this line, and then what is left for those that fill it.
         let used: f32 = 0.0
         let taken: f32 = 0.0
@@ -333,7 +407,8 @@ priv fn row(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.Sizi
         }
         let share = if fills > 0 { ui.nonneg_f32(room + gap - taken) / fills.to_f32() } else { room }
         while j < end {
-            node(k, n, keep, j, Place { room: if natural_w(n, j, inside) is .Fill { share } else { room }, ..inside }, mut v)
+            let child_room = if fills > 0 && natural_w(n, j, inside) is .Fill { share } else { room }
+            node(k, n, keep, j, Place { room: child_room, ..inside }, mut v)
             j = n[j].end
         }
         v.end(move r)
@@ -359,7 +434,7 @@ priv fn across(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, w: ui.S
     let most = ui.nonneg_f32(whole - room)
     let at = std.num.min<f32>(keep.slide(n[i].anchor), most)
     let tall: ui.Sizing = if n[i].h is .Some(h) { h } else { .Hug }
-    let g = open_box(k, Node { kind: .Row, justify: "end", gap: .Some(0.0), ..n[i] }, keep, false, false, w, place, mut v)
+    let g = open_box_as(k, n[i], .Row, n[i].h, .Some(0.0), "end", keep, false, false, w, place, mut v)
     pin(mut v, n[i].anchor)
     // A row that is too wide keeps its end in place. A child wider by `at` thus moves left by `at`.
     let c = v.open_col("slide", ui.Box { w: .Fixed { pt: room + at }, h: tall })
@@ -418,9 +493,10 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
             let g = open_box(k, n[i], keep, scrolls, tall, w, place, mut v)
             if scrolls { pin(mut v, n[i].anchor) } else { name_box(n, i, mut v) }
             let inside = Place { row: false, room: inner(k, n[i], place.room), flat: place.flat, over: place.over }
-            if scrolls && !(align_of(n[i].align, .Start) is .Start) {
+            let box_align = align_of(n[i].align, .Start)
+            if scrolls && !(box_align is .Start) {
                 // The engine keeps what is in a scroll at its left side. A column in between aligns it.
-                let c = v.open_col("aligned", ui.Box { gap: n[i].gap ?? k.gap, align: align_of(n[i].align, .Start) })
+                let c = v.open_col("aligned", ui.Box { gap: n[i].gap ?? k.gap, align: box_align })
                 children(k, n, keep, i, inside, mut v)
                 v.end(move c)
             } else { children(k, n, keep, i, inside, mut v) }
@@ -436,8 +512,12 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
                 hover_color: if live { .Some(ui.Color.mix_srgb(ink, k.p.text, 0.5)) } else { .None }
                 hover_opacity: faded(k, n[i], if n[i].color is .Some(_) { 1.0 } else { 0.8 }), pressed_opacity: faded(k, n[i], 0.6)
             })
-            let words = if n[i].lines > 0 { cut_to(k, n[i], ui.nonneg_f32(inner(k, n[i], place.room))) } else { n[i].text.clone() }
-            v.text_box(n[i].key, words, w, n[i].h ?? .Hug, style)
+            if n[i].lines > 0 {
+                let words = cut_to(k, n[i], ui.nonneg_f32(inner(k, n[i], place.room)))
+                v.text_box(n[i].key, words, w, n[i].h ?? .Hug, style)
+            } else {
+                v.text_box(n[i].key, n[i].text, w, n[i].h ?? .Hug, style)
+            }
             press(n[i], keep, mut v)
         }
         .Badge => badge(k, n[i], keep, mut v)
@@ -479,33 +559,49 @@ priv fn paint(k: Look, n: Vec<Node>, keep: Store, i: u64, place: Place, mut v: u
     }
 }
 
-/// The words of a text with `lines` that fit in them, with "…" for the rest. The engine has no such cut.
-priv fn cut_to(k: Look, n: Node, room: f32) -> str {
-    // One line has no line breaks, and a wrapped line loses about half a word at its end.
-    let words = if n.lines == 1 { n.text.replace("\n", " ") } else { n.text.clone() }
-    let (pt, lines) = (k.pt(n.size), n.lines.to_f32())
-    let most = if n.lines == 1 { room - 1.0 } else { room * lines - 24.0 * lines }
-    if words.len() == 0 || k.text_w(words, pt, n.face) <= most { return words }
-    let room = most - k.text_w("…", pt, n.face)
-    // Halving finds the cut in a few measurements.
-    let (from, to): (u64, u64) = (0, words.len())
+priv fn cut_words(k: Look, words: str, pt: f32, face: u8, most: f32) -> str {
+    let bytes = std.bytes.of_str(words)
+    if bytes.len() == 0 || k.bytes_w(bytes, 0, bytes.len(), pt, face) <= most { return words.clone() }
+    let limit = most - k.text_w("…", pt, face)
+    // Halving finds the cut in a few zero-allocation byte-slice measurements.
+    let (from, to): (u64, u64) = (0, bytes.len())
     while from + 1 < to {
         let mid = words.floor_char_boundary((from + to) / 2)
         if mid <= from { break }
-        if k.text_w(words[0..mid].clone(), pt, n.face) <= room { from = mid } else { to = mid }
+        if k.bytes_w(bytes, 0, mid, pt, face) <= limit { from = mid } else { to = mid }
     }
     // A sign without words says nothing.
-    if from == 0 { "" } else { "${words[0..from].clone().trim()}…" }
+    if from == 0 { "" } else { "${words[0..from].trim()}…" }
 }
 
-priv fn text_align(word: str) -> ui.TextAlign { if word == "center" { .Center } else if word == "end" { .Right } else { .Left } }
+/// The words of a text with `lines` that fit in them, with "…" for the rest. The engine has no such cut.
+priv fn cut_to(k: Look, n: Node, room: f32) -> str {
+    // One line has no line breaks, and a wrapped line loses about half a word at its end.
+    let (pt, lines) = (k.pt(n.size), n.lines.to_f32())
+    let most = if n.lines == 1 { room - 1.0 } else { room * lines - 24.0 * lines }
+    if n.lines == 1 && n.text.contains("\n") {
+        let flat = n.text.replace("\n", " ")
+        return cut_words(k, flat, pt, n.face, most)
+    }
+    cut_words(k, n.text, pt, n.face, most)
+}
+
+priv fn text_align(word: str) -> ui.TextAlign {
+    if word.len() == 0 { return .Left }
+    let b = word.byte(0)
+    if b == 'c' && word == "center" { .Center } else if b == 'e' && word == "end" { .Right } else { .Left }
+}
 
 /// How large an icon or the logo is: `w`, or a little over the text size it goes with.
 priv fn side_of(k: Look, n: Node) -> f32 {
     if n.w is .Some(.Fixed { pt }) { return std.num.clamp<f32>(pt, 8.0, 512.0) }
     if n.size.len() == 0 { return 16.0 }
-    let points = std.num.parse_f64(n.size) ?? 0.0
-    if points > 0.0 { std.num.clamp<f32>(points.to_f32(), 8.0, 512.0) } else { std.f32.round(k.pt(n.size) * 1.2) }
+    let b0 = n.size.byte(0)
+    if (b0 >= '0' && b0 <= '9') || b0 == '.' || b0 == '+' {
+        let points = std.num.parse_f64(n.size) ?? 0.0
+        if points > 0.0 { return std.num.clamp<f32>(points.to_f32(), 8.0, 512.0) }
+    }
+    std.f32.round(k.pt(n.size) * 1.2)
 }
 
 /// The style of an icon that may be pressed.
@@ -530,23 +626,29 @@ priv fn icon(k: Look, key: str, name: str, side: f32, ink: ui.Color, style: ui.S
 }
 
 priv fn tone(k: Look, name: str) -> ui.Color {
+    if name.len() == 0 { return k.p.muted }
     if name == "accent" { ui.Color.mix_srgb(k.p.accent, k.p.text, 0.4) } else { k.p.named(name) ?? k.p.muted }
 }
 
 priv fn badge(k: Look, n: Node, keep: Store, mut v: ui.View<Msg>) {
     let ink = n.color ?? tone(k, n.sort)
+    let live = n.act.len() > 0
     let style = v.style(ui.Style {
         radius: n.radius ?? 4.0, bg: .Some(n.bg ?? ink.with_alpha(0.12)), color: .Some(ink), opacity: n.opacity
         pad: ui.Insets.xy(8.0, 2.0), font: ui.Font.aligned(k.sizes[0], ui.FACE_MEDIUM, .Center)
-        hover_bg: if n.act.len() > 0 { .Some(ink.with_alpha(if n.tag == k.hot { 0.28 } else { 0.2 })) } else { .None }
-        pressed_bg: if n.act.len() > 0 { .Some(ink.with_alpha(0.28)) } else { .None }
+        hover_bg: if live { .Some(ink.with_alpha(if n.tag == k.hot { 0.28 } else { 0.2 })) } else { .None }
+        pressed_bg: if live { .Some(ink.with_alpha(0.28)) } else { .None }
     })
     v.text_box(n.key, n.text, .Hug, .Hug, style)
     press(n, keep, mut v)
 }
 
 priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) {
-    let skin = if n.sort == "primary" { k.primary } else if n.sort == "quiet" { k.quiet } else if n.sort == "danger" { k.danger } else { k.plain }
+    let skin = if n.sort.len() == 0 { k.plain }
+        else if n.sort == "primary" { k.primary }
+        else if n.sort == "quiet" { k.quiet }
+        else if n.sort == "danger" { k.danger }
+        else { k.plain }
     let bg = n.bg ?? skin.bg ?? ui.Color.clear()
     let solid = bg.a >= 1.0
     let ink = n.color ?? skin.color
@@ -563,7 +665,7 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
         pad: if n.icon.len() > 0 { ui.Insets.xy(if n.text.len() == 0 { 0.0 } else { skin.pad }, 0.0) } else { k.middle(skin.pad, high, skin.size) }, font: ui.Font.aligned(skin.size, skin.face, .Center), opacity: n.opacity
     }
     let copied = k.copied != 0 && k.copied == copy_mark(n.act)
-    let text: str = if copied && n.text.len() > 0 { "Copied" } else { n.text.clone() }
+    let text = if copied && n.text.len() > 0 { "Copied" } else { n.text }
     if n.icon.len() == 0 {
         v.button_box(n.key, text, w, .Fixed { pt: high }, v.style(style), hit(n, keep))
         if n.label.len() > 0 { v.describe(0, n.label) }
@@ -580,9 +682,11 @@ priv fn button(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>)
 }
 
 priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let tall = k.tall()
+    let pt = k.pt(n.size)
     let g = v.open_row(n.key, ui.Box {
-        w, gap: 10.0, align: .Center, min_h: k.tall()
-        style: v.style(ui.Style { radius: k.plain.radius, opacity: n.opacity, pressed_opacity: faded(k, n, 0.6) }), pad: k.middle(0.0, k.tall(), k.pt(n.size))
+        w, gap: 10.0, align: .Center, min_h: tall
+        style: v.style(ui.Style { radius: k.plain.radius, opacity: n.opacity, pressed_opacity: faded(k, n, 0.6) }), pad: k.middle(0.0, tall, pt)
     })
     press(n, keep, mut v)
     let mark = v.style(ui.Style {
@@ -601,7 +705,7 @@ priv fn check(k: Look, n: Node, keep: Store, w: ui.Sizing, mut v: ui.View<Msg>) 
     v.end(move m)
     if n.text.len() > 0 {
         let ink = n.color ?? (if n.on { k.p.muted } else { k.p.text })
-        v.text_box("text", n.text, if w is .Hug { .Hug } else { .Fill }, .Hug, v.style(ui.Style { font: ui.Font.sized(k.pt(n.size), n.face), color: .Some(ink) }))
+        v.text_box("text", n.text, if w is .Hug { .Hug } else { .Fill }, .Hug, v.style(ui.Style { font: ui.Font.sized(pt, n.face), color: .Some(ink) }))
     }
     v.end(move g)
 }
@@ -622,9 +726,11 @@ priv fn busy(k: Look, n: Node, w: ui.Sizing, mut v: ui.View<Msg>) {
     let ink = n.color ?? k.p.accent
     let g = v.open_row(n.key, ui.Box { w: if w is .Fill { .Hug } else { w }, gap: 4.0, h: .Fixed { pt: 12.0 }, align: .Center })
     v.describe(0, if n.label.len() > 0 { n.label } else { "Working" })
+    let lit_style = v.style(ui.Style { corners: .Circle, bg: .Some(ink) })
+    let dim_style = v.style(ui.Style { corners: .Circle, bg: .Some(ink.with_alpha(0.28)) })
+    let active = k.beat % 3
     for i in 0..3 {
-        let lit = k.beat % 3 == i
-        v.rect("d$i", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { corners: .Circle, bg: .Some(if lit { ink } else { ink.with_alpha(0.28) }) }) })
+        v.rect("d$i", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: if active == i { lit_style } else { dim_style } })
     }
     v.end(move g)
 }
@@ -646,34 +752,37 @@ priv fn chart(k: Look, n: Node, w: ui.Sizing, room: f32, mut v: ui.View<Msg>) {
             let grid = ui.canvas.StrokeStyle { width: 1.0, ink: k.p.line }
             c.line(ui.canvas.Pt.new(0.0, tall - 0.5), ui.canvas.Pt.new(wide, tall - 0.5), grid)
             let st = ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }
+            let dot_st = ui.canvas.StrokeStyle { width: 6.0, ink, caps: ui.CAP_ROUND }
             let step = if count > 1 { (wide - 8.0) / (count - 1).to_f32() } else { 0.0 }
+            let prev = ui.canvas.Pt.new(0.0, 0.0)
             for i in 0..count {
                 let y = 4.0 + (tall - 8.0) * (1.0 - ui.clamp01(n.values[i] / top))
                 let at = ui.canvas.Pt.new(4.0 + i.to_f32() * step, y)
-                if i > 0 {
-                    let last = 4.0 + (tall - 8.0) * (1.0 - ui.clamp01(n.values[i - 1] / top))
-                    c.line(ui.canvas.Pt.new(4.0 + (i - 1).to_f32() * step, last), at, st)
-                }
-                if count <= 24 { c.line(at, at, ui.canvas.StrokeStyle { width: 6.0, ink, caps: ui.CAP_ROUND }) }
+                if i > 0 { c.line(prev, at, st) }
+                if count <= 24 { c.line(at, at, dot_st) }
+                prev = at
             }
         }
         if n.labels.len() > 0 {
             let r = v.open_row("labels", ui.Box { justify: .SpaceBetween })
-            for i in 0..n.labels.len() { v.text("l$i", n.labels[i], v.style(ui.Style { font: ui.Font.sized(k.sizes[0], ui.FACE_REGULAR), color: .Some(k.p.muted) })) }
+            let label_style = v.style(ui.Style { font: ui.Font.sized(k.sizes[0], ui.FACE_REGULAR), color: .Some(k.p.muted) })
+            for i in 0..n.labels.len() { v.text("l$i", n.labels[i], label_style) }
             v.end(move r)
         }
     } else {
         let r = v.open_row("bars", ui.Box { gap: if count > 40 { 1.0 } else if count > 14 { 3.0 } else { 8.0 }, align: .End })
+        let bar_radii = ui.CornerRadii { tl: 4.0, tr: 4.0, br: 1.0, bl: 1.0 }
+        let full_style = v.style(ui.Style { radii: .Some(bar_radii), bg: .Some(ink) })
+        let part_style = v.style(ui.Style { radii: .Some(bar_radii), bg: .Some(ui.Color.mix_srgb(ink, k.p.surface, 0.35)) })
+        let label_style = if n.labels.len() > 0 {
+            v.style(ui.Style { font: ui.Font.aligned(k.sizes[0], ui.FACE_REGULAR, .Center), color: .Some(k.p.muted) })
+        } else { ui.StyleId.none() }
         for i in 0..count {
             let c = v.open_col_ix(i, ui.Box { gap: 6.0 })
             let part = ui.clamp01(n.values[i] / top)
             v.spacer("air", .Fill, .Fixed { pt: ui.nonneg_f32((tall - 2.0) * (1.0 - part) - 0.5) })
-            v.rect("bar", ui.Box { h: .Fixed { pt: std.num.max<f32>(2.0, tall * part) }, style: v.style(ui.Style {
-                radii: .Some(ui.CornerRadii { tl: 4.0, tr: 4.0, br: 1.0, bl: 1.0 }), bg: .Some(if part >= 1.0 { ink } else { ui.Color.mix_srgb(ink, k.p.surface, 0.35) })
-            }) })
-            if i < n.labels.len() {
-                v.text_box("label", n.labels[i], .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(k.sizes[0], ui.FACE_REGULAR, .Center), color: .Some(k.p.muted) }))
-            }
+            v.rect("bar", ui.Box { h: .Fixed { pt: std.num.max<f32>(2.0, tall * part) }, style: if part >= 1.0 { full_style } else { part_style } })
+            if i < n.labels.len() { v.text_box("label", n.labels[i], .Fill, .Hug, label_style) }
             v.end(move c)
         }
         v.end(move r)

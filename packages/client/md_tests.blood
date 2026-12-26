@@ -117,3 +117,164 @@ test "a long answer that grows is read only at its end" {
     }
     assert read < 100 * 1300
 }
+
+test "plain-text fast path preserves text without inline markers" {
+    let plain = "The quick brown fox jumps over the lazy dog; hello http world: 100% ok, café — naïve."
+    let sp = spans(plain)
+    assert sp.len() == 1
+    assert sp[0].text == plain && !sp[0].bold && !sp[0].italic && !sp[0].strike && !sp[0].code && sp[0].url == ""
+
+    // Multi-line plain paragraphs, hard breaks, and CRLF stay plain.
+    let blocks = parse("First line\r\nsecond line\r\n\r\nBreak here  \r\nnext\\\r\nlast")
+    assert blocks.len() == 2
+    assert blocks[0].shape is .Para && blocks[0].spans.len() == 1 && blocks[0].spans[0].text == "First line second line"
+    assert blocks[1].shape is .Para && blocks[1].spans.len() == 1 && blocks[1].spans[0].text == "Break here\nnext\nlast"
+
+    // Bare http:// and https:// bypass the fast path and still autolink.
+    let linked = spans("visit http://a.b and https://c.d/e")
+    assert linked.len() == 4
+    assert linked[1].url == "http://a.b" && linked[3].url == "https://c.d/e"
+}
+
+test "complex nested inline formatting" {
+    assert s("**bold *italic ~~strike~~* and [link `x`](https://example.com/a_(b)) end**") == "{B bold }{BI italic }{BIS strike}{B  and }{B link @https://example.com/a_(b)}{BC x@https://example.com/a_(b)}{B  end}"
+    assert s("*em **strong `a*b`** tail*") == "{I em }{BI strong }{BIC a*b}{I  tail}"
+    assert s("**bold _and italic_**, ~~gone **bold**~~, ***triple***") == "{B bold }{BI and italic}, {S gone }{BS bold}, {BI triple}"
+    assert s("**a \\*b\\* c** `` `quoted` ``") == "{B a *b* c} {C `quoted`}"
+    assert s("[hi](https://a.b \"title\") [ok](<https://c.d>) ![pic](https://e.f/i.png)") == "{hi@https://a.b} {ok@https://c.d} {pic@https://e.f/i.png}"
+    assert s("a<br>b<br/>c<br />d <mailto:x@y.z>") == "a\nb\nc\nd {mailto:x@y.z@mailto:x@y.z}"
+    assert s("foo_bar_baz _em_ __strong__") == "foo_bar_baz {I em} {B strong}"
+}
+
+test "fenced code blocks with info strings, nesting, crlf and untab" {
+    let b = parse("```blood{linenos}\nfn main() {\n\treturn\n}\n```\n\n~~~rust:main.rs\nlet x = 1;\n~~~\n\n```\n```\n\n```\r\nline1\r\nline2\r\n```\n\n```this_language_name_is_way_too_long_to_keep\nbody\n```")
+    assert b.len() == 5
+    assert b[0].shape is .Code && b[0].lang == "blood" && b[0].code == "fn main() {\n\treturn\n}"
+    assert b[1].shape is .Code && b[1].lang == "rust" && b[1].code == "let x = 1;"
+    assert b[2].shape is .Code && b[2].lang == "" && b[2].code == ""
+    assert b[3].shape is .Code && b[3].code == "line1\nline2"
+    assert b[4].shape is .Code && b[4].lang == "" && b[4].code == "body"
+
+    // Quoted code block and untab/extent helpers.
+    let q = parse("> ```py\n> def f():\n>   pass\n> ```")
+    assert q.len() == 1 && q[0].shape is .Code && q[0].quote == 1 && q[0].lang == "py" && q[0].code == "def f():\n  pass"
+    assert untab("a\tb\n\tc") == "a   b\n    c"
+    assert extent("a\tb\n123456") == (2, 6)
+}
+
+test "task lists handle checkboxes, nesting, crlf and non-tasks" {
+    let b = parse("- [ ] open\n- [x] done lower\n- [X] done upper\n  * [ ] child\n  + [x]\ttabbed\n- [ ]\r\n- [x]\r\n- [y] not a task\n- [x]nospace")
+    assert b.len() == 9
+    assert b[0].shape is .Item && b[0].done == .Some(false) && b[0].mark == "" && words(b[0].spans) == "open"
+    assert b[1].done == .Some(true) && b[1].mark == "" && words(b[1].spans) == "done lower"
+    assert b[2].done == .Some(true) && b[2].mark == "" && words(b[2].spans) == "done upper"
+    assert b[3].deep == 1 && b[3].done == .Some(false) && words(b[3].spans) == "child"
+    assert b[4].deep == 1 && b[4].done == .Some(true) && words(b[4].spans) == "tabbed"
+    assert b[5].done == .Some(false) && b[5].spans.len() == 0
+    assert b[6].done == .Some(true) && b[6].spans.len() == 0
+    assert b[7].done is .None && b[7].mark == "•" && words(b[7].spans) == "[y] not a task"
+    assert b[8].done is .None && b[8].mark == "•" && words(b[8].spans) == "[x]nospace"
+    assert half("- [") == "p x / i0 • " && half("- [x") == "p x / i0 • "
+}
+
+test "tables handle alignments, escapes, code pipes and reject bad separators" {
+    let b = parse("| Left | Center | Right | Plain |\n| :--- | :---: | ---: | --- |\n| **a** | `x|y` | 1 \\| 2 | <br> |\n| short |\n| 1 | 2 | 3 | 4 | extra |")
+    assert b.len() == 1 && b[0].shape is .Table
+    assert b[0].columns() == 4
+    assert b[0].sides == [.Left, .Middle, .Right, .Left]
+    assert b[0].cells.len() == 16
+    assert words(b[0].cells[4]) == "{B a}"
+    assert words(b[0].cells[5]) == "{C x|y}"
+    assert words(b[0].cells[6]) == "1 | 2"
+    assert words(b[0].cells[7]) == "\n"
+    assert words(b[0].cells[8]) == "short" && b[0].cells[9].len() == 0 && b[0].cells[11].len() == 0
+    assert words(b[0].cells[15]) == "4"
+
+    // Single-column pipe table works.
+    let one = parse("| Solo |\n|:---:|\n| ok |")
+    assert one.len() == 1 && one[0].shape is .Table && one[0].sides == [.Middle] && words(one[0].cells[1]) == "ok"
+
+    // Invalid separators (colon without dash, empty cell, no pipe) stay paragraphs.
+    let bad1 = parse("| a | b |\n| : | --- |")
+    assert bad1.len() == 1 && bad1[0].shape is .Para
+    let bad2 = parse("| a | b |\n| :: | --- |")
+    assert bad2.len() == 1 && bad2[0].shape is .Para
+    let bad3 = parse("| a | b |\n| --- | |")
+    assert bad3.len() == 1 && bad3[0].shape is .Para
+}
+
+priv fn repeat_str(unit: str, count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(unit.len() * count)
+    for _ in 0..count { out.push_str_range(unit, 0, unit.len()) }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+test "adversarial 5000-char unclosed delimiters stay strictly linear" {
+    // 1. 5,100 chars of unclosed `*a ` emphasis openers.
+    let stars = repeat_str("*a ", 1700)
+    let sp_stars = spans(stars)
+    assert sp_stars.len() == 1 && sp_stars[0].text.len() == stars.len()
+
+    // 2. 5,500 chars of unclosed `**`, `_`, and `~~` openers.
+    let mixed_em = repeat_str("**a _b ~~c ", 500)
+    let sp_mixed_em = spans(mixed_em)
+    assert sp_mixed_em.len() == 1 && sp_mixed_em[0].text.len() == mixed_em.len()
+
+    // 3. 5,000 unclosed `[` and 5,000 nested `[...]` without `(`.
+    let open_brackets = repeat_str("[", 5000)
+    let sp_ob = spans(open_brackets)
+    assert sp_ob.len() == 1 && sp_ob[0].text.len() == 5000
+
+    let nested_brackets = "${repeat_str("[", 2500)}${repeat_str("]", 2500)}"
+    let sp_nb = spans(nested_brackets)
+    assert sp_nb.len() == 1 && sp_nb[0].text.len() == 5000
+
+    // 4. 5,400 chars of unclosed `[a](b ` and with a single trailing `)`.
+    let unclosed_links = repeat_str("[a](b ", 900)
+    let sp_ul = spans(unclosed_links)
+    assert sp_ul.len() == 1 && sp_ul[0].text.len() == unclosed_links.len()
+
+    let one_close_link = "${repeat_str("[a](b ", 900)})"
+    let sp_ocl = spans(one_close_link)
+    assert sp_ocl.len() == 1 && sp_ocl[0].text.ends_with("a")
+
+    // 5. >5,000 chars of distinct unclosed backtick run lengths (` `` ``` ```` ...).
+    let tick_buf = std.bytes.Bytes.with_capacity(5600)
+    for k in 1u64..105 {
+        for _ in 0..k { tick_buf.push_byte('`') }
+        tick_buf.push_byte('a')
+    }
+    let ticks = std.bytes.Bytes.into_str_lossy(move tick_buf)
+    assert ticks.len() > 5000
+    let sp_ticks = spans(ticks)
+    assert sp_ticks.len() == 1 && sp_ticks[0].text.len() == ticks.len()
+
+    // 6. >5,000 chars of unclosed `<` with trailing `>` (both plain tags and bare URLs).
+    let open_lt = "${repeat_str("<a ", 1700)}>"
+    let sp_lt = spans(open_lt)
+    assert sp_lt.len() == 1 && sp_lt[0].text.len() == open_lt.len()
+
+    let open_lt_url = "${repeat_str("<http://a ", 500)}>"
+    let sp_lt_url = spans(open_lt_url)
+    assert sp_lt_url.len() == 1001 && sp_lt_url[1].url == "http://a"
+
+    // 7. >5,000 chars of interleaved unclosed `*`, `[`, `(`, `_`, `~`, `` ` ``, `<`.
+    let chaos = repeat_str("*a [b](c _d ~~e `f <g ", 230)
+    assert chaos.len() > 5000
+    let blocks = parse(chaos)
+    assert blocks.len() == 1 && blocks[0].shape is .Para && blocks[0].spans.len() >= 1
+
+    // 8. Streaming `Doc.grow` (open = true) on >5,000 chars of unclosed delimiters.
+    let d = Doc.read("lead")
+    let _ = d.grow("lead\n\n${repeat_str("*! [x](y ", 560)}")
+    assert d.blocks.len() == 2 && d.blocks[1].shape is .Para
+
+    // 9. Deeply nested links with non-http targets and 1,000 hard line breaks.
+    let deep_links = "${repeat_str("[ ", 150)}[a](x)${repeat_str(" ](x)", 150)}"
+    let sp_dl = spans(deep_links)
+    assert sp_dl.len() >= 1
+
+    let hard_breaks = repeat_str("line  \n", 1000)
+    let hb_blocks = parse(hard_breaks)
+    assert hb_blocks.len() == 1 && hb_blocks[0].shape is .Para && hb_blocks[0].spans.len() == 1
+}
