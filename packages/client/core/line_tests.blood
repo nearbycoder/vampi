@@ -1,0 +1,83 @@
+/// Tests for O(1)-cursor SSE stream buffering and compaction in `line.blood`.
+namespace vampi_client.core
+
+priv fn open_test_line() -> (Line, Desk) {
+    let d = Desk { now: 1000.0 }
+    let l = Line.of(Home { id: "e1", name: "Lab", url: "http://127.0.0.1:1897", token: "tk", client: "c1" }, true)
+    l.phase = .Opening
+    l.opened(1000.0)
+    (l, d)
+}
+
+test "SSE stream cursor delivers 500 chunked frames with O(1) compaction" {
+    let (l, d) = open_test_line()
+    let told: Vec<Told> = []
+    // Feed 500 frames where every intermediate chunk leaves an unread partial prefix of the next frame
+    // so `l.rest` never drains early and `l.rest_at` crosses 4096 bytes and compacts repeatedly.
+    let saw_cursor_nonzero = false
+    let compactions: u64 = 0
+    let prev_rest_at: u64 = 0
+    let carry = std.bytes.Bytes.new()
+    for idx in 1..501u64 {
+        let frame = "event: news\nid: $idx\ndata: {\"seq\":$idx,\"pad\":\"abcdefghij\"}\n\n"
+        let fb = std.bytes.of_str(frame).view_of()
+        let split: u64 = if idx < 500 { 11 + (idx % 17) } else { fb.len() }
+        if carry.len() > 0 {
+            let chunk = std.bytes.Bytes.with_capacity(carry.len() + split)
+            chunk.push_bytes(carry.view_of())
+            chunk.push_bytes(fb[0..split])
+            l.heard(chunk.view_of(), 1000.0 + idx.to_f64(), mut told, mut d)
+        } else {
+            l.heard(fb[0..split], 1000.0 + idx.to_f64(), mut told, mut d)
+        }
+        if l.rest_at > 0 { saw_cursor_nonzero = true }
+        if prev_rest_at > 0 && l.rest_at == 0 && l.rest.len() > 0 { compactions += 1 }
+        prev_rest_at = l.rest_at
+        carry.clear()
+        if split < fb.len() { carry.push_bytes(fb[split..fb.len()]) }
+    }
+    if carry.len() > 0 {
+        l.heard(carry.view_of(), 2000.0, mut told, mut d)
+    }
+    assert saw_cursor_nonzero
+    assert compactions >= 5
+    assert l.rest.len() == 0 && l.rest_at == 0
+    assert l.last == "500"
+    assert told.len() == 500
+    for idx in 0..500u64 {
+        let want = "{\"seq\":${idx + 1},\"pad\":\"abcdefghij\"}"
+        match told[idx] {
+            .News { body } => assert body == want,
+            _ => assert false,
+        }
+    }
+}
+
+test "SSE stream cursor handles split \\n\\n boundary, delayed compaction, and clean reset" {
+    let (l, d) = open_test_line()
+    let told: Vec<Told> = []
+    // Split right between the two newlines of the frame separator, with a trailing partial byte.
+    l.heard(std.bytes.of_str("event: news\nid: 1\ndata: {\"a\":1}\n").view_of(), 1010.0, mut told, mut d)
+    assert told.len() == 0 && l.rest_at == 0 && l.rest.len() > 0
+    l.heard(std.bytes.of_str("\nevent: news\nid: 2\n").view_of(), 1020.0, mut told, mut d)
+    assert told.len() == 1
+    // Still below 4096 bytes with unread tail -> cursor advances without compacting.
+    assert l.rest_at > 0 && l.rest_at < 4096 && l.rest.len() > l.rest_at
+    // Complete the second frame cleanly -> drained resets both buffer and cursor to 0.
+    l.heard(std.bytes.of_str("data: {\"a\":2}\n\n").view_of(), 1030.0, mut told, mut d)
+    assert told.len() == 2 && l.rest.len() == 0 && l.rest_at == 0 && l.last == "2"
+
+    // Large completed frame (>4096 bytes) followed by small unread tail triggers compaction immediately.
+    let big_pad = std.bytes.Bytes.with_capacity(4200)
+    for _ in 0..4200u64 { big_pad.push_byte('x') }
+    let pad_str = big_pad.to_str() ?? ""
+    let chunk = "event: news\nid: 3\ndata: {\"p\":\"$pad_str\"}\n\nevent: news\n"
+    l.heard(std.bytes.of_str(chunk).view_of(), 1040.0, mut told, mut d)
+    assert told.len() == 3
+    // Compacted so rest_at is 0 and only the unread 12-byte tail ("event: news\n") remains.
+    assert l.rest_at == 0 && l.rest.len() == 12
+
+    // A `bye` event or `shut` clears both rest and rest_at cleanly.
+    l.shut(mut d)
+    assert l.rest.len() == 0 && l.rest_at == 0
+}

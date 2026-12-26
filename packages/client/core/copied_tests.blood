@@ -1,0 +1,93 @@
+/// Round-trip, marker-escaping, CRLF/BOM, and corruption-detection tests for `copied.blood`.
+namespace vampi_client.core
+
+priv fn build_large_source(prefix: str, lines: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(lines * 64 + prefix.len() + 128)
+    out.push_str(prefix)
+    for i in 0..lines {
+        out.push_str("  const row_")
+        out.push_u64(i)
+        out.push_str(" = \"payload-")
+        out.push_u64(i)
+        out.push_str("-abcdefghijklmnopqrstuvwxyz\"\n")
+    }
+    out.push_str("  return <Col />\n}\n")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+test "large multi-module bundle round-trips cleanly with marker escaping and CRLF/BOM" {
+    let page_src = build_large_source("export const page = { title: 'Big   Board' }\n//@ page spoof\n//@ end 0123456789abcdef\nexport default function Board() {\n", 800)
+    let style_src = build_large_source("export const style = { title: 'Warm\tPaper' }\nexport default function Paper() {\n", 600)
+    let part_src = build_large_source("export function widget() {\r\n//@ part fake-nested\r\n", 500)
+    let modules: Vec<Carried> = [
+        Carried { kind: "page", id: "big-board", source: page_src },
+        Carried { kind: "style", id: "warm-paper", source: style_src },
+        Carried { kind: "part", id: "helper-widget", source: part_src },
+    ]
+
+    let bundle = copy_of(modules)
+    assert bundle.len() > 100_000
+    assert bundle.starts_with("// vampi 1 · Big Board, in Warm Paper\n")
+    assert !bundle.contains("\r")
+    assert bundle.contains("\n //@ page spoof\n")
+    assert bundle.contains("\n //@ end 0123456789abcdef\n")
+    assert bundle.contains("\n //@ part fake-nested\n")
+
+    // Parse LF bundle directly.
+    let .Some(parsed) = copied(bundle) else { assert false; return }
+    assert parsed.why == ""
+    assert parsed.title == "Big Board, in Warm Paper"
+    assert parsed.modules.len() == 3
+    assert parsed.modules[0].kind == "page" && parsed.modules[0].id == "big-board"
+    assert parsed.modules[1].kind == "style" && parsed.modules[1].id == "warm-paper"
+    assert parsed.modules[2].kind == "part" && parsed.modules[2].id == "helper-widget"
+    assert parsed.modules[0].source.contains("row_799")
+    assert parsed.modules[1].source.contains("row_599")
+    assert parsed.modules[2].source.contains("row_499")
+
+    // Parse with UTF-8 BOM + CRLF line endings.
+    let crlf_bom = "\u{FEFF}${bundle.replace("\n", "\r\n")}"
+    let .Some(from_crlf) = copied(crlf_bom) else { assert false; return }
+    assert from_crlf.why == "" && from_crlf.modules.len() == 3
+    assert from_crlf.modules[0].source == parsed.modules[0].source
+    assert from_crlf.modules[2].source == parsed.modules[2].source
+}
+
+test "bundle codec detects corruption, truncation, newer versions, and invalid module names" {
+    let modules: Vec<Carried> = [
+        Carried { kind: "page", id: "alpha", source: "export const page = { title: 'Alpha' }\nexport default function A() { return <Text>ok</Text> }\n" },
+        Carried { kind: "part", id: "beta", source: "export const value = 42\n" },
+    ]
+    let bundle = copy_of(modules)
+
+    // Flip one byte in the payload -> damaged checksum.
+    let flipped = bundle.replace("value = 42", "value = 43")
+    let .Some(damaged) = copied(flipped) else { assert false; return }
+    assert damaged.why == "damaged"
+
+    // Corrupt checksum hex -> damaged.
+    let bad_sum = "${bundle[0..bundle.len() - 2]}0\n"
+    if bad_sum == bundle { bad_sum = "${bundle[0..bundle.len() - 2]}1\n" }
+    let .Some(damaged_sum) = copied(bad_sum) else { assert false; return }
+    assert damaged_sum.why == "damaged"
+
+    // Truncated before `//@ end` -> cut.
+    let .Some(cut1) = copied(bundle[0..bundle.len() - 25]) else { assert false; return }
+    assert cut1.why == "cut"
+
+    // Shortened end sum -> cut.
+    let .Some(cut2) = copied("${bundle[0..bundle.len() - 10]}\n") else { assert false; return }
+    assert cut2.why == "cut"
+
+    // Newer version -> newer.
+    let .Some(newer) = copied(bundle.replace("// vampi 1 ", "// vampi 2 ")) else { assert false; return }
+    assert newer.why == "newer"
+
+    // Duplicate module path -> names.
+    let dup = copy_of([
+        Carried { kind: "part", id: "same", source: "export const a = 1\n" },
+        Carried { kind: "part", id: "same", source: "export const b = 2\n" },
+    ])
+    let .Some(bad_names) = copied(dup) else { assert false; return }
+    assert bad_names.why == "names"
+}

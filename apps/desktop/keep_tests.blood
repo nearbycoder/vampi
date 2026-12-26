@@ -106,3 +106,42 @@ test "each system keeps settings where its users expect them" {
         assert config_dir(.Windows) == .Some("/elsewhere")
     }
 }
+
+test "atomic .tmp writes skip redundant disk writes when content is unchanged" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-atomic")?
+        defer tmp.close_quiet()
+        make_place(tmp.path())?
+        let path = std.path.join(std.path.join(tmp.path(), "keep"), "state.e1")
+
+        // First write creates file atomically via .tmp + rename with 0600 permissions and no leftover .tmp.
+        assert write_private_if_changed(path, "{\"v\":1}")?
+        assert !std.sys.Fs.exists("$path.tmp")?
+        let st1 = std.sys.Fs.stat(path)?
+        assert st1.mode & 511 == 384
+
+        // Identical content skips disk write entirely (returns false, inode unchanged).
+        assert !write_private_if_changed(path, "{\"v\":1}")?
+        let st2 = std.sys.Fs.stat(path)?
+        assert st2.inode == st1.inode && st2.len == st1.len
+
+        // Updated content atomically replaces the file via .tmp + rename.
+        assert write_private_if_changed(path, "{\"v\":2}")?
+        assert !std.sys.Fs.exists("$path.tmp")?
+        assert std.sys.Fs.read_text(path)? == "{\"v\":2}"
+
+        // run_keeper caches digests in memory, persists changes, and deletes on empty text.
+        let ch = std.sync.Channel.unbounded<Kept>()
+        let _ = ch.try_send(Kept { name: "state.e2", text: "{\"n\":10}" })
+        let _ = ch.try_send(Kept { name: "state.e2", text: "{\"n\":10}" })
+        let _ = ch.try_send(Kept { name: "state.e2", text: "{\"n\":11}" })
+        let _ = ch.try_send(Kept { name: "state.del", text: "temp" })
+        let _ = ch.try_send(Kept { name: "state.del", text: "" })
+        ch.close()
+        run_keeper(tmp.path(), ch)
+        ch.release()
+        assert std.sys.Fs.read_text(std.path.join(std.path.join(tmp.path(), "keep"), "state.e2"))? == "{\"n\":11}"
+        assert !std.sys.Fs.exists(std.path.join(std.path.join(tmp.path(), "keep"), "state.del"))?
+    }
+}
+

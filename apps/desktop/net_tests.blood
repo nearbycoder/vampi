@@ -30,6 +30,16 @@ priv fn answer_one(peer: std.os.Fd, fake: std.sync.Mutex<Fake>, done: std.sync.W
     let request = read_request(peer)?
     let (live, drop) = fake.with { mut f => f.seen.push(request.clone()); (f.live, f.drop) }
     if request.starts_with("GET /away ") { std.sys.Net.send(peer, "HTTP/1.1 302 X\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?; return }
+    if request.starts_with("GET /dot.png ") {
+        let raw = in_address(DOT)
+        std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${raw.len()}\r\nConnection: close\r\n\r\n")?
+        std.sys.Net.send(peer, raw.view_of())?
+        return
+    }
+    if request.starts_with("GET /huge.png ") {
+        std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 999999999\r\nConnection: close\r\n\r\n")?
+        return
+    }
     if !request.starts_with("GET /api/live") { reply(peer, if request.contains("refuse") { 400 } else { 200 }, "{\"asked\":true}")?; return }
     if live != 200 { reply(peer, live, "{}")?; return }
     std.sys.Net.send(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: news\nid: 7\ndata: {}\n\n")?
@@ -184,3 +194,33 @@ test "a picture in a page is made beside the window, and a page gets them from i
     for src in ["//evil.test/a.png", "https://evil.test/a.png", "http://home:12/a.png", "http://home:1@evil.test/a.png", "file:///etc/passwd", "a.png", ""] { assert photo_url(src, "http://home:1") == "" }
     assert photo_url("http://evil.test/", "") == ""
 }
+
+test "network reuses fetch scratch buffer, pre-sizes from Content-Length, and sets standard headers" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks, http.TlsNone, http.LiteralLookup, Quiet } {
+        with_fake(Fake {}) { fake, url, jobs, news =>
+            // Live stream carries Accept: text/event-stream and Cache-Control: no-cache.
+            let _ = jobs.try_send(.Listen { line: 9, url: "$url/api/live?client=c", token: "tok9" })
+            assert told(news) == "opened 9"
+            assert told(news).starts_with("heard 9 ")
+            assert count(fake, "text/event-stream") == 1 && count(fake, "no-cache") == 1
+
+            // JSON API call carries Accept: application/json and Authorization Bearer.
+            let _ = jobs.try_send(.Send { n: 10, url: "$url/api/act", token: "tok9", body: "{\"steps\":[]}" })
+            assert told(news) == "answered 10 200 {\"asked\":true}"
+            assert count(fake, "application/json") >= 1
+
+            // Sequential HTTP photo fetches reuse worker scratch buffer and decode PNG cleanly.
+            let _ = jobs.try_send(.Fetch { src: "/dot.png", url: "$url/dot.png" })
+            assert told(news) == "photo 8 2x2"
+            let _ = jobs.try_send(.Fetch { src: "/dot.png", url: "$url/dot.png" })
+            assert told(news) == "photo 8 2x2"
+
+            // Oversized Content-Length (> PHOTO_FILE) is rejected immediately without buffering.
+            let _ = jobs.try_send(.Fetch { src: "/huge.png", url: "$url/huge.png" })
+            assert told(news) == "photo 9 0x0"
+
+            let _ = jobs.try_send(.Hush { line: 9 })
+        }?
+    }
+}
+

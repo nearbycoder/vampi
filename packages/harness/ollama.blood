@@ -5,6 +5,21 @@ namespace harness
 
 priv const OLLAMA_DEFAULT_HOST: str = "http://127.0.0.1:11434"
 priv const MAX_LOCAL_ROUNDS: u64 = 16
+/// Maximum bytes kept for one local harness tool output or tool input passed back to the model.
+priv const MAX_TOOL_OUTPUT_BYTES: u64 = 65_536
+/// Maximum bytes buffered for one streaming NDJSON/SSE line from a local model or CLI.
+priv const MAX_STREAM_LINE_BYTES: u64 = 524_288
+/// Maximum bytes of generated assistant text accepted in one streaming round before failing cleanly.
+priv const MAX_STREAM_TEXT_BYTES: u64 = 524_288
+/// Maximum bytes of accumulated streamed tool-call arguments in one round.
+priv const MAX_TOOL_ARGS_BYTES: u64 = 131_072
+/// Maximum bytes buffered from one local MCP RPC response.
+priv const MAX_MCP_RESPONSE_BYTES: u64 = 262_144
+/// Idle timeout between streaming chunks from a local model server (120 seconds).
+priv const LOCAL_IDLE_TIMEOUT_NS: u64 = 120_000_000_000
+/// Maximum wall-clock duration for a single local MCP tool RPC (65 seconds).
+priv const MCP_RPC_TIMEOUT_NS: u64 = 65_000_000_000
+priv const MAX_DIAG_BYTES: u64 = 1024
 
 /// A tool call emitted by a local model that needs execution via Vampi's MCP server.
 priv struct PendingCall { id: str, name: str, args: str }
@@ -95,14 +110,21 @@ priv fn ollama_request_body(model: str, messages: Vec<std.json.Value>, tools: Ve
 priv fn ollama_line(mut o: Ollama, line: str) -> Vec<Event> {
     let out: Vec<Event> = []
     if o.turn.end is .Some(_) { return out }
+    if line.len() > MAX_STREAM_LINE_BYTES {
+        let msg = "Ollama stream line exceeded ${MAX_STREAM_LINE_BYTES} byte limit"
+        o.turn.error = msg.clone()
+        o.turn.end = .Some(.Failed { message: msg })
+        return out
+    }
     let trimmed = line.trim()
     if trimmed.is_empty() { return out }
     let v = std.json.Value.parse(trimmed) ?? std.json.Value.Null
     if !v.is_object() { return out }
     let err = text(v, "error")
     if !err.is_empty() {
-        o.turn.error = err.clone()
-        o.turn.end = .Some(.Failed { message: err })
+        let diag = clip_diag(err)
+        o.turn.error = diag.clone()
+        o.turn.end = .Some(.Failed { message: diag })
         return out
     }
     let msg = field(v, "message")
@@ -110,6 +132,19 @@ priv fn ollama_line(mut o: Ollama, line: str) -> Vec<Event> {
     if !thinking.is_empty() { think(thinking, mut out) }
     let content = text(msg, "content")
     if !content.is_empty() {
+        if o.text_buf.len() + content.len() > MAX_STREAM_TEXT_BYTES {
+            let room = if o.text_buf.len() < MAX_STREAM_TEXT_BYTES { MAX_STREAM_TEXT_BYTES - o.text_buf.len() } else { 0 }
+            let cut = content.floor_char_boundary(room)
+            if cut > 0 {
+                let piece = content[0..cut].clone()
+                o.text_buf.push(piece)
+                say(mut o.turn, piece, mut out)
+            }
+            let lim_msg = "Ollama response exceeded ${MAX_STREAM_TEXT_BYTES} byte limit"
+            o.turn.error = lim_msg.clone()
+            o.turn.end = .Some(.Failed { message: lim_msg })
+            return out
+        }
         o.text_buf.push(content)
         say(mut o.turn, content, mut out)
     }
@@ -125,6 +160,12 @@ priv fn ollama_line(mut o: Ollama, line: str) -> Vec<Event> {
             .Str { value } => value.clone(),
             .Null => "{}",
             _ => args_val.encode(),
+        }
+        if args_str.len() > MAX_TOOL_ARGS_BYTES {
+            let lim_msg = "Ollama tool call arguments exceeded ${MAX_TOOL_ARGS_BYTES} byte limit"
+            o.turn.error = lim_msg.clone()
+            o.turn.end = .Some(.Failed { message: lim_msg })
+            return out
         }
         o.pending_tools.push(PendingCall { id: id.clone(), name: name.clone(), args: args_str.clone() })
         tool(mut o.turn, id, tool_name(name), "running", args_str, "", mut out)
@@ -172,7 +213,8 @@ priv fn ollama_drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Con
         messages.push(obj([("role", s("assistant")), ("content", s(state.text_buf)), ("tool_calls", array(tc_json))]))
         for pc in state.pending_tools {
             if is_stopped(control, job.chat) { return .Done }
-            let (ok, output) = mcp_call_tool(curl, job, pc.name, pc.args)
+            let (ok, raw_output) = mcp_call_tool(curl, job, pc.name, pc.args)
+            let output = bound_tool_output(raw_output)
             let _ = events.send((job.chat.clone(), .Tool {
                 id: pc.id.clone(), name: tool_name(pc.name), status: if ok { "done" } else { "failed" },
                 input: clip(pc.args), output: clip(output),
@@ -180,10 +222,85 @@ priv fn ollama_drive(job: Job, events: std.sync.Sink<(str, Event)>, control: Con
             messages.push(obj([("role", s("tool")), ("tool_call_id", s(pc.id)), ("name", s(pc.name)), ("content", s(output))]))
         }
     }
-    .Done
+    .Failed { message: "Ollama exceeded maximum tool rounds ($MAX_LOCAL_ROUNDS)" }
 }
 
 // --- Shared local HTTP & MCP bridge helpers ---
+
+/// Bounds tool output/input text to `MAX_TOOL_OUTPUT_BYTES` on a valid UTF-8 boundary with a clear suffix.
+priv fn bound_tool_output(raw: str) -> str {
+    if raw.len() <= MAX_TOOL_OUTPUT_BYTES { return raw.clone() }
+    let cut = raw.floor_char_boundary(MAX_TOOL_OUTPUT_BYTES)
+    "${raw[0..cut]}\n… [truncated ${raw.len() - cut} bytes]"
+}
+
+/// Bounds an error diagnostic string cleanly on a UTF-8 boundary.
+priv fn clip_diag(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.len() <= MAX_DIAG_BYTES { return trimmed.clone() }
+    "${trimmed[0..trimmed.floor_char_boundary(MAX_DIAG_BYTES)]}…"
+}
+
+/// Bounded streaming line reader that caps any single unterminated line to `max_bytes` so runaway output cannot exhaust memory.
+priv struct BoundedLines {
+    rest: std.bytes.Bytes = std.bytes.Bytes.new(),
+    max_bytes: u64 = MAX_STREAM_LINE_BYTES,
+    overflowed: bool = false,
+    skipping: bool = false,
+}
+
+priv fn bounded_lines_push(mut b: BoundedLines, chunk: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..chunk.len() {
+        if chunk[i] == '\n' {
+            if b.skipping {
+                b.skipping = false
+            } else {
+                let span = i - from
+                if b.rest.len() + span > b.max_bytes {
+                    b.overflowed = true
+                    b.rest.clear()
+                } else {
+                    if span > 0 { b.rest.push_bytes(chunk[from..i]) }
+                    let line = b.rest.to_str() ?? ""
+                    if !line.trim().is_empty() { out.push(line) }
+                    b.rest.clear()
+                }
+            }
+            from = i + 1
+        }
+    }
+    if !b.skipping && from < chunk.len() {
+        let tail_len = chunk.len() - from
+        if b.rest.len() + tail_len > b.max_bytes {
+            b.overflowed = true
+            b.skipping = true
+            b.rest.clear()
+        } else {
+            b.rest.push_bytes(chunk[from..chunk.len()])
+        }
+    }
+    out
+}
+
+priv fn bounded_lines_finish(mut b: BoundedLines) -> Option<str> {
+    if b.skipping || b.rest.len() == 0 { b.rest.clear(); return .None }
+    let tail = (b.rest.to_str() ?? "").trim().clone()
+    b.rest.clear()
+    if tail.is_empty() { .None } else { .Some(tail) }
+}
+
+priv fn curl_error_message(url: str, code: u8, stderr: str) -> str {
+    let why = clip_diag(stderr)
+    if !why.is_empty() { return why }
+    match code {
+        28 => "Local model server at $url timed out",
+        7 => "Could not connect to local model server at $url",
+        52 => "Local model server at $url closed the connection without a response",
+        _ => "Local model server at $url returned an error (curl exit $code)",
+    }
+}
 
 priv fn local_initial_messages(system: str, prompt: str) -> Vec<std.json.Value> {
     let msgs: Vec<std.json.Value> = []
@@ -196,7 +313,7 @@ priv fn local_initial_messages(system: str, prompt: str) -> Vec<std.json.Value> 
 priv fn local_http_get(url: str, max_secs: str) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(curl) = std.sys.which("curl", .BinaryOnly) else { return (false, "") }
     let cmd = std.sys.command(curl)
-    cmd.args = ["-q", "-fsS", "--max-time", max_secs.clone(), "-A", "vampi", url.clone()]
+    cmd.args = ["-q", "-fsS", "--connect-timeout", max_secs.clone(), "--max-time", max_secs.clone(), "-A", "vampi", url.clone()]
     cmd.env = .Some(own_env())
     cmd.timeout_ns = ANSWER_NS
     let said = std.sys.Process.run_status(cmd) catch { _ => return (false, "") }
@@ -204,17 +321,19 @@ priv fn local_http_get(url: str, max_secs: str) -> (bool, str) needs { std.sys.P
 }
 
 /// Streams a POST request via `curl -N --data-binary @-`, calling `on_line` for each completed line.
+/// Enforces a line-buffer cap and idle timeout so runaway or hung local servers never exhaust memory or hang a turn.
 /// Returns an error message on failure, or blank on success.
 priv fn stream_http_post(curl: str, url: str, body: str, chat: str, control: Control, on_line: |str| -> bool) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let cmd = std.sys.command(curl)
-    cmd.args = ["-q", "-N", "-sS", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", url.clone(), "--data-binary", "@-"]
+    cmd.args = ["-q", "-N", "-sS", "--connect-timeout", "10", "-X", "POST", "-H", "Content-Type: application/json", "-H", "User-Agent: vampi", url.clone(), "--data-binary", "@-"]
     cmd.env = .Some(own_env())
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => return "Could not reach $url: ${std.text.show(e)}" }
     let _ = try child.write_all(std.bytes.of_str(body).view_of())
     child.close_stdin()
-    let rest = std.bytes.Bytes.new()
+    let reader = BoundedLines { max_bytes: MAX_STREAM_LINE_BYTES }
     let chunk = std.bytes.Bytes.new()
     let complaints = std.bytes.Bytes.new()
+    let last_activity = std.sys.Clock.now()
     let done = false
     let err = ""
     loop {
@@ -228,21 +347,43 @@ priv fn stream_http_post(curl: str, url: str, body: str, chat: str, control: Con
             std.sys.IoError { kind: .TimedOut, .. } => { quiet = true; 0 },
             _ => 0,
         }
+        if got > 0 { last_activity = std.sys.Clock.now() }
         if complaints.len() < 16384 { let _ = try child.read_stderr_within(mut complaints, 0) }
-        for line in lines_in(mut rest, chunk.view_of()) {
+        for line in bounded_lines_push(mut reader, chunk.view_of()) {
             if on_line(line) { done = true }
+        }
+        if reader.overflowed {
+            let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+            err = "Local model stream line exceeded ${MAX_STREAM_LINE_BYTES} byte limit"
+            break
         }
         if done { break }
         let over = !quiet && got == 0
         if quiet && (child.try_wait() ?? .None) is .Some(_) { over = true }
+        if !over && quiet {
+            let now = std.sys.Clock.now()
+            if now > last_activity && now - last_activity >= LOCAL_IDLE_TIMEOUT_NS {
+                let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+                err = "Local model server at $url timed out waiting for response"
+                break
+            }
+        }
         if over {
             // Flush any trailing line without a newline.
-            let tail = (rest.to_str() ?? "").trim()
-            if !tail.is_empty() { let _ = on_line(tail) }
+            if bounded_lines_finish(mut reader) is .Some(tail) { let _ = on_line(tail) }
             let exit = child.wait_within(GRACE_NS) ?? .None
-            if exit is .Some(st) && !(st is .Code { code: 0 }) {
-                let why = std.sys.decode_utf8_lossy(complaints.view_of().to_vec()).trim()
-                err = if why.is_empty() { "Local model server at $url returned an error" } else { why }
+            if exit is .Some(st) {
+                match st {
+                    .Code { code: 0 } => {},
+                    .Code { code } => {
+                        let why = std.sys.decode_utf8_lossy(complaints.view_of().to_vec())
+                        err = curl_error_message(url, code, why)
+                    }
+                    _ => {
+                        let why = clip_diag(std.sys.decode_utf8_lossy(complaints.view_of().to_vec()))
+                        err = if why.is_empty() { "Local model server at $url terminated unexpectedly" } else { why }
+                    }
+                }
             }
             break
         }
@@ -269,7 +410,7 @@ priv fn mcp_tools_to_openai(tools_json: std.json.Value) -> Vec<std.json.Value> {
 }
 
 /// Calls Vampi's MCP endpoint via `curl -K -`, keeping the bearer token strictly on stdin (never argv).
-priv fn mcp_rpc(curl: str, job: Job, payload: str) -> Result<std.json.Value, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn mcp_rpc(curl: str, job: Job, payload: str) -> Result<std.json.Value, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if job.mcp_url.is_empty() { return .Err("No MCP URL configured") }
     let req_dir = if job.cwd.is_empty() { "/tmp" } else { job.cwd.clone() }
     let req_file = std.path.join(req_dir, ".vampi-mcp-req.json")
@@ -279,7 +420,7 @@ priv fn mcp_rpc(curl: str, job: Job, payload: str) -> Result<std.json.Value, str
     } catch { e => return .Err("Could not prepare MCP request: ${std.text.show(e)}") }
     defer { let _ = try std.sys.Fs.remove(req_file) }
     let cmd = std.sys.command(curl)
-    cmd.args = ["-q", "-sS", "--max-time", "60", "-X", "POST", "-K", "-", "-A", "vampi", "--data-binary", "@$req_file", job.mcp_url.clone()]
+    cmd.args = ["-q", "-sS", "--connect-timeout", "10", "--max-time", "60", "-X", "POST", "-K", "-", "-A", "vampi", "--data-binary", "@$req_file", job.mcp_url.clone()]
     cmd.env = .Some(own_env())
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { e => return .Err("Could not call MCP server: ${std.text.show(e)}") }
     let cfg = "header = \"Content-Type: application/json\"\nheader = \"Accept: application/json\"\n"
@@ -288,18 +429,35 @@ priv fn mcp_rpc(curl: str, job: Job, payload: str) -> Result<std.json.Value, str
     child.close_stdin()
     let out_bytes = std.bytes.Bytes.new()
     let err_bytes = std.bytes.Bytes.new()
+    let started = std.sys.Clock.now()
+    let rpc_err = ""
     loop {
         let got = try { child.read_stdout_within(mut out_bytes, 1_000_000_000)? } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => { if (child.try_wait() ?? .None) is .Some(_) { break }; continue },
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                if (child.try_wait() ?? .None) is .Some(_) { break }
+                let now = std.sys.Clock.now()
+                if now > started && now - started >= MCP_RPC_TIMEOUT_NS {
+                    let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+                    rpc_err = "MCP tool call timed out"
+                    break
+                }
+                continue
+            },
             _ => 0,
         }
         if err_bytes.len() < 8192 { let _ = try child.read_stderr_within(mut err_bytes, 0) }
+        if out_bytes.len() > MAX_MCP_RESPONSE_BYTES {
+            let _ = try std.sys.Process.kill(child.pid().to_u64(), SIGTERM)
+            rpc_err = "MCP server response exceeded ${MAX_MCP_RESPONSE_BYTES} byte limit"
+            break
+        }
         if got == 0 { break }
     }
     let exit = child.wait_within(GRACE_NS) ?? .None
     std.sys.IoChild.abort(move child)
+    if !rpc_err.is_empty() { return .Err(rpc_err) }
     if exit is .Some(st) && !(st is .Code { code: 0 }) {
-        let why = std.sys.decode_utf8_lossy(err_bytes.view_of().to_vec()).trim()
+        let why = clip_diag(std.sys.decode_utf8_lossy(err_bytes.view_of().to_vec()))
         return .Err(if why.is_empty() { "MCP call failed" } else { why })
     }
     let body = std.sys.decode_utf8_lossy(out_bytes.view_of().to_vec()).trim()
@@ -310,7 +468,7 @@ priv fn mcp_rpc(curl: str, job: Job, payload: str) -> Result<std.json.Value, str
 }
 
 /// Fetches Vampi's MCP tools list for a local model run.
-priv fn mcp_fetch_tools(curl: str, job: Job) -> Vec<std.json.Value> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn mcp_fetch_tools(curl: str, job: Job) -> Vec<std.json.Value> needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if job.mcp_url.is_empty() { return [] }
     let req = obj([("jsonrpc", s("2.0")), ("id", std.json.Value.from_i64(1)), ("method", s("tools/list")), ("params", obj([]))]).encode()
     match mcp_rpc(curl, job, req) {
@@ -320,7 +478,7 @@ priv fn mcp_fetch_tools(curl: str, job: Job) -> Vec<std.json.Value> needs { std.
 }
 
 /// Executes one tool call against Vampi's MCP server and returns `(ok, output_text)`.
-priv fn mcp_call_tool(curl: str, job: Job, name: str, args_json: str) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn mcp_call_tool(curl: str, job: Job, name: str, args_json: str) -> (bool, str) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let args = std.json.Value.parse(args_json) ?? obj([])
     let req = obj([
         ("jsonrpc", s("2.0")),
@@ -331,11 +489,11 @@ priv fn mcp_call_tool(curl: str, job: Job, name: str, args_json: str) -> (bool, 
     match mcp_rpc(curl, job, req) {
         .Ok(v) => {
             let err = field(v, "error")
-            if !err.is_null() { return (false, text(err, "message")) }
+            if !err.is_null() { return (false, clip_diag(text(err, "message"))) }
             let res = field(v, "result")
             let is_err = truth(res, "isError")
-            (!is_err, tool_text(field(res, "content")))
+            (!is_err, bound_tool_output(tool_text(field(res, "content"))))
         }
-        .Err(why) => (false, why),
+        .Err(why) => (false, clip_diag(why)),
     }
 }

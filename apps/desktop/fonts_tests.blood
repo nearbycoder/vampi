@@ -1,0 +1,37 @@
+/// Tests for cached native font file path resolution in `fonts.blood`.
+namespace vampi_desktop
+
+test "FontPathCache caches resolved font paths and negative lookups without repeated stat calls" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("vampi-fonts")?
+        defer tmp.close_quiet()
+        let face = vampi_client.font_face(0, 400, false)
+        let face_name = vampi_client.font_file(face)
+        assert face_name.len() > 0
+        let font_file = std.path.join(tmp.path(), "$face_name.ttf")
+        std.sys.write_text(font_file, "TTF")?
+
+        let cache = FontPathCache.new(tmp.path())
+        // First lookup stats the filesystem once.
+        assert cache.resolve(face_name) == .Some(font_file.clone())
+        assert cache.stats == 1 && cache.hits == 0
+
+        // Repeated lookups hit the Map cache without any additional stat calls.
+        for _ in 0..5u64 {
+            assert cache.resolve(face_name) == .Some(font_file.clone())
+            assert cache.resolve_face(face) == .Some(font_file.clone())
+        }
+        assert cache.stats == 1 && cache.hits == 10
+
+        // Missing fonts are also negatively cached so repeated misses avoid stat calls.
+        assert cache.resolve("nonexistent-font") is .None
+        assert cache.resolve("nonexistent-font") is .None
+        assert cache.stats == 2 && cache.hits == 11
+
+        // Clearing resets both cache entries and counters.
+        cache.clear()
+        assert cache.stats == 0 && cache.hits == 0
+        assert cache.resolve(face_name) == .Some(font_file)
+        assert cache.stats == 1
+    }
+}

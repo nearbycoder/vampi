@@ -1,0 +1,119 @@
+/// Focused tests for pre-sized `Picture.ops` and UTF-8 word-boundary editing navigation.
+namespace vampi_client.sheet
+
+test "Picture.with_capacity pre-sizes display list ops cleanly" {
+    let p = Picture.with_capacity(256)
+    assert p.ops.len() == 0
+    for idx in 0..8u64 {
+        p.plain(Box { x: idx.to_f32() * 10.0, y: 0.0, w: 8.0, h: 8.0 }, 2.0, 0x112233FF)
+    }
+    assert p.ops.len() == 8 * 28
+    assert p.ops[0] == OP_BOX
+    // Default Picture {} stays empty until painted into, then auto-reserves cleanly.
+    let q = Picture {}
+    assert q.ops.len() == 0
+    q.clip(Box { x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, [0.0, 0.0, 0.0, 0.0])
+    q.end()
+    assert q.ops.len() == 10 && q.ops[0] == OP_CLIP && q.ops[9] == OP_END
+}
+
+test "zero-allocation UTF-8 char and word boundary scanning handles ASCII, accents, and Unicode punctuation" {
+    let ascii = std.bytes.of_str("alpha  beta_2, gamma!").view_of()
+    assert word_after(ascii, 0) == 5
+    assert word_after(ascii, 5) == 13
+    assert word_after(ascii, 13) == 20
+    assert word_after(ascii, 20) == 21
+    assert word_before(ascii, 21) == 15
+    assert word_before(ascii, 15) == 7
+    assert word_before(ascii, 7) == 0
+
+    // Multi-byte UTF-8 letters ("café") separated by em-dash ("—", 3 bytes) and NBSP ("\u{00A0}", 2 bytes).
+    let utf = std.bytes.of_str("café—naïve\u{00A0}日本語").view_of()
+    // "café" is 5 bytes (c a f 0xC3 0xA9), "—" is 3 bytes (5..8), "naïve" is 6 bytes (8..14),
+    // NBSP is 2 bytes (14..16), "日本語" is 9 bytes (16..25).
+    assert utf.len() == 25
+    assert word_after(utf, 0) == 5
+    assert word_after(utf, 5) == 14
+    assert word_after(utf, 14) == 25
+    assert word_before(utf, 25) == 16
+    assert word_before(utf, 16) == 8
+    assert word_before(utf, 8) == 0
+    // Mid-UTF-8 byte offsets clamp cleanly to valid char boundaries.
+    assert before(utf, 4) == 2
+    assert after(utf, 4) == 5
+    assert word_before(utf, 11) == 8
+    assert word_after(utf, 11) == 14
+}
+
+test "edit_key handles alt+left/right, home/end, selection collapse, and zero-alloc cursor moves" {
+    let d = desk(400.0, 200.0, false)
+    d.show(r##"{"t":"col","pad":10,"kids":[{"t":"entry","k":"e","w":300,"h":40,"value":"hello café—world","on":{"change":1}}]}"##)
+    let entry_i: u64 = 0
+    for i in 0..d.s.tree.nodes.len() {
+        if d.s.tree.nodes[i].kind is .Entry { entry_i = i; break }
+    }
+    d.s.begin_edit(entry_i, false)
+    let n = d.s.edit.text.len()
+    assert d.s.edit.at == n && d.s.edit.from == n
+
+    let tree_bytes_before = d.s.tree.bytes.len()
+
+    // alt+left jumps by UTF-8 word across em-dash.
+    assert d.s.edit_key("left", false, true, false)
+    assert d.s.edit.at == n - 5 && d.s.edit.from == d.s.edit.at // before "world"
+    assert d.s.edit_key("left", false, true, false)
+    assert d.s.edit.at == 6 && d.s.edit.from == 6 // before "café"
+    assert d.s.edit_key("left", false, true, false)
+    assert d.s.edit.at == 0 && d.s.edit.from == 0
+
+    // shift+alt+right selects "hello", then plain right collapses selection to its high end (5).
+    assert d.s.edit_key("right", true, true, false)
+    assert d.s.edit.from == 0 && d.s.edit.at == 5
+    assert d.s.edit_key("right", false, false, false)
+    assert d.s.edit.from == 5 && d.s.edit.at == 5
+
+    // Select "café" with shift+alt+right (from=5, at=11), then plain left collapses to low end (5).
+    assert d.s.edit_key("right", true, true, false)
+    assert d.s.edit.from == 5 && d.s.edit.at == 11
+    assert d.s.edit_key("left", false, false, false)
+    assert d.s.edit.from == 5 && d.s.edit.at == 5
+
+    // Select "hello" backwards (from=5, at=0), then alt+right jumps word forward from high end (5 -> 11).
+    assert d.s.edit_key("left", true, true, false)
+    assert d.s.edit.from == 5 && d.s.edit.at == 0
+    assert d.s.edit_key("right", false, true, false)
+    assert d.s.edit.from == 11 && d.s.edit.at == 11
+
+    // home / end and mod+home / mod+end collapse selection cleanly.
+    assert d.s.edit_key("home", true, false, false)
+    assert d.s.edit.from == 11 && d.s.edit.at == 0
+    assert d.s.edit_key("end", false, false, false)
+    assert d.s.edit.from == n && d.s.edit.at == n
+    assert d.s.edit_key("home", false, true, false)
+    assert d.s.edit.from == 0 && d.s.edit.at == 0
+
+    // Cursor-only navigation never re-appends unchanged text into s.tree.bytes.
+    assert d.s.tree.bytes.len() == tree_bytes_before
+}
+
+test "multi-line edit_key home/end stay on current line while mod+home/end jump whole text" {
+    let d = desk(400.0, 200.0, false)
+    d.show(r##"{"t":"col","pad":10,"kids":[{"t":"entry","k":"m","w":300,"h":120,"lines":4,"value":"first line\nsecond line\nthird","on":{"change":1}}]}"##)
+    let entry_i: u64 = 0
+    for i in 0..d.s.tree.nodes.len() {
+        if d.s.tree.nodes[i].kind is .Entry { entry_i = i; break }
+    }
+    d.s.begin_edit(entry_i, false)
+    // Put cursor in the middle of "second line" (byte 14 = 'o' in "second").
+    d.s.edit.at = 14
+    d.s.edit.from = 14
+    assert d.s.edit_key("home", false, false, false)
+    assert d.s.edit.at == 11 && d.s.edit.from == 11
+    assert d.s.edit_key("end", false, false, false)
+    assert d.s.edit.at == 22 && d.s.edit.from == 22
+    // mod+home -> 0, mod+end -> end of full text.
+    assert d.s.edit_key("home", false, false, true)
+    assert d.s.edit.at == 0 && d.s.edit.from == 0
+    assert d.s.edit_key("end", false, false, true)
+    assert d.s.edit.at == d.s.edit.text.len() && d.s.edit.from == d.s.edit.text.len()
+}

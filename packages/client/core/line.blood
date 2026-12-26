@@ -66,6 +66,7 @@ pub struct Line {
     /// Id of the last event, for going on where it broke off.
     last: str = ""
     priv rest: Vec<u8> = []
+    priv rest_at: u64 = 0
     priv heard_at: f64 = 0.0
     /// When it was lost, or began to be made. 0 while it is there.
     down_at: f64 = 0.0
@@ -127,17 +128,19 @@ fn Line.shut(mut l: Line, mut d: Desk) {
     l.phase = .Shut
     l.next = 0.0
     l.rest.clear()
+    l.rest_at = 0
 }
 /// It broke, or did not come about.
 priv fn Line.broke(mut l: Line, mut d: Desk, why: str) {
     l.phase = .Shut
     l.rest.clear()
+    l.rest_at = 0
     l.why = why.clone()
     if l.down_at == 0.0 { l.down_at = d.now }
     l.next = d.now + WAITS[std.num.min<u64>(l.tries, WAITS.len() - 1)]
     l.tries += 1
 }
-priv fn Line.deny(mut l: Line, why: str) { l.phase = .Shut; l.denied = true; l.next = 0.0; l.why = why.clone() }
+priv fn Line.deny(mut l: Line, why: str) { l.phase = .Shut; l.rest.clear(); l.rest_at = 0; l.denied = true; l.next = 0.0; l.why = why.clone() }
 
 /// The answer to the question who is there.
 fn Line.met_by(mut l: Line, mut d: Desk, status: u32, body: str) {
@@ -179,18 +182,26 @@ fn Line.heard(mut l: Line, bytes: [u8], now: f64, mut told: Vec<Told>, mut d: De
     l.heard_at = now
     let from = l.rest.len()
     l.rest.push_bytes(bytes)
-    let start: u64 = 0
-    let i = if from > 0 { from - 1 } else { 0 }
+    let start = l.rest_at
+    let i = if from > start { from - 1 } else { start }
     while i + 1 < l.rest.len() {
         if l.rest[i] == '\n' && l.rest[i + 1] == '\n' {
             let block = std.text.from_utf8_lossy(l.rest.view_of()[start..i])
             l.event(block, mut told, mut d)
-            if l.phase != .Open { l.rest.clear(); return }
+            if l.phase != .Open { l.rest.clear(); l.rest_at = 0; return }
             i += 2
             start = i
         } else { i += 1 }
     }
-    if start > 0 { let left = l.rest.view_of()[start..l.rest.len()].to_vec(); l.rest = left }
+    l.rest_at = start
+    if l.rest_at >= l.rest.len() {
+        l.rest.clear()
+        l.rest_at = 0
+    } else if l.rest_at >= 4096 && l.rest_at * 2 >= l.rest.len() {
+        let left = l.rest.view_of()[l.rest_at..l.rest.len()].to_vec()
+        l.rest = move left
+        l.rest_at = 0
+    }
 }
 priv fn Line.event(mut l: Line, block: str, mut told: Vec<Told>, mut d: Desk) {
     let name = "message"

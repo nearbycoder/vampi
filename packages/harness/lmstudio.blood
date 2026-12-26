@@ -78,6 +78,12 @@ priv fn lmstudio_request_body(model: str, messages: Vec<std.json.Value>, tools: 
 priv fn lmstudio_line(mut l: LmStudio, line: str) -> Vec<Event> {
     let out: Vec<Event> = []
     if l.turn.end is .Some(_) { return out }
+    if line.len() > MAX_STREAM_LINE_BYTES {
+        let msg = "LM Studio stream line exceeded ${MAX_STREAM_LINE_BYTES} byte limit"
+        l.turn.error = msg.clone()
+        l.turn.end = .Some(.Failed { message: msg })
+        return out
+    }
     let trimmed = line.trim()
     if trimmed.is_empty() || trimmed.starts_with(":") { return out }
     let payload = if trimmed.starts_with("data:") { trimmed[5..trimmed.len()].trim() } else { trimmed.clone() }
@@ -91,7 +97,7 @@ priv fn lmstudio_line(mut l: LmStudio, line: str) -> Vec<Event> {
     if !v.is_object() { return out }
     let err = field(v, "error")
     if !err.is_null() {
-        let msg = words(payload)
+        let msg = clip_diag(words(payload))
         l.turn.error = msg.clone()
         l.turn.end = .Some(.Failed { message: msg })
         return out
@@ -103,6 +109,19 @@ priv fn lmstudio_line(mut l: LmStudio, line: str) -> Vec<Event> {
         if !reasoning.is_empty() { think(reasoning, mut out) }
         let content = text(delta, "content")
         if !content.is_empty() {
+            if l.text_buf.len() + content.len() > MAX_STREAM_TEXT_BYTES {
+                let room = if l.text_buf.len() < MAX_STREAM_TEXT_BYTES { MAX_STREAM_TEXT_BYTES - l.text_buf.len() } else { 0 }
+                let cut = content.floor_char_boundary(room)
+                if cut > 0 {
+                    let piece = content[0..cut].clone()
+                    l.text_buf.push(piece)
+                    say(mut l.turn, piece, mut out)
+                }
+                let lim_msg = "LM Studio response exceeded ${MAX_STREAM_TEXT_BYTES} byte limit"
+                l.turn.error = lim_msg.clone()
+                l.turn.end = .Some(.Failed { message: lim_msg })
+                return out
+            }
             l.text_buf.push(content)
             say(mut l.turn, content, mut out)
         }
@@ -117,7 +136,15 @@ priv fn lmstudio_line(mut l: LmStudio, line: str) -> Vec<Event> {
             let name = text(f, "name")
             if !name.is_empty() { l.stream_tools[at].name.push(name) }
             let args = text(f, "arguments")
-            if !args.is_empty() { l.stream_tools[at].args.push(args) }
+            if !args.is_empty() {
+                if l.stream_tools[at].args.len() + args.len() > MAX_TOOL_ARGS_BYTES {
+                    let lim_msg = "LM Studio tool call arguments exceeded ${MAX_TOOL_ARGS_BYTES} byte limit"
+                    l.turn.error = lim_msg.clone()
+                    l.turn.end = .Some(.Failed { message: lim_msg })
+                    return out
+                }
+                l.stream_tools[at].args.push(args)
+            }
             if !l.stream_tools[at].name.is_empty() {
                 let tid = if l.stream_tools[at].id.is_empty() { "lms-tc-$idx" } else { l.stream_tools[at].id.clone() }
                 tool(mut l.turn, tid, tool_name(l.stream_tools[at].name), "running", "", "", mut out)
@@ -188,7 +215,8 @@ priv fn lmstudio_drive(job: Job, events: std.sync.Sink<(str, Event)>, control: C
         messages.push(obj([("role", s("assistant")), ("content", s(state.text_buf)), ("tool_calls", array(tc_json))]))
         for pc in state.pending_tools {
             if is_stopped(control, job.chat) { return .Done }
-            let (ok, output) = mcp_call_tool(curl, job, pc.name, pc.args)
+            let (ok, raw_output) = mcp_call_tool(curl, job, pc.name, pc.args)
+            let output = bound_tool_output(raw_output)
             let _ = events.send((job.chat.clone(), .Tool {
                 id: pc.id.clone(), name: tool_name(pc.name), status: if ok { "done" } else { "failed" },
                 input: clip(pc.args), output: clip(output),
@@ -196,5 +224,5 @@ priv fn lmstudio_drive(job: Job, events: std.sync.Sink<(str, Event)>, control: C
             messages.push(obj([("role", s("tool")), ("tool_call_id", s(pc.id)), ("name", s(pc.name)), ("content", s(output))]))
         }
     }
-    .Done
+    .Failed { message: "LM Studio exceeded maximum tool rounds ($MAX_LOCAL_ROUNDS)" }
 }

@@ -110,26 +110,65 @@ pub fn keep_homes(dir: str, text: str) needs { std.sys.Fs, ui.desktop.Credential
     // Also when it is empty, or the app would find what it had before.
     keep(dir, HOMES_ACCOUNT, if safe { "" } else if text.len() > 0 { text } else { "{}" })?
 }
-/// The file is there whole or not at all, also after a power cut.
-fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let draft = "$path.new"
+/// Collision-resistant content digest for change detection before writing state to disk.
+priv fn content_digest(text: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text).view_of()))
+}
+
+/// Returns `true` when `path` already exists on disk with exact matching bytes.
+priv fn same_file_contents(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let sz = try { std.sys.Fs.stat(path)?.len } catch { _ => return false }
+    if sz != text.len() { return false }
+    match read_or_none(path) {
+        .Some(existing) => existing == text
+        .None => false
+    }
+}
+
+/// Writes `text` atomically via `$path.tmp` + sync + rename, skipping redundant disk writes when
+/// `path` already holds identical bytes. Returns `true` if the file was written.
+pub fn write_private_if_changed(path: str, text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if same_file_contents(path, text) { return false }
+    let draft = "$path.tmp"
     if std.sys.Fs.exists(draft)? { std.sys.Fs.remove(draft)? }
-    {
+    let ok = try {
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(draft), .CreateNew, OWNER_ONLY)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, text)?
         std.sys.Fs.sync(fd, .Stable)?
+        true
+    } catch {
+        e => {
+            let _ = try std.sys.Fs.remove(draft)
+            fail e
+        }
     }
-    std.sys.Fs.rename(draft, path)?
+    if ok { std.sys.Fs.rename(draft, path)? }
+    true
+}
+
+/// The file is there whole or not at all, also after a power cut.
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = write_private_if_changed(path, text)?
 }
 
 /// Writes what [[Kept]] says until it closes, one after the other, so that the window never waits for a disk.
+/// Tracks content digests in memory so redundant saves with identical bytes do not touch the disk.
 pub struct Kept { name: str, text: str }
 pub fn run_keeper(dir: str, kept: std.sync.Channel<Kept>) needs { std.sys.Fs, std.sys.Stdio } {
+    let digests = Map.new<str, str>()
     loop {
         let next = try { Option<Kept>.Some(kept.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
         let .Some(k) = next else { return }
-        keep(dir, k.name, k.text) catch { e => std.sys.Stdio.eprintln("vampi: cannot keep ${k.name}: ${e.kind.message()}: ${e.path}") }
+        if k.text.len() == 0 {
+            let _ = digests.remove(k.name)
+            keep(dir, k.name, "") catch { e => std.sys.Stdio.eprintln("vampi: cannot keep ${k.name}: ${e.kind.message()}: ${e.path}") }
+            continue
+        }
+        let digest = content_digest(k.text)
+        if digests.lookup(k.name) == .Some(digest.clone()) { continue }
+        let wrote = try { keep(dir, k.name, k.text)?; true } catch { e => { std.sys.Stdio.eprintln("vampi: cannot keep ${k.name}: ${e.kind.message()}: ${e.path}"); false } }
+        if wrote { digests.insert(k.name.clone(), digest) }
     }
 }
 
