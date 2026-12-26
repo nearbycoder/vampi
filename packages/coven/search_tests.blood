@@ -1,0 +1,75 @@
+namespace coven
+
+priv fn setting_hits(typed: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let rows = search(crypt.words_of(typed), 30)?
+    [veins.str_at(r, "id") for r in rows if veins.str_at(r, "kind") == "Setting"]
+}
+
+test "global search matches all updated Settings capability keywords without false positives" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let cases: Vec<(str, str)> = [
+            ("ollama", "setting/agents"),
+            ("lmstudio", "setting/agents"),
+            ("gemini", "setting/agents"),
+            ("council", "setting/agents"),
+            ("memory", "setting/agents"),
+            ("remember", "setting/agents"),
+            ("triggers", "setting/automations"),
+            ("record change", "setting/automations"),
+            ("variants", "setting/safety"),
+            ("diff compare", "setting/safety"),
+            ("studio", "setting/look"),
+            ("extract gallery", "setting/look"),
+            ("tailscale", "setting/devices"),
+            ("relay remote", "setting/devices"),
+            ("share multiplayer", "setting/devices"),
+            ("import export", "setting/data"),
+            ("csv json", "setting/data"),
+            ("ics markdown", "setting/data"),
+            ("offsite s3", "setting/data"),
+            ("r2 blobs", "setting/data"),
+            ("daemon", "setting/about"),
+            ("audio voice", "setting/about"),
+            ("neutts tts", "setting/about"),
+        ]
+        for c in cases {
+            let ids = setting_hits(c.0)?
+            assert ids.contains(c.1)
+        }
+        // Prefix-only word matching: middle-of-word substrings do not match.
+        assert setting_hits("llama")?.len() == 0
+        assert setting_hits("scale")?.len() == 0
+    }
+}
+
+test "find_chats and global search match chat titles, message snippets, and cached page titles" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        crypt.put("chats", "c1", json(r#"{"title":"Weekly Planning","page":"board","at_ms":1000}"#), by("you"))?
+        crypt.put("chats", "c2", json(r#"{"title":"General Notes","page":"board","at_ms":2000}"#), by("you"))?
+        crypt.put("messages", "c2.0001", json(r#"{"chat":"c2","role":"user","text":"Let us review the quarterly planning roadmap"}"#), by("you"))?
+        for i in 0..8 {
+            crypt.put("board/cards", "card$i", json("{\"title\":\"Planning item $i\"}"), by("you"))?
+        }
+        while learn_ahead()? {}
+
+        let chats = find_chats(crypt.words_of("planning"))?
+        assert chats.len() == 2
+        let by_id: Map<str, std.json.Value> = Map.new()
+        for c in chats { by_id.insert(veins.str_at(c, "id"), c.clone()) }
+        let c1 = by_id.lookup("c1") ?? empty()
+        let c2 = by_id.lookup("c2") ?? empty()
+        assert veins.str_at(c1, "page_title") == "Board" && veins.str_at(c1, "match") == ""
+        assert veins.str_at(c2, "page_title") == "Board" && veins.str_at(c2, "match").contains("planning")
+
+        let found = search(crypt.words_of("planning"), 30)?
+        let chat_hits = [r.clone() for r in found if veins.str_at(r, "kind") == "Chat"]
+        let rec_hits = [r.clone() for r in found if veins.str_at(r, "kind") == "Record"]
+        assert chat_hits.len() == 2 && veins.str_at(chat_hits[0], "id") == "chat/c2"
+        assert rec_hits.len() == 8
+        for r in rec_hits { assert veins.str_at(r, "detail") == "Board" }
+    }
+}

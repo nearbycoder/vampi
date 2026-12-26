@@ -40,48 +40,141 @@ pub fn del(id: str) -> std.json.Value {
 /// long as it ends well; this one is short when little moved.
 pub fn diff(old: Vec<std.json.Value>, new: Vec<std.json.Value>) -> Vec<std.json.Value> {
     let ops: Vec<std.json.Value> = []
+    let old_len = old.len()
+    let new_len = new.len()
+
+    // Fast path: match common prefix by id.
+    let prefix: u64 = 0
+    while prefix < old_len && prefix < new_len && id_of(old[prefix]) == id_of(new[prefix]) {
+        if old[prefix] != new[prefix] && change(old[prefix], new[prefix], .None) is .Some(op) { ops.push(op) }
+        prefix += 1
+    }
+    if prefix == old_len && prefix == new_len { return ops }
+
+    // Match common suffix by id.
+    let old_end = old_len
+    let new_end = new_len
+    while old_end > prefix && new_end > prefix && id_of(old[old_end - 1]) == id_of(new[new_end - 1]) {
+        old_end -= 1
+        new_end -= 1
+    }
+
+    // Pure insertion fast path (e.g. tail append or middle insert) — zero Map allocations.
+    if prefix == old_end {
+        for i in prefix..new_end { ops.push(put(new[i], i)) }
+        emit_suffix(old, new, old_end, new_end, mut ops)
+        return ops
+    }
+    // Pure deletion fast path — zero Map allocations.
+    if prefix == new_end {
+        for i in prefix..old_end { ops.push(del(id_of(old[i]))) }
+        emit_suffix(old, new, old_end, new_end, mut ops)
+        return ops
+    }
+
+    // Middle section: old[prefix..old_end] -> new[prefix..new_end].
     let places: Map<str, u64> = Map.new()
-    for i in 0..new.len() { places.insert(id_of(new[i]), i) }
+    for i in prefix..new_end { places.insert(id_of(new[i]), i - prefix) }
+
+    // Surviving rows in their original relative order, plus deletions for removed rows.
     let was: Map<str, u64> = Map.new()
-    // What the client's list is after the operations so far.
-    let now: Vec<str> = []
-    for i in 0..old.len() {
+    let kept_pos: Map<str, u64> = Map.new()
+    let targets: Vec<u64> = []
+    for i in prefix..old_end {
         let id = id_of(old[i])
-        if places.contains(id) { was.insert(id.clone(), i); now.push(move id) } else { ops.push(del(id)) }
+        if places.lookup(id) is .Some(to) && !was.contains(id) {
+            let k = targets.len()
+            was.insert(id.clone(), i)
+            kept_pos.insert(move id, k)
+            targets.push(to)
+        } else {
+            ops.push(del(id))
+        }
     }
-    // Rows whose new fields were sent with their move.
-    let sent: Set<str> = Set.new()
-    let i: u64 = 0
-    while i < new.len() {
+
+    let kept_len = targets.len()
+    // Longest Increasing Subsequence of `targets`: stationary rows that need zero moves.
+    let in_lis: Vec<bool> = [false for _ in 0..kept_len]
+    if kept_len > 0 {
+        let tail_idx: Vec<u64> = []
+        let prev: Vec<u64> = [kept_len for _ in 0..kept_len]
+        for j in 0..kept_len {
+            let v = targets[j]
+            let (lo, hi): (u64, u64) = (0, tail_idx.len())
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if targets[tail_idx[mid]] < v { lo = mid + 1 } else { hi = mid }
+            }
+            if lo > 0 { prev[j] = tail_idx[lo - 1] }
+            if lo == tail_idx.len() { tail_idx.push(j) } else { tail_idx[lo] = j }
+        }
+        let cur = tail_idx[tail_idx.len() - 1]
+        while cur < kept_len {
+            in_lis[cur] = true
+            cur = prev[cur]
+        }
+    }
+
+    // Fenwick tree over `0..kept_len`: 1 for each still-unmoved non-LIS row.
+    let bit: Vec<i64> = [0 for _ in 0..kept_len + 1]
+    for j in 0..kept_len {
+        if !in_lis[j] { fenwick_add(mut bit, j, 1) }
+    }
+
+    // Walk `new[prefix..new_end]` left-to-right; `anchor` is the kept-index of the last passed LIS row.
+    let anchor: u64 = 0
+    let seen_new: Set<str> = Set.new()
+    for i in prefix..new_end {
+        let local_i = i - prefix
         let id = id_of(new[i])
-        let .Some(from) = was.lookup(id) else {
-            ops.push(put(new[i], i))
-            let _ = try now.insert(i, id)
-            i += 1
+        let first_time = seen_new.insert(id.clone())
+        let old_idx: Option<u64> = if first_time { was.lookup(id) } else { .None }
+        let .Some(from) = old_idx else {
+            let at = prefix + local_i + fenwick_sum(bit, anchor)
+            ops.push(put(new[i], at))
             continue
         }
-        if now[i] == id {
-            if !sent.contains(id) && change(old[from], new[i], .None) is .Some(op) { ops.push(op) }
-            i += 1
+        let k = kept_pos.lookup(id) ?? 0
+        if in_lis[k] {
+            if old[from] != new[i] && change(old[from], new[i], .None) is .Some(op) { ops.push(op) }
+            anchor = k
             continue
         }
-        // One row that went down looks like all others going up, so see whether it is the one.
-        if i + 1 < now.len() && now[i + 1] == id && was.lookup(now[i]) is .Some(from) && places.lookup(now[i]) is .Some(to) {
-            let gone = now[i].clone()
-            let _ = try now.remove(i)
-            let at = std.num.min<u64>(to, now.len())
-            if change(if sent.contains(gone) { new[to] } else { old[from] }, new[to], .Some(at)) is .Some(op) { ops.push(op) }
-            let _ = sent.insert(gone.clone())
-            let _ = try now.insert(at, gone)
-            continue
-        }
-        let at = now.find_index({ x => x == id }) ?? i
-        let _ = try now.remove(at)
-        let _ = try now.insert(i, id.clone())
-        if change(if sent.contains(id) { new[i] } else { old[from] }, new[i], .Some(i)) is .Some(op) { ops.push(op) }
-        i += 1
+        fenwick_add(mut bit, k, -1)
+        let at = prefix + local_i + fenwick_sum(bit, anchor)
+        if change(old[from], new[i], .Some(at)) is .Some(op) { ops.push(op) }
     }
+
+    emit_suffix(old, new, old_end, new_end, mut ops)
     ops
+}
+
+priv fn emit_suffix(old: Vec<std.json.Value>, new: Vec<std.json.Value>, old_end: u64, new_end: u64, mut ops: Vec<std.json.Value>) {
+    let tail_len = old.len() - old_end
+    for k in 0..tail_len {
+        let oi = old_end + k
+        let ni = new_end + k
+        if old[oi] != new[ni] && change(old[oi], new[ni], .None) is .Some(op) { ops.push(op) }
+    }
+}
+
+priv fn fenwick_add(mut bit: Vec<i64>, idx: u64, delta: i64) {
+    let i = (idx + 1).to_i64()
+    let limit = bit.len().to_i64()
+    while i < limit {
+        bit[i.to_u64()] += delta
+        i += i & (0i64 - i)
+    }
+}
+
+priv fn fenwick_sum(bit: Vec<i64>, count: u64) -> u64 {
+    let s: i64 = 0
+    let i = count.to_i64()
+    while i > 0 {
+        s += bit[i.to_u64()]
+        i -= i & (0i64 - i)
+    }
+    if s > 0 { s.to_u64() } else { 0 }
 }
 
 /// Adds `cut`, `set` and `edit` to `o`. `true` when there are any.

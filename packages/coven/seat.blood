@@ -47,7 +47,7 @@ priv struct Seat {
 priv struct Needed { mods: Vec<Mod>, missing: Vec<str>, since: i64, over: bool = false }
 
 pub struct Room {
-    priv seats: Vec<Seat> = [], views: Vec<View> = [], places: Map<str, u64> = Map.new()
+    priv seats: Vec<Seat> = [], priv seat_index: Map<str, u64> = Map.new(), views: Vec<View> = [], places: Map<str, u64> = Map.new()
     /// What each root module needs, until one of those changes, and the roots everyone has. `code` counts changes of modules, and
     /// `since` is the one from which all of it has to be told anew.
     priv needs: Map<str, Needed> = Map.new(), basis: Vec<str> = [], since: i64 = 0, code: i64 = 0
@@ -57,24 +57,33 @@ pub struct Room {
     /// When it last settled, and whose turn it is in [[Room.next]].
     priv now: i64 = 0, turn: u64 = 0
     /// Ephemeral in-memory live presence entries across shared pages.
-    priv presence: Vec<PresenceEntry> = [], priv presence_dirty: bool = false
+    priv presence: Vec<PresenceEntry> = [], priv presence_dirty: bool = false, priv presence_views: u64 = 0
 }
 
 /// Whether any in-memory presence entry has exceeded the 30s inactivity TTL.
-pub fn Room.needs_presence_prune(r: Room, now: i64) -> bool { r.presence.any({ e => now - e.at_ms > PRESENCE_TTL_MS }) }
+pub fn Room.needs_presence_prune(r: Room, now: i64) -> bool {
+    if r.presence.len() == 0 { return false }
+    r.presence.any({ e => now - e.at_ms > PRESENCE_TTL_MS })
+}
 
 /// A room for a server that starts `now`.
 pub fn Room.new(now: i64) -> Room { Room { last: now } }
 
-priv fn Room.find(r: Room, who: Who) -> Option<u64> {
-    for i in 0..r.seats.len() { if r.seats[i].who.client == who.client && r.seats[i].who.device == who.device { return .Some(i) } }
-    .None
-}
+priv fn seat_key(who: Who) -> str { "${who.device}\t${who.client}" }
+
+priv fn Room.find(r: Room, who: Who) -> Option<u64> { r.seat_index.lookup(seat_key(who)) }
+
+priv fn seat_find(r: Room, who: Who) -> Option<u64> { r.find(who) }
 
 /// The devices that are connected.
 pub fn Room.devices(r: Room) -> Vec<str> {
     let out: Vec<str> = []
-    for s in r.seats { if s.here && !out.contains(s.who.device) { out.push(s.who.device.clone()) } }
+    if r.seats.len() > 16 {
+        let seen: Set<str> = Set.new()
+        for s in r.seats { if s.here && seen.insert(s.who.device.clone()) { out.push(s.who.device.clone()) } }
+    } else {
+        for s in r.seats { if s.here && !out.contains(s.who.device) { out.push(s.who.device.clone()) } }
+    }
     out
 }
 
@@ -123,6 +132,7 @@ pub fn Room.join(mut r: Room, who: Who, have: Vec<str>, last: i64) needs { crypt
     }
     r.last += 1
     post_out(mut s, "hello", r.last, crypt.now_ms(), o.finish().encode())
+    r.seat_index.insert(seat_key(who), r.seats.len())
     r.seats.push(s)
 }
 
@@ -149,14 +159,23 @@ priv fn see(mut s: Seat, id: i64, now: i64) {
 /// The connection of a client is gone. Its place is kept for a while.
 pub fn Room.leave(mut r: Room, who: Who) needs { std.sys.Clock } {
     if r.find(who) is .Some(i) { r.seats[i].here = false; r.seats[i].left_ms = crypt.now_ms() }
-    if drop_presence(mut r.presence, who) { r.presence_dirty = true }
+    if r.presence.len() > 0 && drop_presence(mut r.presence, who) { r.presence_dirty = true }
 }
 
 priv fn Room.forget(mut r: Room, i: u64) {
     let who = Who { device: r.seats[i].who.device.clone(), client: r.seats[i].who.client.clone() }
     for w in r.seats[i].wants { r.leave_view(w.view) }
-    let _ = try r.seats.remove(i)
-    if drop_presence(mut r.presence, who) { r.presence_dirty = true }
+    let _ = r.seat_index.remove(seat_key(who))
+    let last = r.seats.len() - 1
+    if i != last {
+        let moved_key = seat_key(r.seats[last].who)
+        if (try r.seats.pop()).ok() is .Some(s) { r.seats[i] = move s }
+        r.seat_index.insert(moved_key, i)
+    } else {
+        let _ = try r.seats.pop()
+    }
+    if r.turn >= r.seats.len() { r.turn = 0 }
+    if r.presence.len() > 0 && drop_presence(mut r.presence, who) { r.presence_dirty = true }
     r.sweep()
 }
 
@@ -167,7 +186,11 @@ priv fn Room.sweep(mut r: Room) {
     if !r.views.any({ v => v.users == 0 }) { return }
     r.views.retain { v => v.users > 0 }
     r.places = Map.new()
-    for i in 0..r.views.len() { r.places.insert(r.views[i].name.clone(), i) }
+    r.presence_views = 0
+    for i in 0..r.views.len() {
+        r.places.insert(r.views[i].name.clone(), i)
+        if r.views[i].way is .Presence { r.presence_views += 1 }
+    }
 }
 
 /// Makes `raw` the query `q` of a client.
@@ -183,6 +206,7 @@ priv fn Room.want(mut r: Room, i: u64, q: str, raw: std.json.Value) needs { cryp
             .None => {
                 let v = try { view_of(name, who, raw)? } catch { Refused { why } => View { name: name.clone(), who, query: crypt.Query { kind: "" }, way: .Made, from: [], stale: false, trouble: why }, _ => ? }
                 v.users = 1
+                if v.way is .Presence { r.presence_views += 1 }
                 r.places.insert(name, r.views.len())
                 r.views.push(v)
             }
@@ -278,8 +302,9 @@ pub fn Room.post(mut r: Room, who: Who, body: std.json.Value, mut fx: Vec<Effect
 
 /// Does `actions` as the person at `who` would, for a host that has something of its own to do there.
 pub fn Room.perform(mut r: Room, who: Who, actions: std.json.Value, mut fx: Vec<Effect>) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock, std.sys.Random } fails { crypt.Broken, Refused } {
-    if r.find(who) is .Some(i) { r.seats[i].app_stale = true }
-    let read = read_by(who, if r.find(who) is .Some(i) { r.queries(i, .None) } else { [] }, [])?
+    let at = r.find(who)
+    if at is .Some(i) { r.seats[i].app_stale = true }
+    let read = read_by(who, if at is .Some(i) { r.queries(i, .None) } else { [] }, [])?
     act(who, actions, mut fx, mut read)?
 }
 
@@ -305,10 +330,12 @@ pub fn Room.settle(mut r: Room) -> bool needs { crypt.Crypt, Shelf, std.sys.Cloc
     }
     let waits = false
     for v in mut r.views { if !v.refresh(now)? { waits = true } }
-    if prune_presence(mut r.presence, now) { r.presence_dirty = true }
-    if r.presence_dirty || r.views.any({ v => v.way is .Presence && v.ver == 0 }) {
+    if r.presence.len() > 0 && prune_presence(mut r.presence, now) { r.presence_dirty = true }
+    if r.presence_views > 0 && (r.presence_dirty || r.views.any({ v => v.way is .Presence && v.ver == 0 })) {
         r.presence_dirty = false
         for v in mut r.views { if v.way is .Presence { v.apply_presence(r.presence)? } }
+    } else if r.presence_dirty {
+        r.presence_dirty = false
     }
     let i: u64 = 0
     while i < r.seats.len() {

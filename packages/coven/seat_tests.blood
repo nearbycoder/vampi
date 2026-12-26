@@ -269,3 +269,65 @@ test "live queries stream reactive aggregations and cross-kind joins" {
         assert post(mut r, c.who, bad_imp)?.contains("cannot be imported")
     }
 }
+
+priv fn assert_seat_index_consistent(r: Room) {
+    assert r.seat_index.len() == r.seats.len()
+    for i in 0..r.seats.len() {
+        assert seat_find(r, r.seats[i].who) == .Some(i)
+    }
+}
+
+test "multi-seat Room maintains O(1) seat_index across 64 seats joining, posting, leaving, and expiring" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        for d in 0..32 { crypt.pour("devices", "d$d", .Some(json("{\"name\":\"Dev $d\"}")))? }
+        let r = Room.new(5000)
+        // Presence fast-path when no shared page is active.
+        assert !r.needs_presence_prune(5000)
+
+        let seats: Vec<Who> = []
+        for i in 0..64 {
+            let who = Who { device: "d${i / 2}", client: "client_${i}_abcdef" }
+            r.join(who, [], 0)?
+            seats.push(who)
+        }
+        assert r.seats.len() == 64 && r.devices().len() == 32
+        assert_seat_index_consistent(r)
+
+        // Every seat can post wants and receive events via O(1) lookup.
+        let q: Vec<(str, str)> = [("cards", r#"{"kind":"cards"}"#)]
+        for i in 0..64 {
+            assert post(mut r, seats[i], wants(q))? == r#"{"refused":[]}"#
+        }
+        let _ = r.settle()?
+        for i in 0..64 {
+            let o = r.next_for(seats[i])?
+            assert o is .Some(_)
+        }
+
+        // Half the seats leave (odd indices), then expire after AWAY_MS — swap-remove must keep seat_index exact.
+        for i in 0..64 {
+            if i % 2 == 1 { r.leave(seats[i]) }
+        }
+        assert r.devices().len() == 32
+        wait(AWAY_MS + 1000)
+        let _ = r.settle()?
+        assert r.seats.len() == 32
+        assert_seat_index_consistent(r)
+        for i in 0..64 {
+            if i % 2 == 1 {
+                assert seat_find(r, seats[i]) is .None
+                assert post(mut r, seats[i], wants(q))? == "409"
+            } else {
+                assert seat_find(r, seats[i]) is .Some(_)
+            }
+        }
+
+        // Removing 10 devices kicks their remaining seats via Room.removed() and keeps seat_index exact.
+        for d in 0..10 { crypt.delete("devices", "d$d", by("you"))? }
+        let kicked = r.removed()?
+        assert kicked.len() == 10 && r.seats.len() == 22 && r.devices().len() == 22
+        assert_seat_index_consistent(r)
+    }
+}

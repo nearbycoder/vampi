@@ -69,3 +69,67 @@ test "what does not fit is refused" {
         assert !fits
     }
 }
+
+priv fn make_row(id: str, n: u64) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", .Str { value: id.clone() })
+    o.push("n", std.json.Value.from_u64(n))
+    (move o).finish()
+}
+
+priv fn verify_round_trip(old: Vec<std.json.Value>, new: Vec<std.json.Value>) -> u64 {
+    let ops = diff(old, new)
+    let count = ops.len()
+    let ops_json = std.json.Value.parse(text(ops)) ?? .Null
+    let got = old.clone()
+    let ok = try { apply(mut got, ops_json)?; true } catch { Misfit {} => false }
+    assert ok
+    assert got.len() == new.len()
+    for i in 0..new.len() {
+        assert id_of(got[i]) == id_of(new[i])
+        assert change(got[i], new[i], .None) is .None
+    }
+    count
+}
+
+test "2000-row diff and apply round-trip for identical, tail-append, reverse, and shuffled" {
+    let base: Vec<std.json.Value> = [make_row("r$i", i) for i in 0..2000]
+
+    // Identical list: 0 ops.
+    assert verify_round_trip(base, base) == 0
+
+    // Single tail append: 1 put op.
+    let appended = base.clone()
+    appended.push(make_row("r2000", 2000))
+    assert verify_round_trip(base, appended) == 1
+
+    // Single row moved from front to back: 1 move op.
+    let front_to_back: Vec<std.json.Value> = []
+    for i in 1..2000 { front_to_back.push(base[i].clone()) }
+    front_to_back.push(make_row("r0", 9999))
+    assert verify_round_trip(base, front_to_back) == 1
+
+    // Full reverse of 2000 rows: LIS length is 1, so 1999 moves.
+    let rev: Vec<std.json.Value> = [base[1999 - i].clone() for i in 0..2000]
+    assert verify_round_trip(base, rev) == 1999
+
+    // Deterministic Fisher-Yates shuffle + edits + deletes + inserts on 2000 rows.
+    let shuf = base.clone()
+    let seed: u64 = 42
+    for i in 0..2000 {
+        let j = 1999 - i
+        if j == 0 { break }
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let pick = (seed / 65536) % (j + 1)
+        let tmp = shuf[j].clone()
+        shuf[j] = shuf[pick].clone()
+        shuf[pick] = tmp
+    }
+    // Mutate some rows, drop 100 rows, insert 100 new rows.
+    shuf.truncate(1900)
+    for i in 0..100 { shuf.push(make_row("new$i", i + 5000)) }
+    shuf[0] = make_row(id_of(shuf[0]), 77777)
+    shuf[500] = make_row(id_of(shuf[500]), 88888)
+    let shuf_ops = verify_round_trip(base, shuf)
+    assert shuf_ops > 0 && shuf_ops <= 2100
+}
