@@ -186,3 +186,125 @@ test "an agent can write a feed but never allow it" {
         assert tool("put_records", r#"{"records":[{"kind":"feeds","id":"bad","fields":{"title":"Bad","source":{"web":"http://127.0.0.1/"},"into":"x","every":"2m","key":"{item.id}","fields":{"title":"{item.title}"}}}]}"#)?.starts_with("refused")
     }
 }
+
+test "50+ automations tick scheduling and automations() view assembly parity and speed" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        at_address("https://vampi.example.org", true)?
+        let fx: Vec<Effect> = []
+
+        // 25 crons: paused, ask, code, 5-field cron schedules, and fixed-interval crons.
+        for i in 0..25u64 {
+            let id = "c$i"
+            if i == 0 {
+                keep_row("crons", id, r#"{"title":"Cron paused","when":"every 5m","paused":true,"do":[{"put":"cards/p","fields":{"owner":"Cron"}}]}"#)?
+            } else if i == 1 {
+                keep_row("crons", id, r#"{"title":"Cron ask","when":"every 10m","do":[{"ask":"Check in"}]}"#)?
+                reply("once", mut fx)?
+            } else if i == 2 {
+                keep_row("crons", id, r#"{"title":"Cron code","when":"every 15m","code":"return 42"}"#)?
+                reply("once", mut fx)?
+            } else if i % 5 == 0 {
+                keep_row("crons", id, "{\"title\":\"Cron $i\",\"when\":\"0 8 * * 1-5\",\"do\":[{\"put\":\"cards/$id\",\"fields\":{\"owner\":\"Cron$i\"}}]}")?
+            } else {
+                keep_row("crons", id, "{\"title\":\"Cron $i\",\"when\":\"every 5m\",\"do\":[{\"put\":\"cards/$id\",\"fields\":{\"owner\":\"Cron$i\"}}]}")?
+            }
+        }
+
+        // 25 feeds: hook feed, paused feed, 22 approved interval feeds, and 1 unapproved feed (last so earlier replies match cleanly).
+        for i in 0..25u64 {
+            let id = "f$i"
+            if i == 0 {
+                keep_row("feeds", id, r#"{"title":"Hook feed","source":{"hook":true},"into":"hook_events","key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
+                reply("once", mut fx)?
+            } else if i == 1 {
+                keep_row("feeds", id, r#"{"title":"Paused feed","source":{"github":"my_prs"},"into":"p_prs","every":"5m","paused":true,"key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
+                reply("once", mut fx)?
+            } else if i == 24 {
+                keep_row("feeds", id, r#"{"title":"Unapproved feed","source":{"github":"my_prs"},"into":"u_prs","every":"5m","key":"{item.id}","fields":{"title":"{item.title}"}}"#)?
+            } else {
+                keep_row("feeds", id, "{\"title\":\"Feed $i\",\"source\":{\"github\":\"my_prs\"},\"into\":\"items_$i\",\"every\":\"5m\",\"key\":\"{item.id}\",\"fields\":{\"title\":\"{item.title}\"}}")?
+                reply("once", mut fx)?
+            }
+        }
+
+        // 10 triggers: 1 code trigger (approved before f24's pending ask would interfere — use direct allow task) and 9 record-only triggers.
+        for i in 0..10u64 {
+            let id = "t$i"
+            if i == 0 {
+                keep_row("triggers", id, r#"{"title":"Trigger code","kind":"tasks","ops":["add"],"code":"return input.id"}"#)?
+                let tr = crypt.get("triggers", id)? ?? empty()
+                let th = terms("triggers", tr)
+                press("{\"automation\":\"triggers/$id\",\"task\":\"allow\",\"terms\":\"$th\"}", "{}", mut fx)?
+            } else {
+                keep_row("triggers", id, "{\"title\":\"Trigger $i\",\"kind\":\"tasks\",\"ops\":[\"add\"],\"do\":[{\"add\":\"log_$i\",\"fields\":{\"n\":\"$i\"}}]}")?
+            }
+        }
+
+        // Initial tick initializes all due times, starts the 22 approved active feeds, and writes the schedule index.
+        fx.clear()
+        let _ = tick(utc(), mut fx)?
+        assert started(fx).0 == 22
+        assert crypt.meta(TIDE_SCHED_META)? is .Some(_)
+
+        // Mark all 22 active feeds as unchanged so they schedule out 5m ahead.
+        for i in 2..24u64 {
+            on_got("f$i", .Unchanged { state: "s$i", wait_ms: 0 }, utc(), mut fx)?
+        }
+        // Rebuild schedule index once; nothing is due yet.
+        fx.clear()
+        assert !tick(utc(), mut fx)?
+        assert fx.len() == 0 && crypt.meta(TIDE_SCHED_META)? is .Some(_)
+
+        // 100 consecutive idle 1-second ticks take the O(1) schedule-index fast path and fire nothing.
+        for _ in 0..100u64 {
+            wait(1000)
+            assert !tick(utc(), mut fx)?
+        }
+        assert fx.len() == 0
+
+        // Targeted due dispatch: force cron c3 due and trigger paused cron c0 via `run` task.
+        set_tide("crons", "c3", one("due", num(1)))?
+        press(r#"{"automation":"crons/c0","task":"run"}"#, "{}", mut fx)?
+        fx.clear()
+        assert tick(utc(), mut fx)?
+        assert veins.str_at(crypt.get("cards", "c3")? ?? empty(), "owner") == "Cron3"
+        assert veins.str_at(crypt.get("cards", "p")? ?? empty(), "owner") == "Cron"
+
+        // Another 20 idle ticks fire nothing; paused cron c0 does not re-fire.
+        for _ in 0..20u64 {
+            wait(1000)
+            assert !tick(utc(), mut fx)?
+        }
+        assert fx.len() == 0
+
+        // Unpausing feed f1 via record edit invalidates the schedule index and starts it on next tick.
+        crypt.patch("feeds", "f1", one("paused", .Null), by("you"))?
+        fx.clear()
+        let _ = tick(utc(), mut fx)?
+        assert started(fx).0 == 1
+
+        // Parity check: batched `automations()` over all 60 automations matches standalone `automation()` byte-for-byte.
+        let rows = automations()?
+        assert rows.len() == 60
+        let expected: Vec<std.json.Value> = []
+        for kind in ["crons", "feeds", "triggers"] {
+            for v in crypt.all(kind)? { expected.push(automation(kind, v)?) }
+        }
+        assert rows.len() == expected.len()
+        for i in 0..rows.len() {
+            assert rows[i].encode() == expected[i].encode()
+        }
+
+        // Fast interval parser parity check against veins.next.
+        for spec in ["every 10s", "every 5m", "2m", "every 2 hours", "every 1d"] {
+            let .Some(step) = parse_every_ms(spec) else { assert false; return }
+            let via_veins = veins.next(spec, { (_s: i64) -> i32 => 0i32 }, 100_000) ?? 0
+            assert via_veins == 100_000 + step
+        }
+        for non_interval in ["every 5s", "0 8 * * 1-5", "@daily", "hook", ""] {
+            assert parse_every_ms(non_interval) is .None
+        }
+    }
+}
