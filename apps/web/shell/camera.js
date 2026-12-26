@@ -1,6 +1,10 @@
 // Browser camera, barcode, and document scanner bridge for Vampi (`Order.Scan`).
 // Supports `photo`, `barcode` (native BarcodeDetector + pure-JS EAN-13/UPC-A & manual fallback),
 // and `document` (live Sobel edge detection + cropped contrast-enhanced capture).
+// Includes front/rear camera toggle, torch toggle when supported by track capabilities,
+// keyboard shortcuts (Escape to cancel, Space/Enter to capture), and guaranteed track cleanup.
+
+const G = () => (typeof self !== 'undefined' ? self : globalThis)
 
 const BARCODE_FORMATS = [
   'qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e',
@@ -12,6 +16,129 @@ const EAN_L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001',
 const EAN_G = ['0100111', '0110011', '0011011', '0100001', '0011101', '0111001', '0000101', '0010001', '0001001', '0010111']
 const EAN_R = ['1110010', '1100110', '1101100', '1000010', '1011100', '1001110', '1010000', '1000100', '1001000', '1110100']
 const EAN_FIRST = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL']
+
+export const FACING_MODES = ['environment', 'user']
+
+export function nextFacingMode(current) {
+  return current === 'user' ? 'environment' : 'user'
+}
+
+export function stopMediaStream(stream) {
+  if (!stream) return
+  for (const t of stream.getTracks?.() ?? []) {
+    try { t.stop() } catch {}
+  }
+}
+
+export function getVideoTrack(stream) {
+  if (!stream) return null
+  return stream.getVideoTracks?.()[0]
+    ?? stream.getTracks?.().find(t => !t.kind || t.kind === 'video')
+    ?? stream.getTracks?.()[0]
+    ?? null
+}
+
+export function getTrackTorchSupport(stream) {
+  const track = getVideoTrack(stream)
+  if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
+    return false
+  }
+  try {
+    return Boolean(track.getCapabilities()?.torch)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Manages camera MediaStream acquisition, front/rear facingMode switching,
+ * torch capability & constraint toggling, and race-safe track cleanup.
+ */
+export class CameraSession {
+  constructor({ getUserMedia, facingMode = 'environment' } = {}) {
+    this.getUserMedia = getUserMedia ?? (constraints => G().navigator.mediaDevices.getUserMedia(constraints))
+    this.facingMode = facingMode === 'user' ? 'user' : 'environment'
+    this.stream = null
+    this.torchSupported = false
+    this.torchOn = false
+    this.active = false
+    this._seq = 0
+  }
+
+  getVideoTrack() {
+    return getVideoTrack(this.stream)
+  }
+
+  async start(facingMode = this.facingMode) {
+    this.facingMode = facingMode === 'user' ? 'user' : 'environment'
+    this.stop()
+    const seq = ++this._seq
+    this.active = true
+
+    let stream = null
+    try {
+      stream = await this.getUserMedia({
+        video: { facingMode: { ideal: this.facingMode }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false,
+      })
+    } catch (err) {
+      if (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError') {
+        stream = await this.getUserMedia({ video: true, audio: false })
+      } else {
+        this.active = false
+        throw err
+      }
+    }
+
+    if (!this.active || seq !== this._seq) {
+      stopMediaStream(stream)
+      return null
+    }
+
+    this.stream = stream
+    this.torchOn = false
+    this.torchSupported = getTrackTorchSupport(stream)
+    return stream
+  }
+
+  async flip() {
+    return this.start(nextFacingMode(this.facingMode))
+  }
+
+  async setTorch(on) {
+    const desired = Boolean(on)
+    if (!this.torchSupported) return false
+    const track = this.getVideoTrack()
+    if (!track || typeof track.applyConstraints !== 'function') return false
+    try {
+      await track.applyConstraints({ advanced: [{ torch: desired }] })
+      this.torchOn = desired
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async toggleTorch() {
+    return this.setTorch(!this.torchOn)
+  }
+
+  stop() {
+    this._seq++
+    this.active = false
+    if (this.torchOn) {
+      const track = this.getVideoTrack()
+      try {
+        Promise.resolve(track?.applyConstraints?.({ advanced: [{ torch: false }] })).catch(() => {})
+      } catch {}
+    }
+    this.torchOn = false
+    this.torchSupported = false
+    const stream = this.stream
+    this.stream = null
+    stopMediaStream(stream)
+  }
+}
 
 export function decodeEan13Scanline(gray, width) {
   let min = 255, max = 0
@@ -139,6 +266,7 @@ function enhanceDocumentCanvas(ctx, w, h) {
 }
 
 function captureFrame(video, mode, bounds) {
+  const doc = G().document
   const vw = video.videoWidth || 1280, vh = video.videoHeight || 720
   const sx = bounds ? Math.round(bounds.x * vw) : 0
   const sy = bounds ? Math.round(bounds.y * vh) : 0
@@ -147,7 +275,7 @@ function captureFrame(video, mode, bounds) {
   const maxSide = 1600
   const scale = Math.min(1, maxSide / Math.max(sw, sh))
   const cw = Math.max(1, Math.round(sw * scale)), ch = Math.max(1, Math.round(sh * scale))
-  const canvas = document.createElement('canvas')
+  const canvas = doc.createElement('canvas')
   canvas.width = cw; canvas.height = ch
   const ctx = canvas.getContext('2d', { willReadFrequently: mode === 'document' })
   ctx.drawImage(video, sx, sy, sw, sh, 0, 0, cw, ch)
@@ -159,19 +287,21 @@ function captureFrame(video, mode, bounds) {
 }
 
 async function createBarcodeDetector() {
-  if (typeof self.BarcodeDetector !== 'function') return null
+  const Detector = G().BarcodeDetector
+  if (typeof Detector !== 'function') return null
   try {
-    const supported = typeof self.BarcodeDetector.getSupportedFormats === 'function'
-      ? await self.BarcodeDetector.getSupportedFormats()
+    const supported = typeof Detector.getSupportedFormats === 'function'
+      ? await Detector.getSupportedFormats()
       : BARCODE_FORMATS
     const formats = BARCODE_FORMATS.filter(f => supported.includes(f))
-    return formats.length ? new self.BarcodeDetector({ formats }) : null
+    return formats.length ? new Detector({ formats }) : null
   } catch {
     return null
   }
 }
 
 function readImageFile(file, mode) {
+  const doc = G().document
   return new Promise(resolve => {
     const reader = new FileReader()
     reader.onerror = () => resolve({ mode, error: 'Could not read image file.' })
@@ -182,7 +312,7 @@ function readImageFile(file, mode) {
         const maxSide = 1600
         const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
         const cw = Math.max(1, Math.round(img.width * scale)), ch = Math.max(1, Math.round(img.height * scale))
-        const canvas = document.createElement('canvas')
+        const canvas = doc.createElement('canvas')
         canvas.width = cw; canvas.height = ch
         const ctx = canvas.getContext('2d', { willReadFrequently: mode === 'document' })
         ctx.drawImage(img, 0, 0, cw, ch)
@@ -206,26 +336,34 @@ function readImageFile(file, mode) {
  * Opens an accessible camera/scanner overlay for `photo`, `barcode`, or `document`.
  * Always resolves with a structured result object (never throws).
  */
-export function openScanner(rawMode = 'photo') {
-  const mode = rawMode === 'barcode' || rawMode === 'document' ? rawMode : 'photo'
+export function openScanner(rawMode = 'photo', opts = {}) {
+  const g = G()
+  const doc = g.document
+  const options = typeof rawMode === 'object' && rawMode !== null ? rawMode : opts
+  const requestedMode = typeof rawMode === 'object' && rawMode !== null ? rawMode.mode : rawMode
+  const mode = requestedMode === 'barcode' || requestedMode === 'document' ? requestedMode : 'photo'
+  const initialFacing = options?.facingMode === 'user' ? 'user' : 'environment'
+
   return new Promise(resolve => {
-    let settled = false, stream = null, raf = 0, facing = 'environment', docBounds = null, detector = null
-    const overlay = document.createElement('div')
+    let settled = false, raf = 0, docBounds = null, detector = null
+    const session = new CameraSession({ facingMode: initialFacing })
+
+    const overlay = doc.createElement('div')
     overlay.setAttribute('role', 'dialog')
     overlay.setAttribute('aria-modal', 'true')
     overlay.setAttribute('aria-label', mode === 'barcode' ? 'Barcode scanner' : mode === 'document' ? 'Document scanner' : 'Camera')
     overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(10,10,12,0.94);color:#eeebe9;display:flex;flex-direction:column;font-family:system-ui,-apple-system,sans-serif;'
 
-    const topBar = document.createElement('div')
+    const topBar = doc.createElement('div')
     topBar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:14px 18px;gap:12px;'
-    const title = document.createElement('span')
+    const title = doc.createElement('span')
     title.textContent = mode === 'barcode' ? 'Scan barcode or QR code' : mode === 'document' ? 'Scan document' : 'Take photo'
     title.style.cssText = 'font-weight:600;font-size:15px;'
-    const actionsTop = document.createElement('div')
+    const actionsTop = doc.createElement('div')
     actionsTop.style.cssText = 'display:flex;gap:8px;'
 
     const mkBtn = (label, primary = false) => {
-      const b = document.createElement('button')
+      const b = doc.createElement('button')
       b.type = 'button'
       b.textContent = label
       b.style.cssText = primary
@@ -234,37 +372,56 @@ export function openScanner(rawMode = 'photo') {
       return b
     }
 
+    const torchBtn = mkBtn('Torch Off')
+    torchBtn.hidden = true
+    torchBtn.setAttribute('aria-pressed', 'false')
+    torchBtn.setAttribute('aria-label', 'Toggle camera torch')
+
     const flipBtn = mkBtn('Flip')
     const closeBtn = mkBtn('Cancel')
-    actionsTop.append(flipBtn, closeBtn)
+    actionsTop.append(torchBtn, flipBtn, closeBtn)
     topBar.append(title, actionsTop)
 
-    const stage = document.createElement('div')
+    const syncControls = () => {
+      const isRear = session.facingMode === 'environment'
+      flipBtn.textContent = isRear ? 'Flip (Rear)' : 'Flip (Front)'
+      flipBtn.setAttribute('aria-label', isRear ? 'Switch to front camera' : 'Switch to rear camera')
+      if (flipBtn.dataset) flipBtn.dataset.facingMode = session.facingMode
+
+      torchBtn.hidden = !session.torchSupported
+      torchBtn.textContent = session.torchOn ? 'Torch On' : 'Torch Off'
+      torchBtn.setAttribute('aria-pressed', String(session.torchOn))
+      if (torchBtn.dataset) torchBtn.dataset.torch = session.torchOn ? 'on' : 'off'
+    }
+    syncControls()
+
+    const stage = doc.createElement('div')
     stage.style.cssText = 'position:relative;flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:12px;'
-    const video = document.createElement('video')
+    const video = doc.createElement('video')
     video.playsInline = true; video.muted = true; video.autoplay = true
     video.style.cssText = 'max-width:100%;max-height:100%;border-radius:12px;background:#000;object-fit:contain;'
-    const guide = document.createElement('canvas')
+    const guide = doc.createElement('canvas')
     guide.style.cssText = 'position:absolute;pointer-events:none;inset:0;width:100%;height:100%;'
-    const status = document.createElement('div')
+    const status = doc.createElement('div')
     status.style.cssText = 'position:absolute;bottom:16px;left:50%;transform:translateX(-50%);background:rgba(12,11,11,0.78);padding:6px 12px;border-radius:999px;font-size:13px;color:#d6d0cc;'
     status.textContent = 'Starting camera…'
     stage.append(video, guide, status)
 
-    const footer = document.createElement('div')
+    const footer = doc.createElement('div')
     footer.style.cssText = 'display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;padding:16px 18px 24px;'
     const captureBtn = mkBtn(mode === 'document' ? 'Capture document' : mode === 'barcode' ? 'Scan frame' : 'Capture photo', true)
     const uploadBtn = mkBtn('Choose file')
-    const fileInput = document.createElement('input')
-    fileInput.type = 'file'; fileInput.accept = 'image/*'; fileInput.capture = 'environment'; fileInput.hidden = true
+    const fileInput = doc.createElement('input')
+    fileInput.type = 'file'; fileInput.accept = 'image/*'; fileInput.capture = initialFacing; fileInput.hidden = true
 
     let manualInput = null
+    let enterBtn = null
     if (mode === 'barcode') {
-      manualInput = document.createElement('input')
+      manualInput = doc.createElement('input')
       manualInput.type = 'text'
       manualInput.placeholder = 'Or enter code manually'
       manualInput.style.cssText = 'background:#131211;color:#eeebe9;border:1px solid #383330;border-radius:8px;padding:8px 12px;font-size:14px;min-width:190px;'
-      const enterBtn = mkBtn('Use code')
+      enterBtn = mkBtn('Use code')
       enterBtn.onclick = () => {
         const val = manualInput.value.trim()
         if (val) finish({ mode: 'barcode', value: val, format: 'manual' })
@@ -276,19 +433,63 @@ export function openScanner(rawMode = 'photo') {
     }
 
     overlay.append(topBar, stage, footer)
-    document.body.appendChild(overlay)
+    doc.body.appendChild(overlay)
+
+    const cancelFrame = () => {
+      if (raf) {
+        g.cancelAnimationFrame?.(raf)
+        raf = 0
+      }
+    }
 
     const stopStream = () => {
-      cancelAnimationFrame(raf); raf = 0
-      if (stream) { for (const t of stream.getTracks()) t.stop(); stream = null }
+      cancelFrame()
+      session.stop()
+      video.srcObject = null
+      syncControls()
     }
-    const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); finish({ mode, cancelled: true }) } }
-    addEventListener('keydown', onKey, { capture: true })
+
+    const triggerCapture = () => {
+      if (video.readyState < 2) { fileInput.click(); return }
+      finish(captureFrame(video, mode, mode === 'document' ? docBounds : null))
+    }
+
+    const secondaryButtons = new Set([torchBtn, flipBtn, closeBtn, uploadBtn, enterBtn].filter(Boolean))
+    const onKey = e => {
+      if (e.key === 'Escape') {
+        e.preventDefault?.()
+        finish({ mode, cancelled: true })
+        return
+      }
+      const isCaptureKey = e.key === ' ' || e.key === 'Spacebar' || e.code === 'Space' || e.key === 'Enter'
+      if (!isCaptureKey) return
+      const target = e.target
+      const tag = target?.tagName?.toUpperCase?.()
+      if (target === manualInput || tag === 'INPUT' || tag === 'TEXTAREA') return
+      if (secondaryButtons.has(target)) return
+      e.preventDefault?.()
+      triggerCapture()
+    }
+
+    const onVisibilityChange = () => {
+      if (doc.visibilityState === 'hidden') {
+        finish({ mode, cancelled: true, reason: 'visibility' })
+      }
+    }
+    const onPageHide = () => {
+      finish({ mode, cancelled: true, reason: 'pagehide' })
+    }
+
+    g.addEventListener?.('keydown', onKey, { capture: true })
+    doc.addEventListener?.('visibilitychange', onVisibilityChange)
+    g.addEventListener?.('pagehide', onPageHide)
 
     const finish = result => {
       if (settled) return
       settled = true
-      removeEventListener('keydown', onKey, { capture: true })
+      g.removeEventListener?.('keydown', onKey, { capture: true })
+      doc.removeEventListener?.('visibilitychange', onVisibilityChange)
+      g.removeEventListener?.('pagehide', onPageHide)
       stopStream()
       overlay.remove()
       resolve(result)
@@ -311,7 +512,7 @@ export function openScanner(rawMode = 'photo') {
       finish(res)
     }
 
-    const probeCanvas = document.createElement('canvas')
+    const probeCanvas = doc.createElement('canvas')
     const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true })
     let lastProbe = 0
 
@@ -369,44 +570,58 @@ export function openScanner(rawMode = 'photo') {
           if (docBounds) {
             gctx.strokeStyle = '#7fb394'; gctx.lineWidth = 3
             gctx.strokeRect(ox + docBounds.x * rect.width, oy + docBounds.y * rect.height, docBounds.w * rect.width, docBounds.h * rect.height)
-            status.textContent = 'Document detected — press Capture'
+            status.textContent = 'Document detected — press Space or Enter to capture'
           } else {
             status.textContent = 'Align document edges inside frame'
           }
         }
       }
-      raf = requestAnimationFrame(scanLoop)
+      raf = g.requestAnimationFrame?.(scanLoop) ?? 0
     }
 
     const startCamera = async () => {
-      stopStream()
-      if (!navigator.mediaDevices?.getUserMedia) {
+      cancelFrame()
+      if (!g.navigator?.mediaDevices?.getUserMedia) {
         status.textContent = 'Camera unavailable — choose a file or enter manually'
         return
       }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-          audio: false,
-        })
-        if (settled) { stopStream(); return }
+        const stream = await session.start(session.facingMode)
+        if (!stream || settled) {
+          if (settled) session.stop()
+          return
+        }
         video.srcObject = stream
-        await video.play()
+        fileInput.capture = session.facingMode
+        await video.play?.()
+        if (settled) { session.stop(); return }
+        syncControls()
         status.textContent = mode === 'barcode'
           ? (detector ? 'Point camera at barcode or QR code' : 'Point at EAN/UPC barcode or enter code')
-          : mode === 'document' ? 'Align document inside frame' : 'Ready'
-        if (mode === 'barcode' || mode === 'document') raf = requestAnimationFrame(scanLoop)
+          : mode === 'document' ? 'Align document inside frame' : 'Ready — Space/Enter to capture, Esc to cancel'
+        if (mode === 'barcode' || mode === 'document') raf = g.requestAnimationFrame?.(scanLoop) ?? 0
       } catch (err) {
+        if (settled) return
+        stopStream()
         status.textContent = `Camera permission denied (${err?.name || 'unavailable'}) — choose a file`
       }
     }
 
-    flipBtn.onclick = () => { facing = facing === 'environment' ? 'user' : 'environment'; startCamera() }
-    captureBtn.onclick = () => {
-      if (video.readyState < 2) { fileInput.click(); return }
-      finish(captureFrame(video, mode, mode === 'document' ? docBounds : null))
+    torchBtn.onclick = async () => {
+      await session.toggleTorch()
+      syncControls()
     }
+    flipBtn.onclick = () => {
+      session.facingMode = nextFacingMode(session.facingMode)
+      syncControls()
+      startCamera()
+    }
+    captureBtn.onclick = triggerCapture
 
-    createBarcodeDetector().then(d => { detector = d; startCamera() })
+    createBarcodeDetector().then(d => {
+      if (settled) return
+      detector = d
+      startCamera()
+    })
   })
 }
