@@ -6,18 +6,40 @@ namespace coven
 
 priv const PASTED: u64 = 40
 
+priv fn is_hex16(s: str) -> bool {
+    if s.len() != 16 { return false }
+    for i in 0..16u64 {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
 /// What is to be added, as the action names it. Refused when it names anything but pages, styles and their parts.
 priv fn to_add(a: std.json.Value) -> Vec<(str, str)> fails { Refused } {
     let out: Vec<(str, str)> = []
-    let wrong = "that cannot be added"
-    for x in listed(veins.at(a, "add")) {
-        let (path, hash) = (veins.str_at(x, "path"), veins.str_at(x, "hash"))
+    let raw = listed(veins.at(a, "add"))
+    if raw.len() == 0 { fail Refused { why: "nothing to add: paste a page or style bundle first" } }
+    if raw.len() > PASTED { fail Refused { why: "too many modules in one paste (limit is $PASTED)" } }
+    for x in raw {
+        let (path, hash) = (veins.str_at(x, "path").trim().clone(), veins.str_at(x, "hash").trim().clone())
         let kind = split_path(path).0
-        if (kind != "pages" && kind != "styles" && kind != "parts") || hash.len() != 16 || out.any({ o => o.0 == path }) { fail Refused { why: wrong } }
+        if kind != "pages" && kind != "styles" && kind != "parts" {
+            fail Refused { why: "cannot add `$path`: only pages, styles, and parts can be pasted" }
+        }
+        if !is_hex16(hash) {
+            fail Refused { why: "cannot add `$path`: invalid module hash — copy and paste the bundle again" }
+        }
+        if out.any({ o => o.0 == path }) {
+            fail Refused { why: "duplicate module `$path` in pasted bundle" }
+        }
         check_path(path)?
         out.push((path, hash))
     }
-    if out.len() == 0 || out.len() > PASTED || !out.any({ o => !o.0.starts_with("parts/") }) { fail Refused { why: wrong } }
+    if !out.any({ o => !o.0.starts_with("parts/") }) {
+        fail Refused { why: "a pasted bundle must include at least one page or style" }
+    }
     out
 }
 
@@ -35,6 +57,17 @@ priv fn may_replace(path: str) -> bool needs { crypt.Crypt, Shelf } fails { cryp
 
 priv fn free_path(path: str, not: Vec<str>) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     loop (n: i64 = 2) { let to = "$path-$n"; if !is_taken(to)? && !not.contains(to) { break to }; continue(n + 1) }
+}
+
+/// Checks if a numbered copy (`path-2`, `path-3`, …) already holds the exact same `hash`, so
+/// re-pasting an already-renamed bundle deduplicates instead of creating `path-3`, `path-4`, …
+priv fn existing_copy_with_hash(path: str, hash: str, not: Vec<str>) -> Option<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    loop (n: i64 = 2) {
+        let to = "$path-$n"
+        if !is_taken(to)? { break .None }
+        if !not.contains(to) && module(to)? is .Some(m) && m.hash == hash { break .Some(to) }
+        continue(n + 1)
+    }
 }
 
 priv fn add_words(a: std.json.Value) -> Words needs { crypt.Crypt, Shelf } fails { crypt.Broken, Refused } {
@@ -56,16 +89,36 @@ priv fn add_pasted(who: Who, a: std.json.Value, given: std.json.Value) -> std.js
     for x in all {
         let source = veins.str_at(veins.at(given, "sources"), x.1)
         if source.len() == 0 || hash_of(source) != x.1 { fail Refused { why: "what came is not what was shown. Copy and paste it once more" } }
-        if source.len() > SOURCE_BYTES { fail Refused { why: "that is ${source.len() / 1000} KB, and a page may have ${SOURCE_BYTES / 1000}" } }
+        if source.len() > SOURCE_BYTES { fail Refused { why: "`${x.0}` is ${(source.len() + 1023) / 1024} KB, which exceeds the ${SOURCE_BYTES / 1024} KB limit per module" } }
         let to = x.0.clone()
         if is_taken(to)? && !(module(to)? is .Some(m) && m.hash == x.1) {
             let over = replace && (if to.starts_with("parts/") { !is_shared(to, page)? } else { may_replace(to)? })
-            if !over { to = free_path(to, [n.path.clone() for n in new])?; moved.push((x.0.clone(), to.clone())) }
+            if !over {
+                let taken_now = [n.path.clone() for n in new]
+                to = existing_copy_with_hash(to, x.1, taken_now.clone())? ?? free_path(to, taken_now)?
+                moved.push((x.0.clone(), to.clone()))
+            }
         }
         new.push(Piece { path: to, hash: x.1.clone(), source })
     }
     // A part under another name is taken under that name.
     for m in moved { if m.0.starts_with("parts/") { for n in mut new { for q in ["'", "\""] { n.source = n.source.replace("$q${m.0}$q", "$q${m.1}$q") }; n.hash = hash_of(n.source) } } }
+    // If rewriting part imports makes a moved module identical to an already-installed numbered copy, reuse it.
+    for idx in 0..moved.len() {
+        let orig = moved[idx].0.clone()
+        let cur = moved[idx].1.clone()
+        if orig.starts_with("parts/") || is_taken(cur)? { continue }
+        for k in 0..new.len() {
+            if new[k].path == cur {
+                let taken_now = [n.path.clone() for n in new if n.path != cur]
+                if existing_copy_with_hash(orig, new[k].hash, taken_now)? is .Some(dup) {
+                    new[k].path = dup.clone()
+                    moved[idx] = (orig.clone(), dup)
+                }
+                break
+            }
+        }
+    }
 
     let (own_page, own_style) = (now_at(page, moved), now_at(style, moved))
     let checked: Vec<Tried> = []

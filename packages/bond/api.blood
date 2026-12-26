@@ -8,6 +8,9 @@ namespace bond
 
 priv const API_SECONDS: u64 = 30
 priv const API_BYTES: u64 = 2_097_152
+priv const API_MAX_RETRIES: u64 = 2
+priv const API_RETRY_BASE_MS: u64 = 150
+priv const API_INLINE_RETRY_CAP_MS: u64 = 5_000
 
 /// Why something was not done.
 priv struct No { why: str }
@@ -21,14 +24,14 @@ pub fn is_api(e: Errand) -> bool {
 
 /// Does the errands of [[is_api]] one after another until the channel closes. Nothing stays open in
 /// between, so run as many of these as calls should go side by side.
-pub fn work_api(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>) needs { std.sys.Process, std.sys.Dns } {
+pub fn work_api(errands: std.sync.Channel<Errand>, replies: std.sync.Channel<Reply>) needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
     loop {
         let e = errands.recv() catch { _ => break }
         for r in do_api(e) { let _ = replies.try_send(r.clone()) }
     }
 }
 
-priv fn do_api(e: Errand) -> Vec<Reply> needs { std.sys.Process, std.sys.Dns } {
+priv fn do_api(e: Errand) -> Vec<Reply> needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
     match e {
         .Open { door } => try {
             let r = get(door, address(door.url, door.check, .Null)?)?
@@ -72,7 +75,7 @@ priv fn api_tools(d: Door) -> Vec<Tool> {
 
 priv fn schema(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
 
-priv fn use_api(d: Door, tool: str, args: std.json.Value) -> Told needs { std.sys.Process, std.sys.Dns } fails { No } {
+priv fn use_api(d: Door, tool: str, args: std.json.Value) -> Told needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { No } {
     let url = address(d.url, text(args, "path"), field(args, "query"))?
     if tool == "read" {
         let doc = text(args, "graphql")
@@ -94,17 +97,34 @@ priv fn use_api(d: Door, tool: str, args: std.json.Value) -> Told needs { std.sy
     send(d, method, url, if body.is_null() { "" } else { body.encode() })?
 }
 
-/// GETs `url`, and follows a redirect as long as it stays below the base address.
-priv fn get(d: Door, from: str) -> Told needs { std.sys.Process, std.sys.Dns } fails { No } {
+/// GETs `url`, retrying transient 429/502/503/504 responses with bounded backoff / `Retry-After`,
+/// and follows a redirect as long as it stays below the base address.
+priv fn get(d: Door, from: str) -> Told needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { No } {
     let url = from.clone()
     loop (hops: u64 = 0) {
-        let r = send(d, "GET", url, "")?
+        let r = send_with_retry(d, "GET", url, "")?
         if r.status < 300 || r.status > 399 || r.status == 304 || hops >= 3 { break r }
         let to = header(r.head, "location")
         let .Some(next_url) = follow(url, to) else { break r }
         if !is_below(d.url, next_url) { break r }
         url = next_url
         continue(hops + 1)
+    }
+}
+
+/// Sends an idempotent request and retries transient 429/502/503/504 answers with bounded jittered
+/// backoff while honoring `Retry-After`. Long `Retry-After` waits return immediately so callers are
+/// not stalled.
+priv fn send_with_retry(d: Door, method: str, url: str, body: str) -> Told needs { std.sys.Process, std.sys.Dns, std.sys.Clock } fails { No } {
+    let attempt: u64 = 0
+    loop {
+        let r = send(d, method, url, body)?
+        if !is_transient_status(r.status) || attempt >= API_MAX_RETRIES { return r }
+        let ra = header(r.head, "retry-after")
+        if parse_retry_after(ra, 0) is .Some(ms) && ms > API_INLINE_RETRY_CAP_MS { return r }
+        let wait_ms = retry_delay_ms(attempt, ra, 0, API_RETRY_BASE_MS, API_INLINE_RETRY_CAP_MS, url.len().wrapping_add(attempt))
+        if wait_ms > 0 { std.time.sleep(std.time.millis(wait_ms.to_i64())) }
+        attempt += 1
     }
 }
 
@@ -252,7 +272,13 @@ priv fn api_words(d: Door, r: Told) -> str {
         401 => "$where did not accept the key for this",
         403 => "$where does not allow this",
         404 => "$where has nothing at this path",
-        429 => "$where asks to slow down. Try again in a while",
+        429 => {
+            let ra = parse_retry_after(header(r.head, "retry-after"), 0)
+            match ra {
+                .Some(ms) if ms >= 1000 => "$where asks to slow down. Try again in ${(ms + 999) / 1000}s",
+                _ => "$where asks to slow down. Try again in a while",
+            }
+        },
         x => if x >= 500 { "$where is having trouble ($x)" } else if x >= 300 && x < 400 { "$where has moved this elsewhere, and Vampi does not take the key there" } else { "$where answered $x" },
     }
     let why = reason_in(r.body)

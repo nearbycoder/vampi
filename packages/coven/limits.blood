@@ -17,6 +17,21 @@ priv const LIMITS: [Limit; 7] = [
 ]
 priv const MB: u64 = 1_048_576
 
+/// Formats a byte count as human-readable megabytes with one decimal place when fractional (e.g. `64.2 MB`).
+pub fn format_mb(bytes: u64) -> str {
+    if bytes == 0 { return "0 MB" }
+    let tenths = (bytes * 10 + MB / 2) / MB
+    if tenths == 0 { return "0.1 MB" }
+    let whole = tenths / 10
+    let frac = tenths % 10
+    if frac == 0 { "$whole MB" } else { "$whole.$frac MB" }
+}
+
+/// Formats usage against a megabyte cap (e.g. `64.2 MB / 64 MB`).
+pub fn format_usage_vs_cap(bytes: u64, cap_mb: i64) -> str {
+    "${format_mb(bytes)} / $cap_mb MB"
+}
+
 /// What the limit `name` is now.
 pub fn limit(name: str) -> i64 needs { crypt.Crypt } fails { crypt.Broken } {
     let set = int_at(crypt.get("settings", "limits")? ?? empty(), name)
@@ -67,11 +82,17 @@ priv fn widen(name: str, to: i64) needs { crypt.Crypt, std.sys.Clock } fails { c
 priv fn room_for(kind: str, more: u64) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
     if more == 0 { return }
     let most = limit("kind_mb")?
-    if crypt.bytes(kind)? + more > most.to_u64() * MB { fail Refused { why: "`$kind` is full: it holds $most MB, which is the most for one kind. Delete some of it, or allow more in Settings, Data" } }
+    let after_kind = crypt.bytes(kind)? + more
+    if after_kind > most.to_u64() * MB {
+        fail Refused { why: "`$kind` is full (${format_usage_vs_cap(after_kind, most)} for one kind): raise the limit in Settings > Data, or remove old records" }
+    }
     if (try kind.find("/")).ok() is .Some(at) {
         let page = kind[0..at].clone()
         let most = limit("page_mb")?
-        if crypt.bytes_under("$page/")? + more > most.to_u64() * MB { fail Refused { why: "the page `$page` is full: it holds $most MB, which is the most for one page. Delete some of it, or allow more in Settings, Data" } }
+        let after_page = crypt.bytes_under("$page/")? + more
+        if after_page > most.to_u64() * MB {
+            fail Refused { why: "the page `$page` is full (${format_usage_vs_cap(after_page, most)} for one page): raise the limit in Settings > Data, or remove old records" }
+        }
     }
     room_in_all(more)?
 }
@@ -79,7 +100,10 @@ priv fn room_for(kind: str, more: u64) needs { crypt.Crypt } fails { crypt.Broke
 /// The same for everything together, sources of pages among it.
 priv fn room_in_all(more: u64) needs { crypt.Crypt } fails { crypt.Broken, Refused } {
     let most = limit("all_mb")?
-    if crypt.size("records")? + crypt.size("sources")? + more > most.to_u64() * MB { fail Refused { why: "Vampi is full: it holds $most MB, which is the most for everything together. Delete something, or allow more in Settings, Data" } }
+    let after_all = crypt.size("records")? + crypt.size("sources")? + more
+    if after_all > most.to_u64() * MB {
+        fail Refused { why: "Vampi is full (${format_usage_vs_cap(after_all, most)} for everything together): raise the limit in Settings > Data, or remove old records" }
+    }
 }
 
 /// How many bytes more `now` is than what is at `kind/id`.
@@ -112,13 +136,17 @@ priv fn too_often(what: str, who: str, most: i64) -> Option<i64> needs { crypt.C
 /// A person, or a page after their press, starts an agent.
 priv fn count_prompt(device: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken, Refused } {
     let most = limit("asks_hour")?
-    if too_often("asks", device, most)? is .Some(until) { fail Refused { why: "This device sent $most prompts within an hour, which is the limit. It goes on ${clock_words(until)?}, or allow more in Settings, Data" } }
+    if too_often("asks", device, most)? is .Some(until) {
+        fail Refused { why: "This device sent $most prompts within an hour ($most / $most limit). It goes on ${clock_words(until)?}, or raise the limit in Settings > Data" }
+    }
 }
 
 /// An automation does something with nobody there. Gives why it may not.
 priv fn count_run(name: str) -> str needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let most = limit("runs_hour")?
-    if too_often("runs", name, most)? is .Some(until) { "It ran $most times within an hour, which is the limit. It goes on ${clock_words(until)?}, or allow more in Settings, Data" } else { "" }
+    if too_often("runs", name, most)? is .Some(until) {
+        "It ran $most times within an hour ($most / $most limit). It goes on ${clock_words(until)?}, or raise the limit in Settings > Data"
+    } else { "" }
 }
 
 priv fn clock_words(at: i64) -> str needs { crypt.Crypt } fails { crypt.Broken } {

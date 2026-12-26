@@ -9,6 +9,8 @@ priv const MOST_AT_ONCE: u64 = 8
 priv const MOST_KIDS: u64 = 96
 priv const MOST_TOOLS: u64 = 2000
 priv const SIGTERM: i32 = 15
+priv const MCP_MAX_RETRIES: u64 = 2
+priv const MCP_RETRY_CAP_MS: u64 = 5_000
 
 priv enum What {
     Hello
@@ -19,7 +21,7 @@ priv enum What {
 }
 
 /// Something asked of a server. `due` is set when it is first sent, and stays when it is sent again.
-priv struct Ask { id: i64, what: What, sent: bool = false, due: u64 = 0, again: bool = false }
+priv struct Ask { id: i64, what: What, sent: bool = false, due: u64 = 0, again: bool = false, retries: u64 = 0, retry_at: u64 = 0 }
 
 /// How a server speaks. Most have a handshake and may hand out a session. The oldest answer on a
 /// stream of their own (`Stream`), the newest need no handshake at all (`Stateless`).
@@ -222,11 +224,11 @@ priv fn late(mut w: World, i: u64) needs { std.sys.Process } {
 }
 
 /// The next thing to send, if any can go now.
-priv fn next_ask(h: Hold) -> Option<u64> {
+priv fn next_ask(h: Hold, now: u64) -> Option<u64> {
     if h.door.via == "http" && h.asks.count({ a => a.sent }) >= MOST_AT_ONCE { return .None }
     h.asks.find_index { a =>
         let early = a.what is .Hello | .Greeted
-        !a.sent && (h.stage == .Greeting && early || h.stage == .Ready && !early)
+        !a.sent && a.retry_at <= now && (h.stage == .Greeting && early || h.stage == .Ready && !early)
     }
 }
 
@@ -251,7 +253,7 @@ priv fn send_on(mut w: World, i: u64) needs { std.sys.Process } {
         }
     }
     loop {
-        let .Some(k) = next_ask(w.holds[i]) else { return }
+        let .Some(k) = next_ask(w.holds[i], w.now) else { return }
         let h = w.holds[i].clone()
         let limit = limit_for(w, h, h.asks[k].what)
         w.holds[i].asks[k].sent = true
@@ -591,6 +593,23 @@ priv fn posted(mut w: World, i: u64, n: u64, k: Kid, code: i64) needs { std.sys.
         return
     }
     if status >= 400 {
+        // Retry transient 429/502/503/504 responses on safe/rate-limited MCP requests using bounded
+        // jittered backoff while honoring `Retry-After`.
+        let safe_retry = a.what is .Hello | .Greeted | .List { .. } || status == 429
+        if is_transient_status(status) && safe_retry && a.retries < MCP_MAX_RETRIES {
+            let ra = header(head, "retry-after")
+            let too_long = match parse_retry_after(ra, 0) { .Some(ms) => ms > MCP_RETRY_CAP_MS, .None => false }
+            if !too_long {
+                let wait_ms = retry_delay_ms(a.retries, ra, 0, BACKOFF_BASE_MS, MCP_RETRY_CAP_MS, a.id.to_u64())
+                let when = w.now + wait_ms * 1_000_000
+                if a.due == 0 || when < a.due {
+                    w.holds[i].asks[n].retries += 1
+                    w.holds[i].asks[n].retry_at = when
+                    renew(mut w, i, n)
+                    return
+                }
+            }
+        }
         // The session is over: after a restart, or a long wait. Some servers say so with a 400.
         let gone = h.era == .Session && k.session != "" && (status == 404 || (status == 400 && std.text.ascii_lower_str(said).contains("session")))
         if gone && !a.again && !first && !(a.what is .Greeted) {

@@ -87,3 +87,50 @@ printf '{"words":[{"word":"Ready","start_ms":0,"end_ms":300}]}\n' > "$$timings"
         }
     }
 }
+
+test "server audio endpoints enforce strict input-length bounds" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        // Oversized synth JSON body -> 413
+        let big_note = std.json.object()
+        big_note.push("preset", coven.text("chime"))
+        big_note.push("padding", coven.text("a".repeat(AUDIO_MAX_SYNTH_BODY_BYTES + 128)))
+        let .Reply(r_synth_big) = audio_synth_reply(big_note.finish()) else { assert false; return }
+        assert r_synth_big.status == 413
+
+        // Oversized preset name -> 400
+        let long_preset = std.json.object()
+        long_preset.push("preset", coven.text("p".repeat(AUDIO_MAX_VOICE_ID_BYTES + 1)))
+        let .Reply(r_preset) = audio_synth_reply(long_preset.finish()) else { assert false; return }
+        assert r_preset.status == 400
+
+        // Speak bounds: text length (413), voice id (400), language (400), speed (400)
+        let .Reply(r_text) = audio_speak_reply(vampi_audio.SpeakRequest { text: "x".repeat(AUDIO_MAX_TEXT_BYTES + 1), voice: "default", language: "en" }) else { assert false; return }
+        assert r_text.status == 413
+        let .Reply(r_voice) = audio_speak_reply(vampi_audio.SpeakRequest { text: "hi", voice: "v".repeat(AUDIO_MAX_VOICE_ID_BYTES + 1), language: "en" }) else { assert false; return }
+        assert r_voice.status == 400
+        let .Reply(r_lang) = audio_speak_reply(vampi_audio.SpeakRequest { text: "hi", voice: "default", language: "l".repeat(AUDIO_MAX_LANGUAGE_BYTES + 1) }) else { assert false; return }
+        assert r_lang.status == 400
+        let .Reply(r_speed) = audio_speak_reply(vampi_audio.SpeakRequest { text: "hi", voice: "default", language: "en", speed: 9.0 }) else { assert false; return }
+        assert r_speed.status == 400
+
+        // Voices bounds: id (400), name (400), transcript (413), language (400)
+        let tiny_wav: Vec<u8> = [0, 1, 2, 3]
+        let .Reply(r_vid) = audio_voices_reply("i".repeat(AUDIO_MAX_VOICE_ID_BYTES + 1), "Name", "hi", "en", tiny_wav.view_of(), 1) else { assert false; return }
+        assert r_vid.status == 400
+        let .Reply(r_vname) = audio_voices_reply("ok", "n".repeat(AUDIO_MAX_VOICE_NAME_BYTES + 1), "hi", "en", tiny_wav.view_of(), 1) else { assert false; return }
+        assert r_vname.status == 400
+        let .Reply(r_vtr) = audio_voices_reply("ok", "Name", "t".repeat(AUDIO_MAX_TRANSCRIPT_BYTES + 1), "en", tiny_wav.view_of(), 1) else { assert false; return }
+        assert r_vtr.status == 413
+        let .Reply(r_vlang) = audio_voices_reply("ok", "Name", "hi", "l".repeat(AUDIO_MAX_LANGUAGE_BYTES + 1), tiny_wav.view_of(), 1) else { assert false; return }
+        assert r_vlang.status == 400
+
+        // Transcribe bounds: empty (400), mime length (400), language length (400)
+        let empty_wav: Vec<u8> = []
+        let .Reply(r_empty) = audio_transcribe_reply(empty_wav.view_of(), "audio/wav", "en") else { assert false; return }
+        assert r_empty.status == 400
+        let .Reply(r_mime) = audio_transcribe_reply(tiny_wav.view_of(), "audio/${"x".repeat(AUDIO_MAX_MIME_BYTES)}", "en") else { assert false; return }
+        assert r_mime.status == 400
+        let .Reply(r_tlang) = audio_transcribe_reply(tiny_wav.view_of(), "audio/wav", "l".repeat(AUDIO_MAX_LANGUAGE_BYTES + 1)) else { assert false; return }
+        assert r_tlang.status == 400
+    }
+}

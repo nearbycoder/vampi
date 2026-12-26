@@ -8,6 +8,14 @@ priv const AUDIO_SYNTH: u32 = 23
 priv const AUDIO_TRANSCRIBE: u32 = 24
 
 priv const AUDIO_MAX_UPLOAD_BYTES: u64 = 16_777_216
+priv const AUDIO_MAX_BASE64_BYTES: u64 = 22_369_624
+priv const AUDIO_MAX_SYNTH_BODY_BYTES: u64 = 65_536
+priv const AUDIO_MAX_TEXT_BYTES: u64 = 4_096
+priv const AUDIO_MAX_TRANSCRIPT_BYTES: u64 = 2_048
+priv const AUDIO_MAX_VOICE_ID_BYTES: u64 = 64
+priv const AUDIO_MAX_VOICE_NAME_BYTES: u64 = 128
+priv const AUDIO_MAX_LANGUAGE_BYTES: u64 = 16
+priv const AUDIO_MAX_MIME_BYTES: u64 = 128
 
 priv fn is_audio_route(route_id: u32) -> bool {
     route_id == AUDIO_STATUS || route_id == AUDIO_SPEAK || route_id == AUDIO_VOICES || route_id == AUDIO_SYNTH || route_id == AUDIO_TRANSCRIBE
@@ -38,16 +46,26 @@ priv fn audio_status(req: http.Request) -> http.Outcome needs { crypt.Crypt, std
 /// `POST /api/audio/synth` — renders pure Blood synth preset/note/sequence spec to `audio/wav`.
 priv fn audio_synth(req: http.Request) -> http.Outcome needs { crypt.Crypt } fails { crypt.Broken } {
     let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    if req.body_bytes().len() > AUDIO_MAX_SYNTH_BODY_BYTES {
+        return problem(413, "synth request exceeds maximum size of ${AUDIO_MAX_SYNTH_BODY_BYTES} bytes")
+    }
     let body = body_of(req)
     audio_synth_reply(body)
 }
 
 priv fn audio_synth_reply(body: std.json.Value) -> http.Outcome {
+    if body.encode().len() > AUDIO_MAX_SYNTH_BODY_BYTES {
+        return problem(413, "synth request exceeds maximum size of ${AUDIO_MAX_SYNTH_BODY_BYTES} bytes")
+    }
+    if veins.str_at(body, "preset").len() > AUDIO_MAX_VOICE_ID_BYTES {
+        return problem(400, "preset name exceeds maximum length of $AUDIO_MAX_VOICE_ID_BYTES bytes")
+    }
     match vampi_audio.render_json(body) {
         .Ok(r) => .Reply(
             http.Response.bytes(200, move r.wav)
                 .with_content_type("audio/wav")
                 .with_header("Cache-Control", "no-store")
+                .with_header("X-Content-Type-Options", "nosniff")
                 .with_header("X-Audio-Sample-Rate", "${r.sample_rate}")
                 .with_header("X-Audio-Duration-Ms", "${r.duration_ms}")
         )
@@ -58,6 +76,9 @@ priv fn audio_synth_reply(body: std.json.Value) -> http.Outcome {
 /// `POST /api/audio/speak` — synthesizes speech via NeuTTS Mini 1 as `audio/wav` or `text/event-stream` (SSE + word timings).
 priv fn audio_speak(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { crypt.Broken } {
     let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
+    if req.body_bytes().len() > AUDIO_MAX_SYNTH_BODY_BYTES {
+        return problem(413, "speak request exceeds maximum size of ${AUDIO_MAX_SYNTH_BODY_BYTES} bytes")
+    }
     let body = body_of(req)
     let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
     let accept = req.header("accept") ?? ""
@@ -79,6 +100,18 @@ priv fn audio_speak(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.
 }
 
 priv fn audio_speak_reply(spec: vampi_audio.SpeakRequest) -> http.Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if spec.text.len() > AUDIO_MAX_TEXT_BYTES {
+        return problem(413, "text exceeds maximum length of $AUDIO_MAX_TEXT_BYTES bytes")
+    }
+    if spec.voice.len() > AUDIO_MAX_VOICE_ID_BYTES {
+        return problem(400, "voice id exceeds maximum length of $AUDIO_MAX_VOICE_ID_BYTES bytes")
+    }
+    if spec.language.len() > AUDIO_MAX_LANGUAGE_BYTES {
+        return problem(400, "language exceeds maximum length of $AUDIO_MAX_LANGUAGE_BYTES bytes")
+    }
+    if !(spec.speed >= 0.25 && spec.speed <= 4.0) {
+        return problem(400, "speed must be between 0.25 and 4.0")
+    }
     match vampi_audio.speak(spec) {
         .Ok(out) => {
             if spec.stream {
@@ -87,6 +120,7 @@ priv fn audio_speak_reply(spec: vampi_audio.SpeakRequest) -> http.Outcome needs 
                     http.Response.text(200, sse)
                         .with_content_type("text/event-stream; charset=utf-8")
                         .with_header("Cache-Control", "no-cache")
+                        .with_header("X-Content-Type-Options", "nosniff")
                 )
             } else {
                 let timings_json = vampi_audio.words_to_json(out.words).encode()
@@ -94,6 +128,7 @@ priv fn audio_speak_reply(spec: vampi_audio.SpeakRequest) -> http.Outcome needs 
                     http.Response.bytes(200, move out.wav)
                         .with_content_type("audio/wav")
                         .with_header("Cache-Control", "no-store")
+                        .with_header("X-Content-Type-Options", "nosniff")
                         .with_header("X-Audio-Engine", out.engine)
                         .with_header("X-Audio-Sample-Rate", "${out.sample_rate}")
                         .with_header("X-Audio-Duration-Ms", "${out.duration_ms}")
@@ -113,13 +148,18 @@ priv fn audio_speak_reply(spec: vampi_audio.SpeakRequest) -> http.Outcome needs 
 priv fn audio_voices(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs, std.sys.Clock } fails { crypt.Broken } {
     let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
     let ct = req.header("content-type") ?? ""
+    let is_json = ct.contains("application/json") || (ct.is_empty() && req.body_bytes().len() > 0 && req.body_bytes()[0] == '{')
+    let max_body = if is_json { AUDIO_MAX_BASE64_BYTES + 16_384 } else { AUDIO_MAX_UPLOAD_BYTES }
+    if req.body_bytes().len() > max_body {
+        return problem(413, "voice upload exceeds maximum size of ${AUDIO_MAX_UPLOAD_BYTES} bytes")
+    }
     let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
     let id = asked(pairs, "id")
     let name = asked(pairs, "name")
     let transcript = asked(pairs, "transcript")
     let language = asked(pairs, "language")
     let wav_bytes: Vec<u8> = []
-    if ct.contains("application/json") || (ct.is_empty() && req.body_bytes().len() > 0 && req.body_bytes()[0] == '{') {
+    if is_json {
         let body = body_of(req)
         if id.is_empty() { id = veins.str_at(body, "id") }
         if name.is_empty() { name = veins.str_at(body, "name") }
@@ -127,6 +167,7 @@ priv fn audio_voices(req: http.Request) -> http.Outcome needs { crypt.Crypt, std
         if language.is_empty() { language = veins.str_at(body, "language") }
         let b64 = veins.str_at(body, "wav_base64")
         if b64.is_empty() { return problem(400, "wav_base64 is required") }
+        if b64.len() > AUDIO_MAX_BASE64_BYTES { return problem(413, "wav_base64 exceeds maximum upload size") }
         wav_bytes = decode_audio_base64(b64) ?? return problem(400, "wav_base64 is not valid base64")
     } else {
         wav_bytes = req.body_bytes().to_vec()
@@ -136,6 +177,21 @@ priv fn audio_voices(req: http.Request) -> http.Outcome needs { crypt.Crypt, std
 }
 
 priv fn audio_voices_reply(id: str, name: str, transcript: str, language: str, wav_bytes: [u8], now_ms: i64) -> http.Outcome needs { std.sys.Env, std.sys.Fs } {
+    if id.len() > AUDIO_MAX_VOICE_ID_BYTES {
+        return problem(400, "voice id exceeds maximum length of $AUDIO_MAX_VOICE_ID_BYTES bytes")
+    }
+    if name.len() > AUDIO_MAX_VOICE_NAME_BYTES {
+        return problem(400, "voice name exceeds maximum length of $AUDIO_MAX_VOICE_NAME_BYTES bytes")
+    }
+    if transcript.len() > AUDIO_MAX_TRANSCRIPT_BYTES {
+        return problem(413, "transcript exceeds maximum length of $AUDIO_MAX_TRANSCRIPT_BYTES bytes")
+    }
+    if language.len() > AUDIO_MAX_LANGUAGE_BYTES {
+        return problem(400, "language exceeds maximum length of $AUDIO_MAX_LANGUAGE_BYTES bytes")
+    }
+    if wav_bytes.len() > AUDIO_MAX_UPLOAD_BYTES {
+        return problem(413, "voice audio exceeds maximum size of $AUDIO_MAX_UPLOAD_BYTES bytes")
+    }
     match vampi_audio.register_voice(id, name, transcript, language, wav_bytes, now_ms) {
         .Ok(voice) => {
             let o = std.json.object()
@@ -150,17 +206,23 @@ priv fn audio_voices_reply(id: str, name: str, transcript: str, language: str, w
 priv fn audio_transcribe(req: http.Request) -> http.Outcome needs { crypt.Crypt, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { crypt.Broken } {
     let .Some(_) = device(req)? else { return problem(401, "this device is not paired") }
     let ct = req.header("content-type") ?? "audio/wav"
+    let is_json = ct.contains("application/json") || (req.body_bytes().len() > 0 && req.body_bytes()[0] == '{')
+    let max_body = if is_json { AUDIO_MAX_BASE64_BYTES + 16_384 } else { AUDIO_MAX_UPLOAD_BYTES }
+    if req.body_bytes().len() > max_body {
+        return problem(413, "audio upload exceeds maximum size of ${AUDIO_MAX_UPLOAD_BYTES} bytes")
+    }
     let pairs = http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
     let language = asked(pairs, "language")
     let mime = ct.clone()
     let bytes: Vec<u8> = []
-    if ct.contains("application/json") || (req.body_bytes().len() > 0 && req.body_bytes()[0] == '{') {
+    if is_json {
         let body = body_of(req)
         if language.is_empty() { language = veins.str_at(body, "language") }
         let m = veins.str_at(body, "mime_type")
         if !m.is_empty() { mime = m }
         let b64 = veins.str_at(body, "audio_base64")
         if b64.is_empty() { return problem(400, "audio_base64 is required") }
+        if b64.len() > AUDIO_MAX_BASE64_BYTES { return problem(413, "audio_base64 exceeds maximum upload size") }
         bytes = decode_audio_base64(b64) ?? return problem(400, "audio_base64 is not valid base64")
     } else {
         bytes = req.body_bytes().to_vec()
@@ -171,11 +233,22 @@ priv fn audio_transcribe(req: http.Request) -> http.Outcome needs { crypt.Crypt,
 }
 
 priv fn audio_transcribe_reply(bytes: [u8], mime: str, language: str) -> http.Outcome needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if bytes.len() == 0 { return problem(400, "audio body is empty") }
+    if bytes.len() > AUDIO_MAX_UPLOAD_BYTES {
+        return problem(413, "audio upload exceeds maximum size of $AUDIO_MAX_UPLOAD_BYTES bytes")
+    }
+    if mime.len() > AUDIO_MAX_MIME_BYTES {
+        return problem(400, "mime_type exceeds maximum length of $AUDIO_MAX_MIME_BYTES bytes")
+    }
+    if language.len() > AUDIO_MAX_LANGUAGE_BYTES {
+        return problem(400, "language exceeds maximum length of $AUDIO_MAX_LANGUAGE_BYTES bytes")
+    }
     let res = vampi_audio.transcribe(bytes, mime, language)
     json(200, vampi_audio.transcribe_result_to_json(res).encode())
 }
 
 priv fn decode_audio_base64(raw: str) -> Option<Vec<u8>> {
+    if raw.len() > AUDIO_MAX_BASE64_BYTES { return .None }
     // Strip optional data URL prefix (`data:audio/wav;base64,...`).
     let clean = match (try raw.find(",")).ok() {
         .Some(i) if raw[0..i].contains("base64") => raw[i + 1..raw.len()].trim()

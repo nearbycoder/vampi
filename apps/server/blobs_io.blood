@@ -4,6 +4,8 @@ namespace vampi
 
 /// Content-Security-Policy for print-ready HTML reports exported via `/api/export/*kind?format=html`.
 priv const REPORT_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+/// Strict sandbox Content-Security-Policy applied to non-inline / active blob downloads (stored XSS defense).
+priv const BLOB_SANDBOX_CSP: str = "default-src 'none'; sandbox"
 
 /// Owner-only content-addressed blob file storage under `<dir>/blobs/<h0..2>/<hash>`.
 priv layer BlobsOnDisk(dir: str): crypt.BlobFiles needs { std.sys.Fs } {
@@ -106,10 +108,37 @@ priv fn query_pairs_of(req: http.Request) -> Vec<(str, str)> {
     http.parse_query_pairs(std.bytes.to_str(req.query()) ?? "") ?? []
 }
 
+/// Only safe, non-scriptable MIME types may render `inline`. Active/scriptable types
+/// (`image/svg+xml`, `text/html`, `application/javascript`, `application/xml`, etc.) are always
+/// forced to `Content-Disposition: attachment` with `Content-Security-Policy: default-src 'none'; sandbox`.
 priv fn is_inline_safe(mime: str) -> bool {
-    let m = crypt.lower(mime)
-    m == "image/png" || m == "image/jpeg" || m == "image/gif" || m == "image/webp" || m == "image/bmp"
-        || m == "application/pdf" || m.starts_with("audio/") || m.starts_with("video/")
+    let raw = crypt.lower(mime)
+    let semi = (try raw.find(";")).ok() ?? raw.len()
+    let m = raw[0..semi].trim()
+    m == "image/png" || m == "image/jpeg" || m == "image/webp" || m == "image/gif"
+        || m == "text/plain" || m == "application/pdf"
+        || (m.starts_with("audio/") && m.len() > 6 && !m.contains("svg") && !m.contains("html") && !m.contains("xml"))
+}
+
+/// Sanitizes a filename for safe inclusion inside a quoted `Content-Disposition` header parameter.
+/// Strips path traversal/separators (`/`, `\`), CR/LF and control characters, quotes (`"`, `'`),
+/// and semicolons, falling back to `fallback` when empty.
+priv fn sanitize_disposition_filename(name: str, fallback: str = "download") -> str {
+    let leaf = ""
+    for part in name.replace("\\", "/").split("/") {
+        let t = part.trim()
+        if t.len() > 0 && t != "." && t != ".." { leaf = t.clone() }
+    }
+    let clean = ""
+    for i in 0..leaf.len() {
+        let b = leaf.byte(i)
+        if b < 0x20 || b == 0x7f || b == '"' || b == '\'' || b == ';' || b == '/' || b == '\\' { continue }
+        clean.push(leaf[i..i + 1])
+    }
+    let trimmed = clean.trim()
+    while trimmed.starts_with(".") { trimmed = trimmed[1..trimmed.len()].trim() }
+    if trimmed.len() > 120 { trimmed = trimmed[0..trimmed.floor_char_boundary(120)].trim() }
+    if trimmed.len() == 0 { fallback.clone() } else { trimmed.clone() }
 }
 
 priv fn etag_matches(header: str, hash: str) -> bool {
@@ -233,13 +262,18 @@ priv fn blob_get_in(dir: str, hash: str, req: http.Request) -> http.Outcome
                 return .Reply(http.Response.empty(304).with_header("ETag", etag).with_header("Cache-Control", cc))
             }
             let .Some((_, bytes)) = crypt.get_blob(hash)? else { return problem(404, "blob data missing") }
-            let fname = if meta.name.len() > 0 { meta.name.clone() } else { meta.hash.clone() }
-            let disp = if is_inline_safe(meta.mime) { "inline; filename=\"$fname\"" } else { "attachment; filename=\"$fname\"" }
-            .Reply(http.Response.bytes(200, move bytes)
+            let raw_name = if meta.name.len() > 0 { meta.name.clone() } else { meta.hash.clone() }
+            let fname = sanitize_disposition_filename(raw_name, meta.hash)
+            let inline = is_inline_safe(meta.mime)
+            let disp = if inline { "inline; filename=\"$fname\"" } else { "attachment; filename=\"$fname\"" }
+            let resp = http.Response.bytes(200, move bytes)
                 .with_content_type(meta.mime)
                 .with_header("Cache-Control", cc)
                 .with_header("ETag", etag)
-                .with_header("Content-Disposition", disp))
+                .with_header("X-Content-Type-Options", "nosniff")
+                .with_header("Content-Disposition", disp)
+            if !inline { resp = resp.with_header("Content-Security-Policy", BLOB_SANDBOX_CSP) }
+            .Reply(resp)
         }
     } catch { crypt.Broken { why } => fail crypt.Broken { why }, e => fail crypt.Broken { why: "blobs database failed: ${std.text.show(e)}" } }
 }
@@ -330,10 +364,14 @@ priv fn data_export_now(kind: str, req: http.Request) -> http.Outcome
         crypt.IoFormatError { why } => return problem(400, why),
         _ => ?,
     }
-    let safe_name = kind.replace("/", "-")
-    let disp = if res.extension == "html" { "inline; filename=\"$safe_name.html\"" } else { "attachment; filename=\"$safe_name.${res.extension}\"" }
-    .Reply(http.Response.text(200, res.body)
+    let safe_base = sanitize_disposition_filename(kind.replace("/", "-"), "export")
+    let safe_ext = sanitize_disposition_filename(res.extension, "txt")
+    let disp = if res.extension == "html" { "inline; filename=\"$safe_base.html\"" } else { "attachment; filename=\"$safe_base.$safe_ext\"" }
+    let resp = http.Response.text(200, res.body)
         .with_content_type(res.content_type)
         .with_header("Cache-Control", "no-store")
-        .with_header("Content-Disposition", disp))
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Content-Disposition", disp)
+    if res.extension == "html" { resp = resp.with_header("Content-Security-Policy", REPORT_POLICY) }
+    .Reply(resp)
 }

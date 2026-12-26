@@ -106,3 +106,39 @@ test "an agent that calls without end is told to wait, and a flood of deliveries
         assert mcp_pace(run(), call, mut pace)? is .None
     }
 }
+
+test "limit diagnostics format usage vs cap and include actionable Settings > Data guidance" {
+    assert format_mb(0) == "0 MB"
+    assert format_mb(1024) == "0.1 MB"
+    assert format_mb(1_048_576) == "1 MB"
+    assert format_mb(67_318_579) == "64.2 MB"
+    assert format_usage_vs_cap(67_318_579, 64) == "64.2 MB / 64 MB"
+    assert format_usage_vs_cap(2_621_440, 2) == "2.5 MB / 2 MB"
+
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        with_issues()?
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"kind_mb":1,"page_mb":2,"all_mb":3}}]"#) == ""
+        let chunk = "x".repeat(400_000)
+        assert is_refused(big_record("notes/items", "1", chunk)) == ""
+        assert is_refused(big_record("notes/items", "2", chunk)) == ""
+        let kind_err = is_refused(big_record("notes/items", "3", chunk))
+        assert kind_err.contains("`notes/items` is full")
+        assert kind_err.contains("/ 1 MB")
+        assert kind_err.contains("raise the limit in Settings > Data, or remove old records")
+
+        assert is_refused(big_record("notes/other", "1", chunk)) == ""
+        assert is_refused(big_record("notes/other", "2", chunk)) == ""
+        assert is_refused(big_record("notes/extra", "1", chunk)) == ""
+        let page_err = is_refused(big_record("notes/extra", "2", chunk))
+        assert page_err.contains("the page `notes` is full")
+        assert page_err.contains("/ 2 MB")
+        assert page_err.contains("raise the limit in Settings > Data, or remove old records")
+
+        assert is_refused(r#"[{"put":"settings","id":"limits","fields":{"all_mb":2}}]"#) == ""
+        let all_err = is_refused(big_record("solo", "1", chunk))
+        assert all_err.contains("Vampi is full")
+        assert all_err.contains("/ 2 MB")
+        assert all_err.contains("raise the limit in Settings > Data, or remove old records")
+    }
+}

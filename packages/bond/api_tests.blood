@@ -42,11 +42,11 @@ test "only a query reads" {
     }
 }
 
-priv fn said_to(e: Errand) -> str needs { std.sys.Process, std.sys.Dns } { std.text.join([told(r) for r in do_api(e)], " / ") }
+priv fn said_to(e: Errand) -> str needs { std.sys.Process, std.sys.Dns, std.sys.Clock } { std.text.join([told(r) for r in do_api(e)], " / ") }
 
-priv fn get_it(d: Door, path: str) -> str needs { std.sys.Process, std.sys.Dns } { said_to(call(d, "c", "read", "{\"path\":\"$path\"}")) }
+priv fn get_it(d: Door, path: str) -> str needs { std.sys.Process, std.sys.Dns, std.sys.Clock } { said_to(call(d, "c", "read", "{\"path\":\"$path\"}")) }
 
-priv fn change(d: Door, method: str, path: str, body: str) -> str needs { std.sys.Process, std.sys.Dns } {
+priv fn change(d: Door, method: str, path: str, body: str) -> str needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
     said_to(call(d, "c", "change", "{\"method\":\"$method\",\"path\":\"$path\",\"body\":$body}"))
 }
 
@@ -101,6 +101,92 @@ test "an API behind a key" {
             assert !field(x, "body").encode().contains("mutation")
         }
         assert text(heard[0], "key") == "key-123456"
+        std.sys.IoChild.abort(move io)
+    }
+}
+
+test "transient HTTP classifier, Retry-After parser, and deterministic jittered backoff" {
+    // Transient status classifier
+    for code in [429i64, 502, 503, 504] { assert is_transient_status(code) }
+    for code in [200i64, 204, 301, 400, 401, 403, 404, 408, 500, 501] { assert !is_transient_status(code) }
+
+    // Delta-seconds Retry-After
+    assert parse_retry_after("0") == .Some(0)
+    assert parse_retry_after("2") == .Some(2_000)
+    assert parse_retry_after("  120  ") == .Some(120_000)
+    assert parse_retry_after("9999999") == .Some(RETRY_AFTER_MAX_MS)
+    assert parse_retry_after("") is .None
+    assert parse_retry_after("-5") is .None
+    assert parse_retry_after("not-a-number") is .None
+
+    // RFC 9110 IMF-fixdate Retry-After
+    // Wed, 21 Oct 2015 07:28:00 GMT == 1445412480000 ms
+    let target_ms: i64 = 1_445_412_480_000
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", target_ms - 15_000) == .Some(15_000)
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", target_ms) == .Some(0)
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", target_ms + 5_000) == .Some(0)
+    assert parse_retry_after("Thu, 29 Feb 2024 00:00:00 GMT", 1_709_164_790_000) == .Some(10_000)
+    assert parse_retry_after("Thu, 29 Feb 2023 00:00:00 GMT", 0) is .None
+    assert parse_retry_after("Wed, 32 Oct 2015 07:28:00 GMT", 0) is .None
+    assert parse_retry_after("Wed, 21 Foo 2015 07:28:00 GMT", 0) is .None
+
+    // Deterministic jittered exponential backoff
+    let d0_a = backoff_ms(0, 250, 10_000, 42)
+    let d0_b = backoff_ms(0, 250, 10_000, 42)
+    assert d0_a == d0_b && d0_a >= 125 && d0_a <= 250
+    let d1 = backoff_ms(1, 250, 10_000, 42)
+    assert d1 >= 250 && d1 <= 500
+    let d2 = backoff_ms(2, 250, 10_000, 42)
+    assert d2 >= 500 && d2 <= 1000
+    let d_cap = backoff_ms(20, 250, 10_000, 42)
+    assert d_cap >= 5_000 && d_cap <= 10_000
+    assert backoff_ms(0, 0, 10_000, 1) == 0 && backoff_ms(0, 250, 0, 1) == 0
+
+    // Different seeds spread across the jitter window
+    let distinct: Vec<u64> = []
+    for s in 0u64..16 {
+        let v = backoff_ms(2, 250, 10_000, s)
+        assert v >= 500 && v <= 1000
+        if !distinct.contains(v) { distinct.push(v) }
+    }
+    assert distinct.len() >= 4
+
+    // retry_delay_ms respects Retry-After (capped by max_ms) and falls back to backoff_ms
+    assert retry_delay_ms(0, "3", 0, 250, 10_000, 7) == 3_000
+    assert retry_delay_ms(0, "60", 0, 250, 10_000, 7) == 10_000
+    assert retry_delay_ms(0, "0", 0, 250, 10_000, 7) == 0
+    assert retry_delay_ms(1, "", 0, 250, 10_000, 7) == backoff_ms(1, 250, 10_000, 7)
+}
+
+test "API GET transparently recovers from transient 503 and 429 with Retry-After" {
+    provide { std.sys.Host } {
+        let py = "import http.server, json, sys\n"
+        py.push("n = [0]\n")
+        py.push("class H(http.server.BaseHTTPRequestHandler):\n")
+        py.push("    protocol_version = 'HTTP/1.1'\n")
+        py.push("    def log_message(self, *a): pass\n")
+        py.push("    def do_GET(self):\n")
+        py.push("        n[0] += 1\n")
+        py.push("        if n[0] == 1:\n")
+        py.push("            b = b'{\"message\":\"overloaded\"}'\n")
+        py.push("            self.send_response(503); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b); return\n")
+        py.push("        if n[0] == 2:\n")
+        py.push("            b = b'{\"message\":\"rate limited\"}'\n")
+        py.push("            self.send_response(429); self.send_header('Retry-After', '0'); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b); return\n")
+        py.push("        b = json.dumps({'ok': True, 'attempts': n[0]}).encode()\n")
+        py.push("        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)\n")
+        py.push("srv = http.server.HTTPServer(('127.0.0.1', 0), H)\n")
+        py.push("print(srv.server_port, flush=True)\n")
+        py.push("for _ in range(3): srv.handle_request()\n")
+        let cmd = std.sys.command("python3")
+        cmd.args = ["-c", py]
+        let io = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let line = std.bytes.Bytes.new()
+        let _ = io.read_stdout_within(mut line, 10 * SECOND) ?? 0
+        let port = (line.to_str() ?? "").trim()
+        let d = Door { id: "flaky", via: "api", url: "http://127.0.0.1:$port/v1" }
+        let res = get_it(d, "/status")
+        assert res.contains("\"ok\": true") && res.contains("\"attempts\": 3")
         std.sys.IoChild.abort(move io)
     }
 }

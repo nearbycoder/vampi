@@ -182,11 +182,20 @@ pub fn stop_tailscale_serve() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     }
 }
 
+priv fn has_control_or_space(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 0x20 || b == 0x7f { return true }
+    }
+    false
+}
+
 /// Builds a Vampi pairing URL for a remote HTTPS base URL and pairing `long_code`.
 pub fn pairing_url(base_url: str, long_code: str) -> str {
-    let clean = base_url.trim()
+    let clean = base_url.trim().replace("\r", "").replace("\n", "")
+    let code = long_code.trim().replace("\r", "").replace("\n", "")
     while clean.ends_with("/") && clean.len() > 1 { clean = clean[0..clean.len() - 1].clone() }
-    "$clean/#pair=$long_code"
+    "$clean/#pair=$code"
 }
 
 /// Builds a complete remote pairing bundle (URL + ISO 18004 QR matrix + terminal ASCII QR).
@@ -219,6 +228,17 @@ pub fn render_qr_ascii(rows: Vec<Vec<bool>>) -> str {
 
 /// Generates a fresh server X25519 key pair and E2E relay pairing ticket using OS randomness.
 pub fn create_relay_ticket(relay_url: str, room_id: str) -> Result<(bond.RelayKeyPair, bond.RelayTicket), str> needs { std.sys.Random } {
+    if relay_url.contains("\r") || relay_url.contains("\n") || room_id.contains("\r") || room_id.contains("\n") {
+        return .Err("Relay URL and Room ID must not contain line breaks.")
+    }
+    let url = relay_url.trim()
+    let room = room_id.trim()
+    if url.len() == 0 || url.len() > 512 || has_control_or_space(url) || (!url.starts_with("wss://") && !url.starts_with("ws://127.0.0.1") && !url.starts_with("ws://localhost")) {
+        return .Err("Relay URL must be a valid wss:// address (max 512 bytes).")
+    }
+    if room.len() == 0 || room.len() > 128 || has_control_or_space(room) {
+        return .Err("Room ID must be 1–128 non-whitespace characters.")
+    }
     let sk_vec = std.sys.Random.bytes(32) catch { _ => return .Err("Could not generate random keypair.") }
     let psk_vec = std.sys.Random.bytes(32) catch { _ => return .Err("Could not generate random PSK.") }
     let sk: [u8; 32] = [0; 32]
@@ -229,8 +249,8 @@ pub fn create_relay_ticket(relay_url: str, room_id: str) -> Result<(bond.RelayKe
     }
     let kp = bond.RelayKeyPair.from_secret(sk)
     let ticket = bond.RelayTicket {
-        relay_url: relay_url.clone(),
-        room_id: room_id.clone(),
+        relay_url: url.clone(),
+        room_id: room.clone(),
         server_fingerprint: kp.fingerprint(),
         psk_hex: std.enc.hex_32(psk),
     }
