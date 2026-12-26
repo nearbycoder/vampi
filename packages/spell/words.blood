@@ -59,9 +59,13 @@ priv fn group_words(b: Book, deeds: Vec<Deed>, name_service: bool) -> str {
         return "${if read { "Open" } else { "Send to" }} ${if n == 1 { "an address" } else { "$n addresses" }} on ${and_list(hosts, 3)}"
     }
     let title = title_of(b, d.service)
-    let words = [w.lower() for w in words_of(d.tool)]
+    let raw_words = [w.lower() for w in words_of(d.tool)]
+    let svc_low = d.service.lower()
+    let title_low = title.lower()
     // `slack_post_message` of Slack says Slack once.
-    while words.len() > 1 && (words[0] == d.service.lower() || words[0] == title.lower()) { words = words.slice(1, words.len()) }
+    let start: u64 = 0
+    while raw_words.len() - start > 1 && (raw_words[start] == svc_low || raw_words[start] == title_low) { start += 1 }
+    let words = if start == 0 { raw_words } else { raw_words.slice(start, raw_words.len()) }
     let at: Option<u64> = if words.len() == 0 { .None } else if is_verb(words[0]) { .Some(0) } else if is_verb(words[words.len() - 1]) { .Some(words.len() - 1) } else { for i in 0..words.len() { if is_verb(words[i]) { break .Some(i) } } else { .None } }
     let place = if name_service { " in $title" } else { "" }
     let .Some(v) = at else { return "Use “${shown(std.text.join(words, " "), 60)}”${if n > 1 { " $n times" } else { "" }}$place" }
@@ -107,13 +111,22 @@ priv fn targets(deeds: Vec<Deed>) -> Vec<str> {
 
 priv fn targets_of(args: std.json.Value) -> Vec<str> {
     let out: Vec<str> = []
-    for k in keys_of(args) {
+    let .Object { keys, values } = args else { return out }
+    for i in 0..keys.len() {
+        let k = keys.get(i)
         if !TO_KEYS.contains(" ${k.lower()} ") { continue }
-        let v = field(args, k)
-        let each: Vec<std.json.Value> = if v is .List { .. } { list_of(v) } else { [v.clone()] }
-        for x in each {
-            let t = if x is .Str { value } { value.clone() } else if x is .Number { value } { value.text.clone() } else { "" }
-            if t.len() > 0 { out.push(t) }
+        let v = values.get(i)
+        match v {
+            .List { items } => {
+                for j in 0..items.len() {
+                    let x = items.get(j)
+                    if x is .Str { value } && value.len() > 0 { out.push(value.clone()) }
+                    else if x is .Number { value } && value.text.len() > 0 { out.push(value.text.clone()) }
+                }
+            }
+            .Str { value } => if value.len() > 0 { out.push(value.clone()) },
+            .Number { value } => if value.text.len() > 0 { out.push(value.text.clone()) },
+            _ => {}
         }
         // `channel` and `thread` together: the first says enough, the list below shows both.
         if out.len() > 0 { break }
@@ -123,25 +136,35 @@ priv fn targets_of(args: std.json.Value) -> Vec<str> {
 
 /// ", with text from Linear", or ", after reading Linear" when only the choice to call came from there.
 priv fn source_words(b: Book, deeds: Vec<Deed>) -> str {
+    let any_from = false
+    for d in deeds { if d.from.len() > 0 { any_from = true; break } }
+    if !any_from { return "" }
     let texts: Vec<str> = []
     let datas: Vec<str> = []
     let after: Vec<str> = []
     for d in deeds {
-        for h in d.held { for l in h.1 { if d.from.contains(l) {
-            let t = title_of(b, l)
-            if is_text(h.0, field(d.args, h.0)) { if !texts.contains(t) { texts.push(t) } } else if !datas.contains(t) { datas.push(t) }
-        } } }
+        if d.from.len() == 0 { continue }
+        for h in d.held {
+            for l in h.1 {
+                if d.from.contains(l) {
+                    let t = title_of(b, l)
+                    if is_text_view(h.0, d.args) { if !texts.contains(t) { texts.push(t) } } else if !datas.contains(t) { datas.push(t) }
+                }
+            }
+        }
     }
     for d in deeds { for l in d.from { let t = title_of(b, l); if !texts.contains(t) && !datas.contains(t) && !after.contains(t) { after.push(t) } } }
-    datas = [t.clone() for t in datas if !texts.contains(t)]
-    let out = ""
-    if texts.len() > 0 { out.push(", with text from ${and_list(texts, 4)}") }
-    if datas.len() > 0 { out.push("${if texts.len() > 0 { " and" } else { ", with" }} data from ${and_list(datas, 4)}") }
-    if after.len() > 0 { out.push(", after reading ${and_list(after, 4)}") }
-    out
+    if texts.len() > 0 && datas.len() > 0 { datas = [t.clone() for t in datas if !texts.contains(t)] }
+    let out = std.text.Builder.new()
+    if texts.len() > 0 { out.push_str(", with text from "); out.push_str(and_list(texts, 4)) }
+    if datas.len() > 0 { out.push_str(if texts.len() > 0 { " and data from " } else { ", with data from " }); out.push_str(and_list(datas, 4)) }
+    if after.len() > 0 { out.push_str(", after reading "); out.push_str(and_list(after, 4)) }
+    out.finish()
 }
 
-priv fn is_text(key: str, v: std.json.Value) -> bool { v.is_str() && TEXT_KEYS.contains(" ${key.lower()} ") }
+priv fn is_text_view(key: str, args: std.json.Value) -> bool {
+    if args.get_view(key) is .Some(v) { v.is_str() && TEXT_KEYS.contains(" ${key.lower()} ") } else { false }
+}
 
 /// How much of all calls together is shown under a question.
 priv const LIST_BYTES: u64 = 12_000
@@ -151,37 +174,62 @@ priv fn list_words(b: Book, deeds: Vec<Deed>) -> str {
     let one = deeds.len() == 1
     let most: u64 = if one { 600 } else if deeds.len() <= 5 { 300 } else { 120 }
     let mixed = for d in deeds { if d.service != deeds[0].service || d.tool != deeds[0].tool { break true } } else { false }
-    let out = ""
+    let out = std.text.Builder.new()
     for i in 0..deeds.len() {
-        if out.len() > LIST_BYTES { out.push("${if out.len() > 0 { "\n" } else { "" }}and ${deeds.len() - i} more, not shown here"); break }
-        let d = deeds[i]
-        if i > 0 { out.push("\n") }
-        let head = if mixed { "${group_words(b, [d.clone()], true)}" } else { "" }
-        if !one { out.push("${i + 1}. $head") }
-        let lines: Vec<str> = []
-        for k in keys_of(d.args) {
-            let v = field(d.args, k)
-            let full = if v is .Str { value } { value.clone() } else { v.encode() }
-            let some = shown(full, most)
-            let whose: Vec<str> = []
-            for h in d.held { if h.0 == k { for l in h.1 { if d.from.contains(l) { whose.push(title_of(b, l)) } } } }
-            let from = if whose.len() > 0 { " (from ${and_list(whose, 4)})" } else { "" }
-            let cut = if some.ends_with("…") && !full.ends_with("…") { " (cut here; ${letters(full)} letters in all)" } else { "" }
-            lines.push("${shown(k, 60)}: ${if v.is_str() { "“$some”" } else { some }}$cut$from")
+        if out.len() > LIST_BYTES {
+            if out.len() > 0 { out.push_str("\n") }
+            out.push_str("and ${deeds.len() - i} more, not shown here")
+            break
         }
-        out.push(if one { std.text.join(lines, "\n") } else { "${if mixed && lines.len() > 0 { ": " } else { "" }}${std.text.join(lines, " · ")}" })
+        let d = deeds[i]
+        if i > 0 { out.push_str("\n") }
+        let head = if mixed { "${group_words(b, [d.clone()], true)}" } else { "" }
+        if !one { out.push_str("${i + 1}. $head") }
+        let lines: Vec<str> = []
+        if d.args is .Object { keys, values } {
+            for j in 0..keys.len() {
+                let k = keys.get(j)
+                let v = values.get(j)
+                let is_s = v.is_str()
+                let full = if v is .Str { value } { value.clone() } else { v.encode() }
+                let some = shown(full, most)
+                let whose: Vec<str> = []
+                if d.from.len() > 0 {
+                    for h in d.held { if h.0 == k { for l in h.1 { if d.from.contains(l) { whose.push(title_of(b, l)) } } } }
+                }
+                let from = if whose.len() > 0 { " (from ${and_list(whose, 4)})" } else { "" }
+                let cut = if some.ends_with("…") && !full.ends_with("…") { " (cut here; ${letters(full)} letters in all)" } else { "" }
+                lines.push("${shown(k, 60)}: ${if is_s { "“$some”" } else { some }}$cut$from")
+            }
+        }
+        out.push_str(if one { std.text.join(lines, "\n") } else { "${if mixed && lines.len() > 0 { ": " } else { "" }}${std.text.join(lines, " · ")}" })
     }
-    out
+    out.finish()
 }
 
 // --- Small helpers ---
 
 /// `a, b and c`; more than `most` end in "and 3 more".
 priv fn and_list(xs: Vec<str>, most: u64) -> str {
-    if xs.len() == 0 { return "" }
-    if xs.len() == 1 { return xs[0].clone() }
-    if xs.len() > most { return "${std.text.join(xs.slice(0, most), ", ")} and ${xs.len() - most} more" }
-    "${std.text.join(xs.slice(0, xs.len() - 1), ", ")} and ${xs[xs.len() - 1]}"
+    let n = xs.len()
+    if n == 0 { return "" }
+    if n == 1 { return xs[0].clone() }
+    let out = std.text.Builder.new()
+    if n > most {
+        for i in 0..most {
+            if i > 0 { out.push_str(", ") }
+            out.push_str(xs[i])
+        }
+        out.push_str(" and ${n - most} more")
+        return out.finish()
+    }
+    for i in 0..n - 1 {
+        if i > 0 { out.push_str(", ") }
+        out.push_str(xs[i])
+    }
+    out.push_str(" and ")
+    out.push_str(xs[n - 1])
+    out.finish()
 }
 
 priv fn up_first(s: str) -> str { if s.len() == 0 { "" } else { let n = next_char(s, 0); "${s[0..n].upper()}${s[n..s.len()]}" } }
@@ -189,23 +237,47 @@ priv fn low_first(s: str) -> str { if s.len() == 0 { "" } else { let n = next_ch
 
 /// Text from outside as one line of at most `most` bytes, without anything that hides or turns text around.
 priv fn shown(s: str, most: u64) -> str {
-    let out = ""
+    let slen = s.len()
+    if slen == 0 { return "" }
+    // Fast path: already clean single-line ASCII within `most` bytes -> zero Builder/scalar allocations.
+    if slen <= most {
+        let clean = true
+        let prev_space = true
+        for i in 0..slen {
+            let b = s.byte(i)
+            if b == 32 {
+                if prev_space || i + 1 == slen { clean = false; break }
+                prev_space = true
+            } else if b > 32 && b < 127 {
+                prev_space = false
+            } else {
+                clean = false
+                break
+            }
+        }
+        if clean { return s.clone() }
+    }
+    let out = std.text.Builder.new()
     let gap = false
     for c in s.chars() {
         if c == 32 || c == 10 || c == 13 || c == 9 || c == 160 || c == 8232 || c == 8233 { gap = out.len() > 0; continue }
         // Control characters, soft hyphens, zero-width and direction marks, and tags nobody sees.
         let unseen = c < 32 || (c >= 127 && c < 160) || c == 173 || c == 847 || c == 1564 || c == 6158 || (c >= 8203 && c <= 8207) || (c >= 8234 && c <= 8238) || (c >= 8288 && c <= 8303) || c == 65279 || (c >= 65529 && c <= 65531) || (c >= 917504 && c <= 921599)
         if unseen { continue }
-        if out.len() >= most { return "$out…" }
-        if gap { out.push(" "); gap = false }
-        out.push(if c == 8220 || c == 8221 { "\"" } else { std.text.from_scalar(c) })
+        if out.len() >= most { out.push_str("…"); return out.finish() }
+        if gap { out.push_str(" "); gap = false }
+        if c == 8220 || c == 8221 { out.push_str("\"") } else { let _ = out.push_scalar(c) }
     }
-    out
+    out.finish()
 }
 
 priv fn address_of(args: std.json.Value) -> str {
     for k in ["url", "address", "uri", "link", "href"] { let s = word_at(args, k); if s.len() > 0 { return s } }
-    for k in keys_of(args) { let s = word_at(args, k); if s.contains("://") { return s } }
+    if args is .Object { values, .. } {
+        for i in 0..values.len() {
+            if values.get(i) is .Str { value } && value.contains("://") { return value.clone() }
+        }
+    }
     ""
 }
 

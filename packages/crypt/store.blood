@@ -73,20 +73,39 @@ pub layer crypt.OnSql: Store needs { sql.Db } fails { sql.Error } {
 /// The edits of one [[Store.write]], and what is noted of them: see [[Slate]].
 priv struct Batch { mark: Mark, edits: Vec<Edit> }
 
-/// Stores all of `batches` or none, in their order, and with them which was the last. It finds the row first: the database reads by key at once, but would look through the
-/// whole table to change or delete by key.
+/// Stores all of `batches` or none, in their order, and with them which was the last. Coalesces
+/// repeated writes to the same key across batches so metadata and hot keys hit SQLite once per
+/// transaction. It finds the row first: the database reads by key at once, but would look through
+/// the whole table to change or delete by key.
 priv fn settle(batches: Vec<Batch>) needs { sql.Db } fails { Broken } {
+    let total: u64 = 0
+    for b in batches { total += b.edits.len() }
+    let merged: Vec<Edit> = Vec.with_capacity(total)
+    if total <= 1 {
+        for b in batches { for e in b.edits { merged.push(e.clone()) } }
+    } else {
+        let at: Map<str, u64> = Map.new()
+        for b in batches {
+            for e in b.edits {
+                let key = match e { .Set { key, .. } => key.clone(), .Drop { key } => key.clone() }
+                if at.lookup(key) is .Some(idx) {
+                    merged[idx] = e.clone()
+                } else {
+                    at.insert(key, merged.len())
+                    merged.push(e.clone())
+                }
+            }
+        }
+    }
     try {
         sql.tx_write { mut t =>
-            for b in batches {
-                for e in b.edits {
-                    let key = match e { .Set { key, .. } => key.clone(), .Drop { key } => key.clone() }
-                    let row = t.scalar_opt<i64>(sql"SELECT n FROM pairs WHERE key = $key")?
-                    match e {
-                        .Set { value, .. } => if row is .Some(n) { let _ = t.exec(sql"UPDATE pairs SET value = $value WHERE n = $n")? }
-                            else { let _ = t.exec(sql"INSERT INTO pairs(key, value) VALUES($key, $value)")? },
-                        .Drop { .. } => if row is .Some(n) { let _ = t.exec(sql"DELETE FROM pairs WHERE n = $n")? },
-                    }
+            for e in merged {
+                let key = match e { .Set { key, .. } => key.clone(), .Drop { key } => key.clone() }
+                let row = t.scalar_opt<i64>(sql"SELECT n FROM pairs WHERE key = $key")?
+                match e {
+                    .Set { value, .. } => if row is .Some(n) { let _ = t.exec(sql"UPDATE pairs SET value = $value WHERE n = $n")? }
+                        else { let _ = t.exec(sql"INSERT INTO pairs(key, value) VALUES($key, $value)")? },
+                    .Drop { .. } => if row is .Some(n) { let _ = t.exec(sql"DELETE FROM pairs WHERE n = $n")? },
                 }
             }
             if batches.len() > 0 && batches[batches.len() - 1].mark.n > 0 {
@@ -105,7 +124,7 @@ pub fn Pairs.new() -> Pairs { Pairs { all: std.BTreeMap.new<str, str>() } }
 
 priv fn Pairs.scan(p: Pairs, from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> {
     let want = lower(holding)
-    let out: Vec<Pair> = []
+    let out: Vec<Pair> = Vec.with_capacity(if limit < 256 { limit } else { 64 })
     // It walks on to the end, which is fine for what fits in memory.
     p.all.for_each_range(std.Bound.Included(from.clone()), std.Bound.Excluded(to.clone())) { key, value =>
         if (back || out.len() < limit) && (want.len() == 0 || lower(value).contains(want)) { out.push(Pair { key: key.clone(), value: value.clone() }) }
@@ -137,6 +156,9 @@ pub layer crypt.InBox(at: u64): Store {
 
 /// `s` with the Latin letters small. Other letters stay as they are.
 pub fn lower(s: str) -> str {
+    let has_upper = false
+    for i in 0..s.len() { let b = s.byte(i); if b >= 'A' && b <= 'Z' { has_upper = true; break } }
+    if !has_upper { return s.clone() }
     let out = std.bytes.Bytes.with_capacity(s.len())
     for i in 0..s.len() { let b = s.byte(i); out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
     out.to_str() ?? ""

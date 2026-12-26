@@ -7,28 +7,74 @@ priv enum When {
     Bad { why: str }
 }
 
-priv const UNITS: str = " s sec second seconds | m min minute minutes | h hour hours | d day days "
+priv fn eq_ascii_lower(s: str, from: u64, to: u64, lit: str) -> bool {
+    if to - from != lit.len() { return false }
+    for i in 0..lit.len() {
+        let b = s.byte(from + i)
+        let low = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if low != lit.byte(i) { return false }
+    }
+    true
+}
+
+priv fn is_ascii_ws(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
 
 /// `every 5m`, `every 5 minutes`, `every hour` and plain `60s`.
+/// Rejects 5-field cron expressions and `@`-presets without heap allocations.
 priv fn parse_every(s: str) -> Option<i64> {
-    let t = std.text.ascii_lower_str(s.trim())
-    let rest = if t.starts_with("every ") { t[6..t.len()].trim().clone() } else { t.clone() }
-    let digits: u64 = 0
-    while digits < rest.len() && std.text.is_ascii_digit(rest.byte(digits)) { digits += 1 }
-    let unit = rest[digits..rest.len()].trim().clone()
-    if digits > 6 || unit == "" || unit == "|" || unit.contains(" ") || (digits == 0 && !t.starts_with("every ")) { return .None }
-    let groups = UNITS.split("|")
-    let sizes: [i64; 4] = [1000, MINUTE, HOUR, DAY]
-    let n = if digits == 0 { 1 } else { std.num.parse_i64(rest[0..digits]) ?? 0 }
-    for i in 0..4 { if groups[i].contains(" $unit ") { return .Some(n * sizes[i]) } }
-    .None
+    let t = s.trim()
+    let len = t.len()
+    if len == 0 { return .None }
+    let first = t.byte(0)
+    if first == '@' || first == '*' { return .None }
+    let has_every = len > 6 && eq_ascii_lower(t, 0, 6, "every ")
+    if !has_every && !std.text.is_ascii_digit(first) { return .None }
+    let pos: u64 = if has_every { 6 } else { 0 }
+    while pos < len && is_ascii_ws(t.byte(pos)) { pos += 1 }
+    let num_start = pos
+    while pos < len && std.text.is_ascii_digit(t.byte(pos)) { pos += 1 }
+    let digits = pos - num_start
+    if digits > 6 || (digits == 0 && !has_every) { return .None }
+    while pos < len && is_ascii_ws(t.byte(pos)) { pos += 1 }
+    if pos >= len { return .None }
+    let unit_start = pos
+    for i in unit_start..len { if t.byte(i) == ' ' { return .None } }
+    let size: i64 = if eq_ascii_lower(t, unit_start, len, "s") || eq_ascii_lower(t, unit_start, len, "sec") || eq_ascii_lower(t, unit_start, len, "second") || eq_ascii_lower(t, unit_start, len, "seconds") { 1000 }
+        else if eq_ascii_lower(t, unit_start, len, "m") || eq_ascii_lower(t, unit_start, len, "min") || eq_ascii_lower(t, unit_start, len, "minute") || eq_ascii_lower(t, unit_start, len, "minutes") { MINUTE }
+        else if eq_ascii_lower(t, unit_start, len, "h") || eq_ascii_lower(t, unit_start, len, "hour") || eq_ascii_lower(t, unit_start, len, "hours") { HOUR }
+        else if eq_ascii_lower(t, unit_start, len, "d") || eq_ascii_lower(t, unit_start, len, "day") || eq_ascii_lower(t, unit_start, len, "days") { DAY }
+        else { return .None }
+    let n: i64 = if digits == 0 { 1 } else {
+        let acc: i64 = 0
+        for i in num_start..num_start + digits { acc = acc * 10 + (t.byte(i) - '0').to_i64() }
+        acc
+    }
+    .Some(n * size)
+}
+
+priv fn preset_at(t: str) -> Option<str> {
+    if t.len() == 0 || t.byte(0) != '@' { return .None }
+    if eq_ascii_lower(t, 0, t.len(), "@hourly") { .Some("0 * * * *") }
+    else if eq_ascii_lower(t, 0, t.len(), "@daily") || eq_ascii_lower(t, 0, t.len(), "@midnight") { .Some("0 0 * * *") }
+    else if eq_ascii_lower(t, 0, t.len(), "@weekly") { .Some("0 0 * * 0") }
+    else if eq_ascii_lower(t, 0, t.len(), "@monthly") { .Some("0 0 1 * *") }
+    else if eq_ascii_lower(t, 0, t.len(), "@yearly") || eq_ascii_lower(t, 0, t.len(), "@annually") { .Some("0 0 1 1 *") }
+    else { .None }
 }
 
 priv fn preset(s: str) -> str {
-    let t = std.text.ascii_lower_str(s.trim())
-    if t == "@hourly" { "0 * * * *" } else if t == "@daily" || t == "@midnight" { "0 0 * * *" }
-    else if t == "@weekly" { "0 0 * * 0" } else if t == "@monthly" { "0 0 1 * *" }
-    else if t == "@yearly" || t == "@annually" { "0 0 1 1 *" } else { s.trim().clone() }
+    let t = s.trim()
+    preset_at(t) ?? t.clone()
+}
+
+/// True when the second whitespace-separated field (hour) of a validated 5-field cron starts with `*`.
+priv fn hour_is_wild(line: str) -> bool {
+    let n = line.len()
+    let pos: u64 = 0
+    while pos < n && is_ascii_ws(line.byte(pos)) { pos += 1 }
+    while pos < n && !is_ascii_ws(line.byte(pos)) { pos += 1 }
+    while pos < n && is_ascii_ws(line.byte(pos)) { pos += 1 }
+    pos < n && line.byte(pos) == '*'
 }
 
 priv fn parse_when_text(when: str) -> When {
@@ -37,13 +83,19 @@ priv fn parse_when_text(when: str) -> When {
         if ms > 366 * DAY { return .Bad { why: "`$when` is too rare; the most is every 366d" } }
         return .Every { ms }
     }
-    let line = preset(when)
-    let hint = "write \"every 5m\", or a cron such as \"0 8 * * 1-5\" (minute hour day month weekday)"
-    let parsed = try schedule.CronSchedule.parse(line)
+    let trimmed = when.trim()
+    let expanded = preset_at(trimmed)
+    let parsed = match expanded {
+        .Some(p) => try schedule.CronSchedule.parse(p),
+        .None => try schedule.CronSchedule.parse(trimmed),
+    }
     match parsed {
-        .Ok(cron) => .Cron { cron, wild: std.text.split_whitespace(line)[1].starts_with("*") },
+        .Ok(cron) => .Cron { cron, wild: match expanded { .Some(p) => hour_is_wild(p), .None => hour_is_wild(trimmed) } },
         .Err(e) => if e.kind is .ImpossibleDate { .Bad { why: "`$when` names a date that never comes" } }
-            else { .Bad { why: "`${clean_text(when, 80)}` is not a schedule; $hint" } },
+            else {
+                let hint = "write \"every 5m\", or a cron such as \"0 8 * * 1-5\" (minute hour day month weekday)"
+                .Bad { why: "`${clean_text(when, 80)}` is not a schedule; $hint" }
+            },
     }
 }
 
@@ -63,7 +115,12 @@ pub fn next(when: str, offset: i64 -> i32, after_ms: i64) -> Option<i64> {
         .Cron { cron, wild } => {
             let gap: schedule.GapPolicy = if wild { .Skip } else { .ShiftForward }
             let fold: schedule.FoldPolicy = if wild { .Both } else { .First }
-            let found = cron.next_after_with_offset(after_ms * 1_000_000, { (ns: i64) -> i32 => offset(std.i64.div_floor(ns, 1_000_000_000)) }, gap, fold)
+            let found = cron.next_after_with_offset(
+                after_ms * 1_000_000,
+                { (ns: i64) -> i32 => offset(if ns >= 0 { ns / 1_000_000_000 } else { std.i64.div_floor(ns, 1_000_000_000) }) },
+                gap,
+                fold,
+            )
             match found { .Some(ns) => .Some(ns / 1_000_000), .None => .None }
         }
         .Bad { .. } => .None,
@@ -96,9 +153,10 @@ priv fn cron_words(f: Vec<str>) -> str {
     let daily = days == "Every day"
     let minute = number_of(f[0])
     if minute is .Some(m) {
-        let times: Vec<str> = []
-        for h in f[1].split(",") { if number_of(h) is .Some(n) { times.push("${pad(n, 2)}:${pad(m, 2)}") } }
-        if times.len() == f[1].split(",").len() { return "$days at ${and_list(times)}" }
+        let hour_parts = f[1].split(",")
+        let times: Vec<str> = Vec.with_capacity(hour_parts.len())
+        for h in hour_parts { if number_of(h) is .Some(n) { times.push("${pad(n, 2)}:${pad(m, 2)}") } }
+        if times.len() == hour_parts.len() { return "$days at ${and_list(times)}" }
     }
     let past = if minute is .Some(m) && m > 0 { " at $m past" } else { "" }
     let pace = if f[1] == "*" && f[0] == "*" { "every minute" }
@@ -130,16 +188,18 @@ priv fn day_words(dom: str, month: str, dow: str) -> Option<str> {
     .Some(and_list(names))
 }
 
+priv const DAYS_SHORT: [str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+
 priv fn day_index(name: str) -> u64 {
-    for i in 0..7 { if std.text.ascii_upper_str(DAYS[i][0..3].clone()) == name { return i } }
+    for i in 0..7u64 { if DAYS_SHORT[i] == name { return i } }
     99
 }
 
 priv fn and_list(parts: Vec<str>) -> str {
-    let out = ""
+    let out = std.text.Builder.new()
     for i in 0..parts.len() {
-        if i > 0 { out.push(if i + 1 == parts.len() { " and " } else { ", " }) }
-        out.push(parts[i])
+        if i > 0 { out.push_str(if i + 1 == parts.len() { " and " } else { ", " }) }
+        out.push_str(parts[i])
     }
-    out
+    out.finish()
 }

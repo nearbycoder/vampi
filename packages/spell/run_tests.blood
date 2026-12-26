@@ -50,3 +50,75 @@ test "a no ends it for this tool, and the program hears so" {
         assert has_all(w.told(), ["[\"The person did not allow this.", ",\"The person did not allow this."])
     }
 }
+
+test "taint union and pack fast paths preserve exact label sets and security semantics" {
+    // Empty + empty -> empty
+    let labels: Vec<str> = []
+    union_labels(mut labels, [])
+    assert labels.len() == 0
+    // Empty + single -> single
+    union_labels(mut labels, ["linear"])
+    assert labels == ["linear"]
+    // Single + empty -> unchanged
+    union_labels(mut labels, [])
+    assert labels == ["linear"]
+    // Identical single-source fast path -> unchanged, no duplicates
+    union_labels(mut labels, ["linear"])
+    assert labels == ["linear"]
+    // Distinct single-source -> appends
+    union_labels(mut labels, ["slack"])
+    assert labels == ["linear", "slack"]
+    // Multi-source dedup
+    union_labels(mut labels, ["slack", "web", "linear", "github"])
+    assert labels == ["linear", "slack", "web", "github"]
+
+    // Empty + two identical -> single; empty + two distinct -> both
+    let dup2: Vec<str> = []
+    union_labels(mut dup2, ["linear", "linear"])
+    assert dup2 == ["linear"]
+    let diff2: Vec<str> = []
+    union_labels(mut diff2, ["linear", "slack"])
+    assert diff2 == ["linear", "slack"]
+
+    // Subset helper across empty, single, and multi-label cases
+    assert labels_covered([], []) && labels_covered([], ["a"])
+    assert !labels_covered(["a"], [])
+    assert labels_covered(["a"], ["a"]) && !labels_covered(["a"], ["b"])
+    assert labels_covered(["a", "b"], ["b", "c", "a"]) && !labels_covered(["a", "d"], ["b", "c", "a"])
+
+    // pack_fast matches pack on unlabeled, single-source, multi-source, and invalid values
+    let v_single = ps.Value.Array { items: [
+        ps.labeled(ps.str("x"), ps.labels(["linear"])),
+        ps.labeled(ps.str("y"), ps.labels(["linear"])),
+        ps.str("plain"),
+        .Bool { value: true },
+        .Null,
+    ] }
+    let pf1 = pack_fast(v_single, "ret")
+    let pr1 = pack(v_single, "ret")
+    assert pf1.value.encode() == pr1.value.encode() && pf1.from == pr1.from && pf1.from == ["linear"] && pf1.bad == ""
+
+    let v_multi = ps.Value.Object {
+        keys: ["a", "b", "skip"],
+        values: [
+            ps.labeled(ps.str("1"), ps.labels(["slack"])),
+            ps.labeled(ps.str("2"), ps.labels(["linear"])),
+            .Undefined,
+        ],
+    }
+    let pf2 = pack_fast(v_multi, "obj")
+    let pr2 = pack(v_multi, "obj")
+    assert pf2.value.encode() == pr2.value.encode() && pf2.from == pr2.from && pf2.from == ["linear", "slack"] && pf2.bad == ""
+
+    // Repeated single-source reads in a loop still carry taint end-to-end
+    provide { std.sys.Clock.Fixed } {
+        let w = world(r#"
+            const issues = await linear.list_issues()
+            const titles = issues.map(i => i.title)
+            return { count: titles.length, first: titles[0] }"#)
+        w.live()
+        assert w.asked.len() == 0
+        assert w.run.output_from() == ["linear"]
+        assert has_all(w.told(), ["From Linear.", "\"count\":3"])
+    }
+}

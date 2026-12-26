@@ -173,8 +173,9 @@ pub struct Run {
 pub fn begin(b: Book, p: Program) -> (Run, Turn) needs { std.sys.Clock } {
     let note = Note { code: p.code.clone(), seen: p.seen.clone(), limits: p.limits, names: js_names(b), ids: [s.id.clone() for s in b.services] }
     let run = Run { note, held: [], bytes: [] }
-    let forms = secret_forms(b.secrets)
-    if holds_secret(p.code, forms) {
+    let has_secrets = b.secrets.len() > 0
+    let forms = if has_secrets { secret_forms(b.secrets) } else { [] }
+    if has_secrets && holds_secret(p.code, forms) {
         end_failed(mut run, "The program holds a key of one of the person's services. Keys never go into programs: the tools are signed in already.")
         return (run, turn_of(run))
     }
@@ -183,7 +184,8 @@ pub fn begin(b: Book, p: Program) -> (Run, Turn) needs { std.sys.Clock } {
     provide { Caster(tray) } {
         Tray.start(1, [], false)
         let spec = spec_of(run.note)
-        spec.globals.push(.Value { name: "input", value: to_program(hide_in(p.input, forms), p.from) })
+        let clean_input = if has_secrets { hide_in(p.input, forms) } else { p.input.clone() }
+        spec.globals.push(.Value { name: "input", value: to_program(clean_input, p.from) })
         let first = ps.hold(spec, ps.Script { name: "program", code: p.code.clone() })
         run.held = [first.0]
         let took = Tray.take()
@@ -197,16 +199,17 @@ pub fn begin(b: Book, p: Program) -> (Run, Turn) needs { std.sys.Clock } {
 pub fn Run.answered(mut run: Run, b: Book, id: u64, a: Answer) -> Turn needs { std.sys.Clock } {
     let .Some(at) = call_at(run.note, id) else { return turn_of(run) }
     if run.note.calls[at].state != .Sent { return turn_of(run) }
-    let forms = secret_forms(b.secrets)
+    let has_secrets = b.secrets.len() > 0
+    let forms = if has_secrets { secret_forms(b.secrets) } else { [] }
     let service = run.note.calls[at].service.clone()
-    let words = hide(a.words, forms)
+    let words = if has_secrets { hide(a.words, forms) } else { a.words.clone() }
     run.note.calls[at].state = if a.failed { .Failed } else { .Done }
-    run.note.calls[at].answer = shown(if words.len() > 0 { words } else { hide_in(a.data, forms).encode() }, 300)
+    run.note.calls[at].answer = shown(if words.len() > 0 { words } else { (if has_secrets { hide_in(a.data, forms) } else { a.data.clone() }).encode() }, 300)
     if over(run) { return turn_of(run) }
     let title = title_of(b, service)
     if a.failed {
         // What went wrong is the service's text too, and the program is about to act on it.
-        add_all(mut run.note.control, [service.clone()])
+        union_label_one(mut run.note.control, service)
         settle(mut run, b, id, .Fail { failure: ps.failure("ToolError", "$title said it did not work: ${shown(words, 2000)}") })
         return go_on(mut run, b, [])
     }
@@ -215,7 +218,7 @@ pub fn Run.answered(mut run: Run, b: Book, id: u64, a: Answer) -> Turn needs { s
         let t = a.words.trim()
         data = if t.starts_with("{") || t.starts_with("[") { std.json.Value.parse(t) ?? .Str { value: a.words.clone() } } else { .Str { value: a.words.clone() } }
     }
-    data = hide_in(data, forms)
+    if has_secrets { data = hide_in(data, forms) }
     let size = data.encode().len()
     if size > run.note.limits.answer_bytes {
         let why = "$title answered with $size bytes; a program can take ${run.note.limits.answer_bytes}. Ask for less, such as fewer rows or fields."
@@ -223,7 +226,7 @@ pub fn Run.answered(mut run: Run, b: Book, id: u64, a: Answer) -> Turn needs { s
         return go_on(mut run, b, [])
     }
     let from: Vec<str> = [service]
-    add_all(mut from, a.from)
+    union_labels(mut from, a.from)
     settle(mut run, b, id, .Value { value: to_program(data, from) })
     go_on(mut run, b, [])
 }
@@ -256,11 +259,11 @@ pub fn Run.decided(mut run: Run, b: Book, id: str, choice: str) -> Turn needs { 
     }
     let sample = q.calls[0].clone()
     let from: Vec<str> = []
-    for c in q.calls { add_all(mut from, odd_of(run.note, b, c)) }
+    for c in q.calls { union_labels(mut from, odd_of(run.note, b, c)) }
     if choice == "always" { grants.push(Grant { service: sample.service.clone(), tool: sample.tool.clone(), from: from.clone() }) }
     if choice == "rest" {
         let to: Vec<str> = []
-        for c in q.calls { add_all(mut to, receivers(b, c)) }
+        for c in q.calls { union_labels(mut to, receivers(b, c)) }
         run.note.rests.push(Rest { service: sample.service, tool: sample.tool, from, to })
     }
     for c in q.calls {
@@ -318,9 +321,116 @@ pub fn Run.output_from(run: Run) -> Vec<str> { run.note.output_from.clone() }
 
 priv fn turn_of(run: Run) -> Turn { Turn { ask: run.note.question.clone(), done: over(run) } }
 
+/// Fast taint-label union: zero allocations when `more` is empty or matches an identical
+/// single-source label already in `to`.
+priv fn union_labels(mut to: Vec<str>, more: Vec<str>) {
+    let n = more.len()
+    if n == 0 { return }
+    if n == 1 {
+        union_label_one(mut to, more[0])
+        return
+    }
+    if to.len() == 0 && n == 2 {
+        to.push(more[0].clone())
+        if more[1] != more[0] { to.push(more[1].clone()) }
+        return
+    }
+    for m in more { if !to.contains(m) { to.push(m.clone()) } }
+}
+
+priv fn union_label_one(mut to: Vec<str>, x: str) {
+    let tlen = to.len()
+    if tlen == 0 { to.push(x.clone()); return }
+    if tlen == 1 { if to[0] != x { to.push(x.clone()) }; return }
+    if !to.contains(x) { to.push(x.clone()) }
+}
+
+/// Fast taint-subset check: true when every label in `need` is present in `have`.
+priv fn labels_covered(need: Vec<str>, have: Vec<str>) -> bool {
+    let n = need.len()
+    if n == 0 { return true }
+    let h = have.len()
+    if h == 0 { return false }
+    if n == 1 && h == 1 { return need[0] == have[0] }
+    for f in need { if !have.contains(f) { return false } }
+    true
+}
+
+priv fn pack_fast(v: ps.Value, path: str) -> Packed {
+    let from: Vec<str> = []
+    let bad = ""
+    let value = packed_fast(v, path, mut from, mut bad)
+    if from.len() > 1 { from.sort() }
+    Packed { value: value ?? .Null, from, bad }
+}
+
+/// Fast JSON packing with zero-allocation taint union fast paths and direct `buf` array building.
+priv fn packed_fast(v: ps.Value, path: str, mut from: Vec<str>, mut bad: str) -> Option<std.json.Value> {
+    match v {
+        .Labeled { value, labels, parts } => {
+            union_labels(mut from, labels.items)
+            if parts.len() > 0 { for p in parts { union_labels(mut from, p.labels.items) } }
+            packed_fast(value, path, mut from, mut bad)
+        }
+        .Undefined => .None,
+        .Hole => .Some(.Null),
+        .Null => .Some(.Null),
+        .Bool { value } => .Some(.Bool { value }),
+        .Number { value } => {
+            if !std.f64.is_finite(value) { bad = "$path is not a number (${if value != value { "NaN" } else { "Infinity" }})"; return .None }
+            .Some(if value < 9.0e15 && value > -9.0e15 && value == value.to_i64().to_f64() { std.json.Value.from_i64(value.to_i64()) } else { std.json.Value.from_f64(value) })
+        }
+        .Str { value, .. } => .Some(.Str { value: value.clone() }),
+        .Array { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                let item = items[i]
+                match item {
+                    .Undefined => out.push(.Null),
+                    .Hole => out.push(.Null),
+                    .Null => out.push(.Null),
+                    .Bool { value } => out.push(.Bool { value }),
+                    .Str { value, .. } => out.push(.Str { value: value.clone() }),
+                    _ => out.push(packed_fast(item, nth(path, i), mut from, mut bad) ?? .Null),
+                }
+            }
+            .Some(.List { items: move out })
+        }
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() {
+                let val = values[i]
+                match val {
+                    .Undefined => {}
+                    .Hole => out.push(keys[i], .Null),
+                    .Null => out.push(keys[i], .Null),
+                    .Bool { value } => out.push(keys[i], .Bool { value }),
+                    .Str { value, .. } => out.push(keys[i], .Str { value: value.clone() }),
+                    _ => if packed_fast(val, inside(path, keys[i]), mut from, mut bad) is .Some(x) { out.push(keys[i], x) },
+                }
+            }
+            .Some(out.finish())
+        }
+        .Error { name, message, .. } => .Some(.Str { value: "$name: $message" }),
+        .Map { .. } => { bad = "$path is a Map. Send an object: `Object.fromEntries(…)`"; .None }
+        .Set { .. } => { bad = "$path is a Set. Send a list: `[...set]`"; .None }
+        .Function => { bad = "$path is a function. Did you forget to call it?"; .None }
+        .Bytes { .. } => { bad = "$path is bytes. Send text"; .None }
+    }
+}
+
 priv fn call_at(n: Note, id: u64) -> Option<u64> {
-    if id == 0 { return .None }
-    for i in 0..n.calls.len() { if n.calls[i].id == id { return .Some(i) } }
+    let len = n.calls.len()
+    if id == 0 || len == 0 { return .None }
+    if id <= len && n.calls[id - 1].id == id { return .Some(id - 1) }
+    let lo: u64 = 0
+    let hi: u64 = len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let cur = n.calls[mid].id
+        if cur == id { return .Some(mid) }
+        if cur < id { lo = mid + 1 } else { hi = mid }
+    }
     .None
 }
 
@@ -388,10 +498,10 @@ priv fn drive(mut run: Run, b: Book, move took: Took, move stop: ps.Stop) needs 
     loop {
         run.note.next = took.next
         run.note.control = took.control.clone()
-        add_all(mut run.note.output_from, took.result)
+        if took.result.len() > 0 { union_labels(mut run.note.output_from, took.result) }
         for m in took.made {
             match judge(run.note, b, m) {
-                .Now { answer, learnt } => { run.note.spot += 1; add_all(mut run.note.control, learnt); todo.push((m.id, answer)) }
+                .Now { answer, learnt } => { run.note.spot += 1; union_labels(mut run.note.control, learnt); todo.push((m.id, answer)) }
                 .Later { call, early } => {
                     if early is .Some(e) { let _ = run.note.early.remove(e) ?? call.clone() }
                     run.note.calls.push(call)
@@ -410,25 +520,28 @@ priv fn drive(mut run: Run, b: Book, move took: Took, move stop: ps.Stop) needs 
 }
 
 priv fn finish(mut run: Run, b: Book, o: ps.Outcome) {
-    let forms = secret_forms(b.secrets)
-    run.note.logs = clip(hide(std.text.join(o.logs, "\n"), forms), run.note.limits.output_bytes / 4)
+    let has_secrets = b.secrets.len() > 0
+    let forms = if has_secrets { secret_forms(b.secrets) } else { [] }
+    let raw_logs = if o.logs.len() == 0 { "" } else { std.text.join(o.logs, "\n") }
+    run.note.logs = clip(if has_secrets { hide(raw_logs, forms) } else { raw_logs }, run.note.limits.output_bytes / 4)
     match o.result {
         .Done { value } => {
-            let p = pack(value, "what it returned")
+            let p = pack_fast(value, "what it returned")
             run.note.returned = !(value.unlabeled() is .Undefined)
             if p.bad.len() > 0 { end_failed(mut run, "${p.bad}."); return }
             let text = if p.value is .Str { value } { value.clone() } else { p.value.encode() }
-            run.note.output = clip(hide(text, forms), run.note.limits.output_bytes)
+            run.note.output = clip(if has_secrets { hide(text, forms) } else { text }, run.note.limits.output_bytes)
             // A program can spell out what it read by choosing letters, so its choices count as well.
-            add_all(mut run.note.output_from, p.from)
-            add_all(mut run.note.output_from, run.note.control)
+            union_labels(mut run.note.output_from, p.from)
+            union_labels(mut run.note.output_from, run.note.control)
             close(mut run, .Done)
         }
         .Failed { error } => {
             let at = if error.located { " (line ${error.line})" } else { "" }
             let kind = if error.message.starts_with(error.kind) || error.kind == "ToolError" || error.kind == "Refused" || error.kind == "BadCall" { "" } else { "${error.kind}: " }
-            add_all(mut run.note.output_from, run.note.control)
-            end_failed(mut run, "$kind${clip(hide(error.message, forms), 4000)}$at")
+            union_labels(mut run.note.output_from, run.note.control)
+            let msg = if has_secrets { hide(error.message, forms) } else { error.message.clone() }
+            end_failed(mut run, "$kind${clip(msg, 4000)}$at")
         }
     }
 }
@@ -446,10 +559,10 @@ priv enum Verdict {
 priv fn no(kind: str, why: str, learnt: Vec<str>) -> Verdict { .Now { answer: .Fail { failure: ps.failure(kind, why) }, learnt: learnt.clone() } }
 
 priv fn judge(n: Note, b: Book, m: Made) -> Verdict {
-    let first = if m.args.len() > 0 { pack(m.args[0], "the name") } else { Packed {} }
+    let first = if m.args.len() > 0 { pack_fast(m.args[0], "the name") } else { Packed {} }
     let name = first.value.as_str() ?? ""
     if m.what == "find" {
-        let most = if m.args.len() > 1 { pack(m.args[1], "how many").value.as_u64() ?? 10 } else { 10 }
+        let most = if m.args.len() > 1 { pack_fast(m.args[1], "how many").value.as_u64() ?? 10 } else { 10 }
         return .Now { answer: .Value { value: found_list(b, name, std.num.min(most, 50)) }, learnt: first.from }
     }
     // Where it goes.
@@ -482,21 +595,25 @@ priv fn judge(n: Note, b: Book, m: Made) -> Verdict {
     let schema = std.json.Value.parse(t.input) ?? .Null
     let given = arguments(rest, schema)
     let all = first.from.clone()
-    for g in given.holds { add_all(mut all, g.from) }
-    let right = " Right: `${signature(b, Tool { output: "", ..t.clone() })}`."
-    if given.bad.len() > 0 { return no("BadCall", "${t.name} of $title: ${given.bad}.$right", all) }
+    for g in given.holds { union_labels(mut all, g.from) }
+    if given.bad.len() > 0 {
+        let right = " Right: `${signature(b, Tool { output: "", ..t.clone() })}`."
+        return no("BadCall", "${t.name} of $title: ${given.bad}.$right", all)
+    }
     let bad = check(given.value, schema, schema, "the arguments", 0)
-    if bad.len() > 0 { return no("BadCall", "${t.name} of $title: $bad.$right", all) }
+    if bad.len() > 0 {
+        let right = " Right: `${signature(b, Tool { output: "", ..t.clone() })}`."
+        return no("BadCall", "${t.name} of $title: $bad.$right", all)
+    }
     let args = given.value.encode()
-    if holds_secret(args, secret_forms(b.secrets)) { return no("Refused", "A key of one of the person's services is in this call. It was not sent.", all) }
-    add_all(mut all, m.control)
-    all.sort()
+    if b.secrets.len() > 0 && holds_secret(args, secret_forms(b.secrets)) { return no("Refused", "A key of one of the person's services is in this call. It was not sent.", all) }
+    union_labels(mut all, m.control)
+    if all.len() > 1 { all.sort() }
     let call = Call { id: m.id, service: t.service.clone(), tool: t.name.clone(), args, from: all, holds: given.holds, reads: t.reads, repeat: t.repeat, state: .Waits }
     if !asks(n, b, call) { call.state = .Ready; return .Later { call, early: .None } }
     for i in 0..n.early.len() {
         let e = n.early[i]
-        let covered = for f in foreign(b, call, call.from) { if !e.from.contains(f) { break false } } else { true }
-        if e.service == call.service && e.tool == call.tool && e.args == call.args && covered {
+        if e.service == call.service && e.tool == call.tool && e.args == call.args && labels_covered(foreign(b, call, call.from), e.from) {
             call.state = .Ready
             call.allowed = e.allowed.clone()
             return .Later { call, early: .Some(i) }
@@ -507,17 +624,33 @@ priv fn judge(n: Note, b: Book, m: Made) -> Verdict {
 
 /// The labels of a call that a person has not allowed to go to its tool.
 priv fn foreign(b: Book, c: Call, from: Vec<str>) -> Vec<str> {
+    if from.len() == 0 { return [] }
     let .Some(s) = service_at(b, c.service) else { return from.clone() }
     if b.services[s].place == .Own { return [] }
-    let known: Vec<str> = if tool_at(b, c.service, c.tool) is .Some(t) { b.tools[t].from.clone() } else { [] }
-    [f.clone() for f in from if f != c.service && !known.contains(f)]
+    if from.len() == 1 && from[0] == c.service { return [] }
+    let known_idx = tool_at(b, c.service, c.tool)
+    if from.len() == 1 {
+        let f = from[0]
+        if known_idx is .Some(t) { if b.tools[t].from.contains(f) { return [] } }
+        return [f.clone()]
+    }
+    let out: Vec<str> = []
+    for f in from {
+        if f == c.service { continue }
+        if known_idx is .Some(t) { if b.tools[t].from.contains(f) { continue } }
+        out.push(f.clone())
+    }
+    out
 }
 
 /// The same, and for the open web also what the program's writer has read.
 priv fn odd_of(n: Note, b: Book, c: Call) -> Vec<str> {
     let odd = foreign(b, c, c.from)
-    let web = if service_at(b, c.service) is .Some(s) { b.services[s].place == .Web } else { false }
-    if web { add_all(mut odd, foreign(b, c, n.seen)) }
+    if n.seen.len() > 0 {
+        if service_at(b, c.service) is .Some(s) {
+            if b.services[s].place == .Web { union_labels(mut odd, foreign(b, c, n.seen)) }
+        }
+    }
     odd
 }
 
@@ -527,12 +660,14 @@ priv fn asks(n: Note, b: Book, c: Call) -> bool {
     let .Some(t) = tool_at(b, c.service, c.tool) else { return true }
     let odd = odd_of(n, b, c)
     if b.tools[t].mode == .Auto && odd.len() == 0 { return false }
-    let to = receivers(b, c)
+    if n.rests.len() == 0 { return true }
+    let to_loaded = false
+    let to: Vec<str> = []
     for r in n.rests {
-        let same = r.service == c.service && r.tool == c.tool
-        let fits = for o in odd { if !r.from.contains(o) { break false } } else { true }
-        let there = for x in to { if !r.to.contains(x) { break false } } else { true }
-        if same && fits && there { return false }
+        if r.service == c.service && r.tool == c.tool && labels_covered(odd, r.from) {
+            if !to_loaded { to = receivers(b, c); to_loaded = true }
+            if labels_covered(to, r.to) { return false }
+        }
     }
     true
 }
@@ -577,9 +712,19 @@ priv fn arguments(args: Vec<ps.Value>, schema: std.json.Value) -> Given {
 
 priv fn put_arg(mut out: std.json.ObjectBuilder, mut g: Given, mut used: Vec<str>, key: str, v: ps.Value, more: Vec<str>) {
     used.push(key.clone())
-    let from = more.clone()
+    if more.len() == 0 {
+        match v {
+            .Undefined => return,
+            .Null => { out.push(key, .Null); return }
+            .Hole => { out.push(key, .Null); return }
+            .Bool { value } => { out.push(key, .Bool { value }); return }
+            .Str { value, .. } => { out.push(key, .Str { value: value.clone() }); return }
+            _ => {}
+        }
+    }
+    let from = if more.len() == 0 { [] } else { more.clone() }
     let bad = ""
-    let value = packed(v, "`$key`", mut from, mut bad)
+    let value = packed_fast(v, "`$key`", mut from, mut bad)
     if bad.len() > 0 && g.bad.len() == 0 { g.bad = bad }
     if from.len() > 0 { g.holds.push(Holds { key: key.clone(), from }) }
     if value is .Some(x) { out.push(key, x) }
@@ -626,9 +771,12 @@ priv fn go_on(mut run: Run, b: Book, move grants: Vec<Grant>) -> Turn needs { st
                 break
             }
             // A person may have allowed the tool in the meantime, here or in the settings.
-            if c.state == .Waits && (granted(grants, b, c) || !asks(run.note, b, c)) {
-                run.note.calls[i].state = .Ready
-                if granted(grants, b, c) { run.note.calls[i].allowed = "always" }
+            if c.state == .Waits {
+                let by_grant = grants.len() > 0 && granted(grants, b, c)
+                if by_grant || !asks(run.note, b, c) {
+                    run.note.calls[i].state = .Ready
+                    if by_grant { run.note.calls[i].allowed = "always" }
+                }
             }
         }
         if !again { break }
@@ -669,9 +817,10 @@ priv fn gone(b: Book, c: Call) -> str {
 }
 
 priv fn granted(grants: Vec<Grant>, b: Book, c: Call) -> bool {
+    if grants.len() == 0 { return false }
     for g in grants {
         if g.service != c.service || g.tool != c.tool { continue }
-        if for f in foreign(b, c, c.from) { if !g.from.contains(f) { break false } } else { true } { return true }
+        if labels_covered(foreign(b, c, c.from), g.from) { return true }
     }
     false
 }
@@ -682,10 +831,11 @@ priv fn deed_of(c: Call, odd: Vec<str>) -> Deed {
 
 /// Every service's data in a call except its own, for words: also what a person allowed before is named.
 priv fn elsewhere(b: Book, n: Note, c: Call) -> Vec<str> {
+    if c.from.len() == 0 && n.seen.len() == 0 { return [] }
     let .Some(s) = service_at(b, c.service) else { return c.from.clone() }
     if b.services[s].place == .Own { return [] }
     let out = [f.clone() for f in c.from if f != c.service]
-    if b.services[s].place == .Web { for f in n.seen { if f != c.service && !out.contains(f) { out.push(f.clone()) } } }
+    if b.services[s].place == .Web && n.seen.len() > 0 { for f in n.seen { if f != c.service && !out.contains(f) { out.push(f.clone()) } } }
     out
 }
 
@@ -705,7 +855,7 @@ priv fn ask(mut run: Run, b: Book) needs { std.sys.Clock } {
     let deeds = [deed_of(c, elsewhere(b, run.note, c)) for c in calls]
     let one_tool = for c in calls { if c.service != calls[0].service || c.tool != calls[0].tool { break false } } else { true }
     let odd: Vec<str> = []
-    for c in calls { add_all(mut odd, foreign(b, c, c.from)) }
+    for c in calls { union_labels(mut odd, foreign(b, c, c.from)) }
     let web = if service_at(b, calls[0].service) is .Some(s) { b.services[s].place == .Web } else { false }
     let choices: Vec<Choice> = [Choice { id: "once", name: if calls.len() == 1 { "Allow once" } else { "Allow these ${calls.len()}" } }]
     let before = for c in run.note.calls { if c.service == calls[0].service && c.tool == calls[0].tool && c.allowed == "once" { break true } } else { false }
