@@ -1,0 +1,124 @@
+namespace crypt
+
+priv fn rec_of(n: i64, id: str, val: i64) -> Rec {
+    let o = std.json.object()
+    o.push("id", .Str { value: id.clone() })
+    o.push("n", std.json.Value.from_i64(val))
+    Rec { n, body: (move o).finish() }
+}
+
+priv fn assert_mind_invariants(m: Mind) {
+    assert m.order_index.len() == m.orders.len()
+    let sum: u64 = 0
+    let seen_in_kind: u64 = 0
+    for i in 0..m.orders.len() {
+        let h = m.orders[i]
+        assert m.order_index.lookup(h.name) == .Some(i)
+        sum += h.tree.len()
+        let idxs = m.orders_by_kind.lookup(h.order.kind) ?? []
+        assert idxs.contains(i)
+    }
+    assert m.total_named == sum
+    for k in m.orders_by_kind.keys() {
+        let idxs = m.orders_by_kind.lookup(k) ?? []
+        assert idxs.len() > 0
+        for idx in idxs {
+            assert idx < m.orders.len()
+            assert m.orders[idx].order.kind == k
+            seen_in_kind += 1
+        }
+    }
+    assert seen_in_kind == m.orders.len()
+}
+
+test "Mind maintains O(1) order_index, orders_by_kind, and total_named across grow and changed" {
+    let m = Mind.new()
+    let o1 = Order { kind: "cards", sort: "n" }
+    let o2 = Order { kind: "cards", sort: "n", down: true }
+    let o3 = Order { kind: "notes", sort: "n" }
+
+    mind_grow(mut m, o1, [rec_of(1, "a", 10), rec_of(2, "b", 20)], "b")
+    assert mind_grown(m, o1.name()) == .Some("b")
+    assert m.total_named == 2
+    assert_mind_invariants(m)
+
+    // Grow o1 to completion, plus add o2 (same kind) and o3 (different kind).
+    mind_grow(mut m, o1, [rec_of(3, "c", 30)], "")
+    mind_grow(mut m, o2, [rec_of(1, "a", 10), rec_of(2, "b", 20), rec_of(3, "c", 30)], "")
+    mind_grow(mut m, o3, [rec_of(4, "n1", 5)], "")
+    assert mind_grown(m, o1.name()) is .None
+    assert m.total_named == 7
+    assert_mind_invariants(m)
+
+    // Live insert, update, and delete update both orders of "cards" and keep total_named exact.
+    mind_changed(mut m, "cards", "d", 5, .None, .Some(r#"{"id":"d","n":15}"#))
+    assert m.total_named == 9
+    mind_changed(mut m, "cards", "a", 1, .Some(r#"{"id":"a","n":10}"#), .Some(r#"{"id":"a","n":99}"#))
+    assert m.total_named == 9
+    mind_changed(mut m, "cards", "b", 2, .Some(r#"{"id":"b","n":20}"#), .None)
+    assert m.total_named == 7
+    assert_mind_invariants(m)
+
+    let p1 = mind_pick(mut m, o1.name(), [[]], 10, [])
+    assert [s.id.clone() for s in p1.spots] == ["d", "c", "a"] && p1.count == 3
+    let p2 = mind_pick(mut m, o2.name(), [[]], 10, [])
+    assert [s.id.clone() for s in p2.spots] == ["a", "c", "d"] && p2.count == 3
+}
+
+test "Mind LRU eviction preserves recently picked orders and stays consistent" {
+    let m = Mind.new()
+    let o1 = Order { kind: "k1", sort: "n" }
+    let o2 = Order { kind: "k2", sort: "n" }
+    let o3 = Order { kind: "k2", sort: "n", down: true }
+    let o4 = Order { kind: "k3", sort: "n" }
+
+    mind_grow(mut m, o1, [rec_of(1, "a", 1), rec_of(2, "b", 2)], "")
+    mind_grow(mut m, o2, [rec_of(3, "c", 3), rec_of(4, "d", 4)], "")
+    mind_grow(mut m, o3, [rec_of(5, "e", 5), rec_of(6, "f", 6)], "")
+    assert_mind_invariants(m)
+
+    // Touch o1 via pick so o2 becomes the least recently used.
+    let _ = mind_pick(mut m, o1.name(), [[]], 5, [])
+    mind_grow(mut m, o4, [rec_of(7, "g", 7), rec_of(8, "h", 8)], "")
+    assert m.orders.len() == 4 && m.total_named == 8
+
+    // Evict down to max 3 orders: o2 must go, while o1, o3, o4 stay!
+    mind_evict(mut m, 100, 3)
+    assert m.orders.len() == 3 && m.total_named == 6
+    assert mind_grown(m, o2.name()) == .Some("")
+    assert mind_grown(m, o1.name()) is .None && mind_grown(m, o3.name()) is .None && mind_grown(m, o4.name()) is .None
+    assert_mind_invariants(m)
+
+    // Evict down to max 4 named records: o3 (next oldest) must go, leaving o1 and o4 (4 records).
+    mind_evict(mut m, 4, 10)
+    assert m.orders.len() == 2 && m.total_named == 4
+    assert mind_grown(m, o3.name()) == .Some("")
+    assert !m.orders_by_kind.contains("k2")
+    assert_mind_invariants(m)
+
+    // Real ORDERS cap (400) via Mind.grow never exceeds ORDERS and keeps all invariants intact.
+    let big = Mind.new()
+    for i in 0..425 {
+        let ord = Order { kind: "k${i % 20}", sort: "f$i" }
+        mind_grow(mut big, ord, [rec_of(i.to_i64(), "r$i", i.to_i64())], "")
+    }
+    assert big.orders.len() == ORDERS && big.total_named == ORDERS
+    assert_mind_invariants(big)
+}
+
+test "Mind.changed fast-exits on unindexed kinds without scanning orders or parsing JSON" {
+    let m = Mind.new()
+    for i in 0..100 {
+        let ord = Order { kind: "watched_$i", sort: "n" }
+        mind_grow(mut m, ord, [rec_of(i.to_i64(), "r$i", i.to_i64())], "")
+    }
+    assert m.orders.len() == 100 && m.total_named == 100
+
+    // 5,000 writes to unindexed kinds take the O(1) early exit and still record stirs.
+    for i in 0..5000 {
+        mind_changed(mut m, "unindexed", "u$i", i.to_i64(), .None, .Some("not-even-parsed-$i"))
+    }
+    assert m.total_named == 100
+    assert mind_stirred(mut m).len() == 5000
+    assert_mind_invariants(m)
+}

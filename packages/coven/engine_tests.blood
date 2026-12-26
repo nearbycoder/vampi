@@ -238,3 +238,62 @@ test "a style with a frame of its own may do what the frame can" {
         assert told(faults_of("styles/own", style, [shell]).faults) == ""
     }
 }
+
+test "Compiled memoizes clean check results, invalidates on dependency hash change, and bounds caches" {
+    provide { std.sys.Clock.Live } {
+        let c = Compiled.new()
+        let dep_v1 = "export function Badge({ label }) { return <Text>{label}</Text> }"
+        let dep_v2 = "export function Badge({ label }) { return <Text>{label.no.where}</Text> }"
+        let page_src = "import { Badge } from 'parts/badge'\n${HEAD}export default () => <Col><Badge label=\"ok\" /><Button>Go</Button></Col>"
+        let mods_v1: Vec<Piece> = [bit("styles/night", night().1), bit("kit/controls", BUTTON), bit("parts/badge", dep_v1)]
+
+        // First check misses memo and populates it.
+        let r1 = c.try_out(Trial { path: "pages/demo", source: page_src.clone(), modules: mods_v1.clone() })
+        assert told(r1.faults) == "" && c.memo_misses == 1 && c.memo_hits == 0 && c.memo.len() == 1
+
+        // Identical re-check (even with reordered modules) hits memo in O(1).
+        let mods_reordered: Vec<Piece> = [bit("parts/badge", dep_v1), bit("kit/controls", BUTTON), bit("styles/night", night().1)]
+        let r2 = c.try_out(Trial { path: "pages/demo", source: page_src.clone(), modules: mods_reordered })
+        assert told(r2.faults) == "" && c.memo_hits == 1 && c.memo_misses == 1
+        assert veins.str_at(r2.meta, "title") == "A" && r2.imports == ["parts/badge"]
+
+        // Changing any dependency hash invalidates the memo and catches the new fault (and does NOT memoize faulty verdicts).
+        let mods_v2: Vec<Piece> = [bit("styles/night", night().1), bit("kit/controls", BUTTON), bit("parts/badge", dep_v2)]
+        let r3 = c.try_out(Trial { path: "pages/demo", source: page_src.clone(), modules: mods_v2.clone() })
+        assert r3.faults.len() > 0 && c.memo_misses == 2 && c.memo_hits == 1 && c.memo.len() == 1
+        let r4 = c.try_out(Trial { path: "pages/demo", source: page_src, modules: mods_v2 })
+        assert r4.faults.len() > 0 && c.memo_misses == 3 && c.memo_hits == 1
+
+        // Bounded compiled module cache eviction (LRU keeps recently touched entries and caps size).
+        let small = Compiled.new()
+        for i in 0..10 {
+            let src = "export const v = $i"
+            assert compiled_module_with_cap(mut small, "parts/m$i", hash_of(src), src, 4) is .Some(_)
+            if i == 3 {
+                // Touch m0 so m1 becomes LRU instead of m0.
+                let s0 = "export const v = 0"
+                assert compiled_module_with_cap(mut small, "parts/m0", hash_of(s0), s0, 4) is .Some(_)
+            }
+            if i == 4 {
+                assert small.all.contains("parts/m0") && !small.all.contains("parts/m1")
+            }
+        }
+        assert small.all.len() == 4 && small.all_used.len() == 4
+
+        // Real COMPILED_CAP (512) eviction under many distinct module paths.
+        let big = Compiled.new()
+        for i in 0..530 {
+            let src = "export const k = $i"
+            assert compiled_module(mut big, "parts/p$i", hash_of(src), src) is .Some(_)
+        }
+        assert big.all.len() == COMPILED_CAP && big.all_used.len() == COMPILED_CAP
+
+        // Bounded check-result memo cache eviction (never exceeds CHECK_MEMO_CAP).
+        for i in 0..CHECK_MEMO_CAP + 20 {
+            compiled_remember_check(mut big, "pages/k$i\th$i\tfp$i", Tried {}, CHECK_MEMO_CAP)
+        }
+        assert big.memo.len() == CHECK_MEMO_CAP && big.memo_used.len() == CHECK_MEMO_CAP
+        assert !big.memo.contains("pages/k0\th0\tfp0")
+        assert big.memo.contains("pages/k${CHECK_MEMO_CAP + 19}\th${CHECK_MEMO_CAP + 19}\tfp${CHECK_MEMO_CAP + 19}")
+    }
+}

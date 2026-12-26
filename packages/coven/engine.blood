@@ -141,10 +141,20 @@ priv fn key_of(t: Trial) -> str {
 
 // --- Trying ---
 
-/// Compiled modules by path, each with the hash of what it was made of.
+/// Bounded capacities for compiled module cache and clean check-result memoization.
+priv const COMPILED_CAP: u64 = 512
+priv const CHECK_MEMO_CAP: u64 = 256
+
+/// Compiled modules by path, each with the hash of what it was made of, plus bounded clean check-result memoization.
 pub struct Compiled {
     priv engine: Option<stage.Module> = .None
     priv all: Map<str, (str, stage.Module)> = Map.new<str, (str, stage.Module)>()
+    priv all_used: Map<str, u64> = Map.new<str, u64>()
+    priv memo: Map<str, Tried> = Map.new<str, Tried>()
+    priv memo_used: Map<str, u64> = Map.new<str, u64>()
+    priv tick: u64 = 0
+    priv memo_hits: u64 = 0
+    priv memo_misses: u64 = 0
     /// A box with the time in milliseconds, see [[clock]], so that no page can take long whatever it does. Without it pages are
     /// stopped by their steps alone.
     priv clock: u64 = 0
@@ -162,17 +172,94 @@ priv fn Compiled.engine(mut c: Compiled) -> Option<stage.Module> {
     c.engine.clone()
 }
 
+/// Deterministic fingerprint of everything outside `t.source` that affects `try_out`.
+priv fn deps_fingerprint(t: Trial) -> str {
+    let parts: Vec<str> = []
+    for m in t.modules {
+        if m.path != t.path { parts.push("${m.path}\t${m.hash}") }
+    }
+    parts.sort()
+    let fp = "s:${t.style}"
+    for p in parts { fp.push("\n$p") }
+    if t.pages.len() > 0 {
+        let pages = [p.clone() for p in t.pages]
+        pages.sort()
+        fp.push("\npages:")
+        for p in pages { fp.push("\n$p") }
+        fp.push("\nold:${hash_of(t.old)}")
+    }
+    hash_of(fp)
+}
+
+priv fn check_memo_key(t: Trial) -> str { "${t.path}\t${hash_of(t.source)}\t${deps_fingerprint(t)}" }
+
+priv fn oldest_key(used: Map<str, u64>) -> str {
+    let best = ""
+    let best_tick: u64 = 0
+    let first = true
+    for k in used.keys() {
+        let t = used.lookup(k) ?? 0
+        if first || t < best_tick { best = k.clone(); best_tick = t; first = false }
+    }
+    best
+}
+
+priv fn Compiled.remember_module(mut c: Compiled, path: str, hash: str, m: stage.Module, cap: u64) {
+    if !c.all.contains(path) && c.all.len() >= cap {
+        let gone = oldest_key(c.all_used)
+        if gone.len() > 0 {
+            let _ = c.all.remove(gone)
+            let _ = c.all_used.remove(gone)
+        }
+    }
+    c.tick += 1
+    c.all.insert(path.clone(), (hash.clone(), m.clone()))
+    c.all_used.insert(path.clone(), c.tick)
+}
+
+priv fn Compiled.remember_check(mut c: Compiled, key: str, tried: Tried, cap: u64) {
+    if !c.memo.contains(key) && c.memo.len() >= cap {
+        let gone = oldest_key(c.memo_used)
+        if gone.len() > 0 {
+            let _ = c.memo.remove(gone)
+            let _ = c.memo_used.remove(gone)
+        }
+    }
+    c.tick += 1
+    c.memo.insert(key.clone(), tried.clone())
+    c.memo_used.insert(key.clone(), c.tick)
+}
+
 /// Nothing for one that cannot be compiled: whoever imports it is told that it is not there.
 priv fn Compiled.module(mut c: Compiled, path: str, hash: str, source: str) -> Option<stage.Module> {
-    if c.all.get_view(path) is .Some(had) && had.0 == hash { return .Some(had.1.clone()) }
+    c.module_with_cap(path, hash, source, COMPILED_CAP)
+}
+
+priv fn Compiled.module_with_cap(mut c: Compiled, path: str, hash: str, source: str, cap: u64) -> Option<stage.Module> {
+    if c.all.get_view(path) is .Some(had) && had.0 == hash {
+        c.tick += 1
+        c.all_used.insert(path.clone(), c.tick)
+        return .Some(had.1.clone())
+    }
     let m = (stage.compile(path, source)).ok() ?? return .None
-    // The kit, the styles and some parts stay far below this. Old versions go with the rest.
-    if c.all.len() > 400 { c.all.clear() }
-    c.all.insert(path.clone(), (hash.clone(), m.clone()))
+    c.remember_module(path, hash, m, cap)
     .Some(m)
 }
 
+priv fn compiled_module(mut c: Compiled, path: str, hash: str, source: str) -> Option<stage.Module> { c.module(path, hash, source) }
+priv fn compiled_module_with_cap(mut c: Compiled, path: str, hash: str, source: str, cap: u64) -> Option<stage.Module> { c.module_with_cap(path, hash, source, cap) }
+priv fn compiled_remember_check(mut c: Compiled, key: str, tried: Tried, cap: u64) { c.remember_check(key, tried, cap) }
+
 pub fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Clock } {
+    let memo_key = check_memo_key(t)
+    if c.memo.lookup(memo_key) is .Some(cached) {
+        c.tick += 1
+        c.memo_used.insert(memo_key, c.tick)
+        c.memo_hits += 1
+        return cached
+    }
+    c.memo_misses += 1
+
     let from = std.sys.Clock.now()
     let .Some(e) = c.engine() else { return Tried { faults: [Fault { line: 0, why: "the engine that runs pages does not start" }] } }
     let around = Map.new<str, stage.Module>()
@@ -181,13 +268,18 @@ pub fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Cloc
     let r = stage.check(e, t.path, t.source, around, now, t.style, c.clock)
     let out = Tried { meta: std.json.Value.parse(r.told) ?? .Null, imports: stage.facts(t.source).imports }
     for p in r.problems { out.faults.push(fault_in(p, t.path)) }
-    if out.faults.len() > 0 || t.pages.len() == 0 { return out }
+    if out.faults.len() > 0 { return out }
+    if t.pages.len() == 0 {
+        c.remember_check(memo_key, out.clone(), CHECK_MEMO_CAP)
+        return out
+    }
 
     // Those that use it. Only what they did right before is this change's fault.
     let style = if t.path.starts_with("styles/") { t.path[7..t.path.len()].clone() } else { t.style.clone() }
     if (stage.compile(t.path, t.source)).ok() is .Some(new) { around.insert(t.path.clone(), new) }
+    let timed_out = false
     for page in t.pages {
-        if (std.sys.Clock.now() - from) / 1_000_000 > TRIAL_MS { break }
+        if (std.sys.Clock.now() - from) / 1_000_000 > TRIAL_MS { timed_out = true; break }
         let source = for m in t.modules { if m.path == page { break m.source.clone() } } else { continue }
         let r = stage.check(e, page, source, around, now, style, c.clock)
         if r.problems.len() == 0 { continue }
@@ -202,6 +294,9 @@ pub fn Compiled.try_out(mut c: Compiled, t: Trial) -> Tried needs { std.sys.Cloc
             out.faults.push(f)
         }
         if out.faults.len() > 8 { break }
+    }
+    if out.faults.len() == 0 && !timed_out {
+        c.remember_check(memo_key, out.clone(), CHECK_MEMO_CAP)
     }
     out
 }
