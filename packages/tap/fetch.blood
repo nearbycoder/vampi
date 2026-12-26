@@ -2,11 +2,28 @@
 /// options. A feed can only fill in values we have checked, each passed as its own argument.
 namespace tap
 
+/// Response size caps enforced across web and GitHub fetches.
+pub const MAX_WEB_BODY: u64 = 2_097_152
+pub const MAX_GH_BODY: u64 = 4_194_304
+pub const MAX_HEAD: u64 = 65_536
+priv const MAX_INTERIM: u64 = 8
+
 /// A read that failed, and how long to leave it.
 priv struct Trouble { why: str, wait_ms: i64 }
 
 /// What the next read needs to know about this one.
 priv struct Memory { etag: str, modified: str, sum: str, until: i64 }
+
+/// Parsed HTTP rate-limit and backoff headers (`Retry-After`, `X-RateLimit-*`, `X-Poll-Interval`).
+pub struct RateLimitInfo {
+    retry_after_ms: Option<i64> = .None,
+    limit: Option<i64> = .None,
+    remaining: Option<i64> = .None,
+    reset_at_secs: Option<i64> = .None,
+    reset_in_ms: Option<i64> = .None,
+    resource: str = "",
+    poll_interval_ms: Option<i64> = .None,
+}
 
 /// The memory in `f.state`, if it was made for this same source.
 priv fn recall(f: veins.Fetch) -> Memory {
@@ -30,6 +47,18 @@ priv fn remember(m: Memory, source: std.json.Value) -> str {
     o.finish().encode()
 }
 
+/// Updates `old` with any refreshed validators sent on a `304 Not Modified` reply.
+priv fn refresh_memory(old: Memory, r: Reply) -> Memory {
+    let etag = header_safe(header(r, "etag"))
+    let modified = header_safe(header(r, "last-modified"))
+    Memory {
+        etag: if etag != "" { etag } else { old.etag.clone() },
+        modified: if modified != "" { modified } else { old.modified.clone() },
+        sum: old.sum.clone(),
+        until: old.until,
+    }
+}
+
 /// `s` if it can be sent back in a header, else nothing.
 priv fn header_safe(s: str) -> str {
     if s.len() > 300 { return "" }
@@ -38,13 +67,27 @@ priv fn header_safe(s: str) -> str {
 }
 
 /// Headers that ask for news only. Once an "ago" in the last answer has gone stale they are left
-/// out, so the words are written again.
+/// out when no cached body is held in memory, so the words are written again.
 priv fn news_only(m: Memory, now: i64) -> Vec<str> {
     let out: Vec<str> = []
-    if now >= m.until { return out }
+    if m.sum == "" || now >= m.until { return out }
     if m.etag != "" { out.push("If-None-Match: ${m.etag}") }
     if m.modified != "" { out.push("If-Modified-Since: ${m.modified}") }
     out
+}
+
+/// Conditional request headers for `url`, preferring validators backed by an in-memory cached body
+/// (so `304 Not Modified` still saves bandwidth and GitHub quota even after `until` expires).
+priv fn conditional_headers_for(url: str, old: Memory, now: i64, cache: ConditionalCache) -> Vec<str> {
+    if cache.peek(url) is .Some(entry) {
+        let out: Vec<str> = []
+        let etag = if entry.etag != "" { entry.etag } else if now < old.until { old.etag.clone() } else { "" }
+        let modified = if entry.last_modified != "" { entry.last_modified } else if now < old.until { old.modified.clone() } else { "" }
+        if etag != "" { out.push("If-None-Match: $etag") }
+        if modified != "" { out.push("If-Modified-Since: $modified") }
+        return out
+    }
+    news_only(old, now)
 }
 
 /// Reads a feed's source once and blocks until it answers. It runs on a worker thread.
@@ -52,12 +95,20 @@ priv fn news_only(m: Memory, now: i64) -> Vec<str> {
 /// It does not know whether a person approved the source; ask that first, using [[veins.fingerprint]].
 /// A failed read says how long to wait for its kind of failure; see [[veins.backoff]] for repeats.
 pub fn fetch(f: veins.Fetch) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    let empty = ConditionalCache.with_capacity(0)
+    fetch_with_cache(f, mut empty)
+}
+
+/// Like [[fetch]], backed by a caller-owned bounded [[ConditionalCache]] (default cap: 256 URLs).
+/// Unchanged `304 Not Modified` responses avoid redundant JSON/XML parsing and GitHub API quota,
+/// and cached bodies allow relative `"ago"` timestamps to refresh locally from `304` hits.
+pub fn fetch_with_cache(f: veins.Fetch, mut cache: ConditionalCache) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
     let bad = veins.source_problems(f.source)
     if bad.len() > 0 { return .Failed { why: bad[0].clone(), wait_ms: veins.HOUR } }
     if veins.is_hook(f.source) { return .Failed { why: "a hook feed waits for others to send data; it is not read", wait_ms: veins.DAY } }
     let old = recall(f)
     try {
-        if f.source.get_view("web") is .Some(_) { fetch_web(f.source, old)? } else { fetch_github(f.source, old)? }
+        if f.source.get_view("web") is .Some(_) { fetch_web(f.source, old, mut cache)? } else { fetch_github(f.source, old, mut cache)? }
     } catch { Trouble { why, wait_ms } => .Failed { why: veins.clean_text(why, 300), wait_ms: std.num.clamp(wait_ms, veins.POLL_MS, veins.DAY) } }
 }
 
@@ -78,9 +129,11 @@ priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_00
 /// An HTTP answer as `gh -i` and `curl -i` print it.
 priv struct Reply { status: i64, head: str, body: str }
 
-/// Splits headers from body, skipping interim 1xx answers. `.None` when `out` is not HTTP.
+/// Splits headers from body, skipping up to [[MAX_INTERIM]] interim 1xx answers. `.None` when
+/// `out` is not HTTP or exceeds the interim response cap.
 priv fn parse_reply(out: str) -> Option<Reply> {
     let at: u64 = 0
+    let interim: u64 = 0
     loop {
         if !out[at..out.len()].starts_with("HTTP/") { return .None }
         let start = at
@@ -96,24 +149,139 @@ priv fn parse_reply(out: str) -> Option<Reply> {
         let words = std.text.split_whitespace(head[0..head.find("\n") ?? head.len()])
         let status = if words.len() > 1 { std.num.parse_i64(words[1]) ?? 0 } else { 0 }
         if status >= 200 { return .Some(Reply { status, head, body: out[line..out.len()].clone() }) }
-        if status < 100 { return .None }
+        if status < 100 || interim >= MAX_INTERIM { return .None }
+        interim += 1
         at = line
     }
 }
 
-priv fn header(r: Reply, name: str) -> str {
-    for line in r.head.lines() {
+/// Enforces bounded header length, declared `Content-Length`, and actual body byte caps.
+priv fn check_reply_size(r: Reply, max_body: u64, who: str) fails { Trouble } {
+    if r.head.len() > MAX_HEAD {
+        fail Trouble { why: "$who sent headers larger than 64 KB", wait_ms: veins.HOUR }
+    }
+    let cl = header(r, "content-length")
+    if cl != "" && is_ascii_digits(cl) {
+        let declared = (try std.num.parse_u64(cl)).ok() ?? (max_body + 1)
+        if declared > max_body {
+            fail Trouble { why: "$who sent more than ${size_label(max_body)}", wait_ms: veins.HOUR }
+        }
+    }
+    if r.body.len() > max_body {
+        fail Trouble { why: "$who sent more than ${size_label(max_body)}", wait_ms: veins.HOUR }
+    }
+}
+
+priv fn size_label(bytes: u64) -> str {
+    if bytes % 1_048_576 == 0 { "${bytes / 1_048_576} MB" }
+    else if bytes % 1024 == 0 { "${bytes / 1024} KB" }
+    else { "$bytes bytes" }
+}
+
+priv fn header_in(head: str, name: str) -> str {
+    for line in head.lines() {
         let colon = line.find(":") ?? 0
-        if colon > 0 && std.text.eq_ignore_ascii_case(line[0..colon], name) { return line[colon + 1..line.len()].trim().clone() }
+        if colon > 0 && std.text.eq_ignore_ascii_case(line[0..colon].trim(), name) {
+            return line[colon + 1..line.len()].trim().clone()
+        }
     }
     ""
 }
 
+priv fn header(r: Reply, name: str) -> str { header_in(r.head, name) }
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// Parses an HTTP `Retry-After` value (delta-seconds or IMF-fixdate/mail date) into milliseconds
+/// clamped to `[0, 86_400_000]` (24 hours). Returns `.None` when empty or unparseable.
+pub fn parse_retry_after_ms(value: str, now_ms: i64) -> Option<i64> {
+    let v = value.trim()
+    if v == "" { return .None }
+    if is_ascii_digits(v) {
+        let secs = (try std.num.parse_u64(v)).ok() ?? 86_400u64
+        return .Some(std.num.min(secs, 86_400u64).to_i64() * 1000)
+    }
+    match veins.parse_mail_date(v) {
+        .Some(t) => .Some(std.num.clamp(t - now_ms, 0, veins.DAY)),
+        .None => .None,
+    }
+}
+
+/// Parses a Unix-epoch seconds `X-RateLimit-Reset` value into milliseconds remaining from `now_ms`,
+/// computed without integer overflow and clamped to `[0, 86_400_000]`.
+pub fn parse_rate_limit_reset_ms(value: str, now_ms: i64) -> Option<i64> {
+    let v = value.trim()
+    if !is_ascii_digits(v) { return .None }
+    let reset_secs = (try std.num.parse_i64(v)).ok() ?? return .Some(veins.DAY)
+    let now_secs = now_ms / 1000
+    if reset_secs <= now_secs { return .Some(0) }
+    let delta_secs = std.num.min(reset_secs - now_secs, 86_400)
+    .Some(delta_secs * 1000)
+}
+
+/// Extracts structured rate-limit & backoff diagnostics from an HTTP header block.
+pub fn parse_rate_limit(head: str, now_ms: i64) -> RateLimitInfo {
+    let retry_after_ms = parse_retry_after_ms(header_in(head, "retry-after"), now_ms)
+    let limit = parse_nonneg_i64(header_in(head, "x-ratelimit-limit"))
+    let remaining = parse_nonneg_i64(header_in(head, "x-ratelimit-remaining"))
+    let reset_raw = header_in(head, "x-ratelimit-reset")
+    let reset_at_secs = parse_nonneg_i64(reset_raw)
+    let reset_in_ms = parse_rate_limit_reset_ms(reset_raw, now_ms)
+    let resource = header_safe(header_in(head, "x-ratelimit-resource"))
+    let poll_raw = header_in(head, "x-poll-interval")
+    let poll_interval_ms: Option<i64> = if is_ascii_digits(poll_raw) {
+        let secs = (try std.num.parse_u64(poll_raw)).ok() ?? 3600u64
+        .Some(std.num.min(secs, 3600u64).to_i64() * 1000)
+    } else {
+        .None
+    }
+    RateLimitInfo { retry_after_ms, limit, remaining, reset_at_secs, reset_in_ms, resource, poll_interval_ms }
+}
+
+priv fn parse_nonneg_i64(s: str) -> Option<i64> {
+    let v = s.trim()
+    if !is_ascii_digits(v) { return .None }
+    (try std.num.parse_i64(v)).ok()
+}
+
+/// Recommended wait duration in milliseconds from parsed rate-limit headers: prefers `Retry-After`
+/// when positive, then `X-RateLimit-Reset` when positive, else `fallback_ms`, floored at `min_ms`.
+pub fn RateLimitInfo.wait_ms(info: RateLimitInfo, fallback_ms: i64, min_ms: i64 = veins.MINUTE) -> i64 {
+    let chosen = match info.retry_after_ms {
+        .Some(ms) => if ms > 0 { ms } else {
+            match info.reset_in_ms { .Some(r) => if r > 0 { r } else { fallback_ms }, .None => fallback_ms }
+        }
+        .None => match info.reset_in_ms { .Some(r) => if r > 0 { r } else { fallback_ms }, .None => fallback_ms }
+    }
+    std.num.clamp(chosen, min_ms, veins.DAY)
+}
+
+/// Concise human-readable diagnostic summary of parsed rate-limit headers (empty if none present).
+pub fn RateLimitInfo.diagnostic(info: RateLimitInfo) -> str {
+    let parts: Vec<str> = []
+    if info.retry_after_ms is .Some(ms) { parts.push("retry-after=${ms / 1000}s") }
+    if info.remaining is .Some(rem) {
+        match info.limit {
+            .Some(lim) => parts.push("remaining=$rem/$lim"),
+            .None => parts.push("remaining=$rem"),
+        }
+    }
+    if info.reset_in_ms is .Some(ms) { parts.push("reset-in=${ms / 1000}s") }
+    if info.resource != "" { parts.push("resource=${info.resource}") }
+    if info.poll_interval_ms is .Some(ms) { parts.push("poll-interval=${ms / 1000}s") }
+    std.text.join(parts, ", ")
+}
+
 /// `Retry-After` in milliseconds, or 0. It is either seconds or a date.
 priv fn retry_after(r: Reply, now: i64) -> i64 {
-    let v = header(r, "retry-after")
-    if (try std.num.parse_u64(v)).ok() is .Some(n) { return std.num.min(n, 86_400).to_i64() * 1000 }
-    match veins.parse_mail_date(v) { .Some(t) => std.num.max(t - now, 0), .None => 0 }
+    parse_retry_after_ms(header(r, "retry-after"), now) ?? 0
 }
 
 priv struct Said { code: i64, out: str, err: str }

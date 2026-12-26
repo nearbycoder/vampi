@@ -202,3 +202,352 @@ test "a refused source runs nothing" {
         assert show_got(read(r#"{"github":"repo_prs","repo":"a/b/../c"}"#, "")).starts_with("failed ")
     }
 }
+
+priv fn read_cached(source: str, state: str, mut cache: ConditionalCache) -> veins.Got needs { std.sys.Process, std.sys.Dns, std.sys.Clock } {
+    fetch_with_cache(veins.Fetch { feed: "f", source: json(source), state: state.clone() }, mut cache)
+}
+
+priv fn repeat_str(chunk: str, count: u64) -> str {
+    let b = std.text.Builder.new()
+    for _ in 0..count { b.push_str(chunk) }
+    b.finish()
+}
+
+test "conditional cache stores validators, merges 304 headers without growth, and respects no-store and invalidation" {
+    let cache = ConditionalCache.new()
+    assert cache.capacity() == 256
+    assert cache.len() == 0
+
+    let url = "https://example.com/feed.json"
+    let head = "HTTP/2 200 OK\r\nETag: \"v1\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nCache-Control: max-age=300\r\nContent-Type: application/json\r\n\r\n"
+    let body = r#"[{"id":"1","title":"Hello"}]"#
+    assert cache.store(url, 200, head, body, 1000)
+    assert cache.len() == 1
+    assert cache.contains(url)
+
+    let hdrs = cache.conditional_headers(url)
+    assert hdrs.len() == 2
+    assert hdrs[0] == "If-None-Match: \"v1\""
+    assert hdrs[1] == "If-Modified-Since: Wed, 21 Oct 2015 07:28:00 GMT"
+
+    // 304 refreshes ETag and Cache-Control while preserving Content-Type and body.
+    let head_304 = "HTTP/2 304 Not Modified\r\nETag: \"v2\"\r\nCache-Control: max-age=600\r\n\r\n"
+    let .Some(after) = cache.apply_not_modified(url, head_304, 2000) else { assert false; return }
+    assert after.etag == "\"v2\""
+    assert after.last_modified == "Wed, 21 Oct 2015 07:28:00 GMT"
+    assert after.body == body
+    assert header_in(after.head, "etag") == "\"v2\""
+    assert header_in(after.head, "cache-control") == "max-age=600"
+    assert header_in(after.head, "content-type") == "application/json"
+    let head_len_1 = after.head.len()
+
+    // Repeated 304s must not duplicate header lines or grow head length.
+    for i in 0u64..10 {
+        let .Some(again) = cache.apply_not_modified(url, head_304, 3000 + i.to_i64()) else { assert false; return }
+        assert again.head.len() == head_len_1
+    }
+    let st = cache.stats()
+    assert st.hits == 11 && st.not_modified == 11 && st.misses == 0
+
+    // Missing URL 304 records a miss.
+    assert cache.apply_not_modified("https://example.com/missing", head_304, 4000) is .None
+    assert cache.stats().misses == 1
+
+    // Cache-Control: no-store invalidates existing entry and refuses to store.
+    assert !cache.store(url, 200, "HTTP/2 200 OK\r\nETag: \"v3\"\r\nCache-Control: private, no-store\r\n\r\n", body, 5000)
+    assert !cache.contains(url) && cache.len() == 0
+
+    // Validatorless 200 invalidates any prior entry.
+    assert cache.store(url, 200, head, body, 6000)
+    assert !cache.store(url, 200, "HTTP/2 200 OK\r\nContent-Type: application/json\r\n\r\n", body, 7000)
+    assert !cache.contains(url)
+
+    // Oversized body refuses to store and invalidates prior entry.
+    let small = ConditionalCache.with_capacity(4, 16)
+    assert small.store(url, 200, head, "[1]", 1000)
+    assert !small.store(url, 200, head, "01234567890123456789", 2000)
+    assert !small.contains(url)
+
+    // Swap-remove invalidation across first, middle, and last slots keeps index intact.
+    assert small.store("https://example.com/a", 200, head, "a", 1000)
+    assert small.store("https://example.com/b", 200, head, "b", 1001)
+    assert small.store("https://example.com/c", 200, head, "c", 1002)
+    assert small.invalidate("https://example.com/a")
+    assert !small.contains("https://example.com/a") && small.len() == 2
+    assert small.peek("https://example.com/b") is .Some(_)
+    assert small.peek("https://example.com/c") is .Some(_)
+    assert small.invalidate("https://example.com/c")
+    assert small.len() == 1 && small.peek("https://example.com/b") is .Some(_)
+    small.clear()
+    assert small.len() == 0 && !small.contains("https://example.com/b")
+}
+
+test "conditional cache enforces 256-URL cap with true LRU eviction" {
+    // Verify default 256-entry cap.
+    let cache = ConditionalCache.new()
+    for i in 0u64..300 {
+        let h = "HTTP/2 200 OK\r\nETag: \"e$i\"\r\n\r\n"
+        assert cache.store("https://example.com/feed/$i", 200, h, "[$i]", i.to_i64())
+    }
+    assert cache.len() == 256
+    assert cache.stats().evictions == 44
+    // Oldest 44 were evicted; newest 256 remain.
+    for i in 0u64..44 { assert !cache.contains("https://example.com/feed/$i") }
+    for i in 44u64..300 { assert cache.contains("https://example.com/feed/$i") }
+
+    // Verify true LRU: touching an older key protects it from eviction.
+    let lru = ConditionalCache.with_capacity(3)
+    let h = "HTTP/2 200 OK\r\nETag: \"t\"\r\n\r\n"
+    assert lru.store("https://example.com/1", 200, h, "1", 1)
+    assert lru.store("https://example.com/2", 200, h, "2", 2)
+    assert lru.store("https://example.com/3", 200, h, "3", 3)
+    // Touch /1 so /2 becomes least recently used.
+    assert lru.get("https://example.com/1") is .Some(_)
+    assert lru.store("https://example.com/4", 200, h, "4", 4)
+    assert lru.len() == 3 && lru.stats().evictions == 1
+    assert lru.contains("https://example.com/1")
+    assert !lru.contains("https://example.com/2")
+    assert lru.contains("https://example.com/3")
+    assert lru.contains("https://example.com/4")
+    // 304 touch on /3 keeps /3 alive when /5 arrives, evicting /1.
+    assert lru.apply_not_modified("https://example.com/3", "HTTP/2 304 Not Modified\r\n\r\n", 5) is .Some(_)
+    assert lru.store("https://example.com/5", 200, h, "5", 6)
+    assert !lru.contains("https://example.com/1")
+    assert lru.contains("https://example.com/3")
+    assert lru.contains("https://example.com/4")
+    assert lru.contains("https://example.com/5")
+}
+
+test "web fetch_with_cache reuses 304 hits, refreshes stale ago from cached body, and invalidates on 404" {
+    let head_200 = "HTTP/2 200 OK\r\nETag: \"web-1\"\r\nLast-Modified: Wed, 31 Dec 1969 00:00:00 GMT\r\nCache-Control: max-age=180\r\n\r\n"
+    let rss = "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><item><guid>g1</guid><title>News</title><link>https://example.com/1</link><pubDate>Wed, 31 Dec 1969 00:00:00 GMT</pubDate></item></channel></rss>"
+    let reply_304 = page("If-None-Match: \"web-1\"", "HTTP/2 304 Not Modified\r\n\r\n", 0, "")
+    let pages = both(reply_304, page("--url https://example.com/rss.xml", "$head_200$rss", 0, ""))
+
+    let cache = ConditionalCache.new()
+    provide { Fake(pages), std.sys.Dns.Memory, std.sys.Clock.Test } {
+        std.sys.DnsTable.set("example.com", ["1.1.1.1"])
+        let src = r#"{"web":"https://example.com/rss.xml"}"#
+
+        // Initial 200 populates conditional cache.
+        let g1 = read_cached(src, "", mut cache)
+        assert show_got(g1).starts_with("items ") && show_got(g1).contains("1 day ago") && show_got(g1).ends_with(" wait 180")
+        assert cache.contains("https://example.com/rss.xml")
+
+        // Second fetch gets 304 and skips XML parsing, preserving cached max-age=180.
+        let g2 = read_cached(src, state_of(g1), mut cache)
+        assert show_got(g2) == "unchanged wait 180"
+        assert cache.stats().not_modified == 1
+
+        // Fresh caller with empty state sharing the cache still gets 304 and parses cached body without re-downloading.
+        let g_fresh = read_cached(src, "", mut cache)
+        assert show_got(g_fresh).starts_with("items ") && show_got(g_fresh).contains("1 day ago")
+        assert cache.stats().not_modified == 2
+
+        // After >24h (past `until`), STILL sends If-None-Match, gets 304, and refreshes "2 days ago" from cached body!
+        std.sys.Clock.Test.advance(std.time.seconds(86_400 + 3600))
+        let g3 = read_cached(src, state_of(g2), mut cache)
+        assert show_got(g3).starts_with("items ") && show_got(g3).contains("2 days ago")
+        assert cache.stats().not_modified == 3
+    }
+
+    // 404 invalidates the cached URL entry.
+    provide { Fake(page("curl", "HTTP/2 404 Not Found\r\n\r\n", 0, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        std.sys.DnsTable.set("example.com", ["1.1.1.1"])
+        assert show_got(read_cached(r#"{"web":"https://example.com/rss.xml"}"#, "", mut cache)).contains("answered 404")
+        assert !cache.contains("https://example.com/rss.xml")
+    }
+
+    // Unexpected 304 with no prior state and no cached copy fails cleanly.
+    provide { Fake(page("curl", "HTTP/2 304 Not Modified\r\n\r\n", 0, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        std.sys.DnsTable.set("example.com", ["1.1.1.1"])
+        assert show_got(read_cached(r#"{"web":"https://example.com/rss.xml"}"#, "", mut cache)).contains("no cached copy")
+    }
+}
+
+test "github REST fetch_with_cache avoids quota burn on 304 even after ago window expires" {
+    let head = "HTTP/2.0 200 OK\nETag: W/\"gh-1\"\r\nX-Poll-Interval: 60\r\nX-Ratelimit-Remaining: 4990\r\n\r\n"
+    let body = r#"[{"id":"77","unread":true,"reason":"review_requested","updated_at":"1969-12-31T00:00:00Z","subject":{"title":"Cached PR","url":"https://api.github.com/repos/acme/rocket/pulls/12","type":"PullRequest"},"repository":{"full_name":"acme/rocket","html_url":"https://github.com/acme/rocket"}}]"#
+    let quiet = page("If-None-Match: W/\"gh-1\"", "HTTP/2.0 304 Not Modified\nX-Poll-Interval: 90\r\n\r\n", 1, "gh: HTTP 304")
+
+    let cache = ConditionalCache.new()
+    provide { Fake(both(quiet, page("--method GET", "$head$body", 0, ""))), std.sys.Dns.Memory, std.sys.Clock.Test } {
+        let src = r#"{"github":"notifications"}"#
+        let g1 = read_cached(src, "", mut cache)
+        assert show_got(g1).contains("Cached PR") && show_got(g1).contains("1 day ago") && show_got(g1).ends_with(" wait 60")
+        assert cache.contains("https://api.github.com/notifications?per_page=50")
+
+        // Immediate poll gets 304 -> fast-path unchanged.
+        let g2 = read_cached(src, state_of(g1), mut cache)
+        assert show_got(g2) == "unchanged wait 90"
+        assert cache.stats().not_modified == 1
+
+        // Advance past the 6h `until` window and past 24h: STILL hits 304 (wait 90, NOT 60 from 200!) and recomputes "2 days ago"!
+        std.sys.Clock.Test.advance(std.time.seconds(86_400 + 3600))
+        let g3 = read_cached(src, state_of(g2), mut cache)
+        assert show_got(g3).starts_with("items ") && show_got(g3).contains("2 days ago") && show_got(g3).ends_with(" wait 90")
+        assert cache.stats().not_modified == 2
+    }
+
+    // 404 invalidates the cached GitHub REST entry.
+    provide { Fake(page("gh", "HTTP/2.0 404 Not Found\r\n\r\n{}", 1, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        assert show_got(read_cached(r#"{"github":"notifications"}"#, "", mut cache)).contains("nothing there")
+        assert !cache.contains("https://api.github.com/notifications?per_page=50")
+    }
+}
+
+test "SSRF classifier blocks private, loopback, link-local, metadata, CGNAT, and IPv4-mapped IPv6 addresses" {
+    // Public IPv4 & IPv6
+    for ok in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "100.63.255.255", "100.128.0.0", "172.15.255.255", "172.32.0.1", "192.167.1.1", "192.169.1.1", "2606:4700::1111", "[2606:4700:4700::1111]", "2001:4860:4860::8888", "2a00:1450:4001::1"] {
+        assert is_public_ip(ok)
+    }
+
+    // Specific non-public IPv4 classifications
+    assert classify_ip("127.0.0.1") is .Loopback
+    assert classify_ip("127.255.255.254") is .Loopback
+    assert classify_ip("10.0.0.1") is .Private
+    assert classify_ip("172.16.0.1") is .Private
+    assert classify_ip("172.31.255.255") is .Private
+    assert classify_ip("192.168.1.1") is .Private
+    assert classify_ip("169.254.0.1") is .LinkLocal
+    assert classify_ip("169.254.169.254") is .Metadata
+    assert classify_ip("0.0.0.0") is .Unspecified
+    assert classify_ip("224.0.0.1") is .Multicast
+    assert classify_ip("240.0.0.1") is .Reserved
+    assert classify_ip("255.255.255.255") is .Reserved
+    assert classify_ip("192.0.2.1") is .Reserved
+    assert classify_ip("198.18.0.1") is .Reserved
+    assert classify_ip("198.51.100.1") is .Reserved
+    assert classify_ip("203.0.113.1") is .Reserved
+
+    // CGNAT 100.64.0.0/10: blocked by default, optionally allowed when policy opts in.
+    assert classify_ip("100.64.0.1") is .Cgnat
+    assert classify_ip("100.127.255.254") is .Cgnat
+    assert !is_public_ip("100.64.0.1")
+    assert is_public_ip("100.64.0.1", SsrfPolicy { allow_cgnat: true })
+    assert is_public_ip("100.127.255.254", SsrfPolicy { allow_cgnat: true })
+
+    // Specific non-public IPv6 & IPv4-mapped / NAT64 / metadata classifications
+    assert classify_ip("::1") is .Loopback
+    assert classify_ip("0:0:0:0:0:0:0:1") is .Loopback
+    assert classify_ip("::") is .Unspecified
+    assert classify_ip("fc00::1") is .Private
+    assert classify_ip("fd12:3456::1") is .Private
+    assert classify_ip("fd00:ec2::254") is .Metadata
+    assert classify_ip("fe80::1") is .LinkLocal
+    assert classify_ip("[fe80::1]") is .LinkLocal
+    assert classify_ip("fe80::1%eth0") is .LinkLocal
+    assert !is_public_ip("2606:4700::1111%eth0")
+    assert classify_ip("ff02::1") is .Multicast
+    assert classify_ip("::ffff:127.0.0.1") is .Loopback
+    assert classify_ip("[::ffff:127.0.0.1]") is .Loopback
+    assert classify_ip("::ffff:7f00:0001") is .Loopback
+    assert classify_ip("0:0:0:0:0:ffff:127.0.0.1") is .Loopback
+    assert classify_ip("::ffff:169.254.169.254") is .Metadata
+    assert classify_ip("::ffff:a9fe:a9fe") is .Metadata
+    assert classify_ip("::ffff:10.0.0.1") is .Private
+    assert classify_ip("::ffff:100.64.0.1") is .Cgnat
+    assert classify_ip("::ffff:1.1.1.1") is .Ipv4Mapped
+    assert classify_ip("::ffff:0:127.0.0.1") is .Ipv4Mapped
+    assert classify_ip("64:ff9b::127.0.0.1") is .Loopback
+    assert classify_ip("64:ff9b::169.254.169.254") is .Metadata
+    assert classify_ip("2002:7f00:0001::1") is .Reserved
+    assert classify_ip("2001:0000::1") is .Reserved
+    assert classify_ip("2001:db8::1") is .Reserved
+    assert classify_ip("3fff::1") is .Reserved
+
+    // Malformed / leading-zero octal / invalid IPv6 syntax
+    for bad in ["", "0177.0.0.1", "256.1.1.1", "1.2.3", ":::", "2001::db8::1", "1:2:3:4:5:6:7::8", "1:2:3:4:5:6::127.0.0.1", "[::1"] {
+        assert classify_ip(bad) is .Invalid
+    }
+}
+
+test "SSRF host checks block obfuscated numeric IPs, trailing-dot private hosts, and bad DNS or redirect targets" {
+    for bad_host in ["2130706433", "0177.0.0.1", "0x7f000001", "0x7f.0.0.1", "127.1", "169.254.43518", "localhost.", "sub.localhost.", "metadata.google.internal.", "metadata.goog", "printer.local.", "instance-data", "router.home.arpa", "[::ffff:127.0.0.1]", "[fd00:ec2::254]"] {
+        assert ssrf_host_problem(bad_host) is .Some(_)
+    }
+    for ok_host in ["example.com", "123.example.com", "api-v2.github.com", "1.1.1.1", "[2606:4700::1111]"] {
+        assert ssrf_host_problem(ok_host) is .None
+    }
+
+    // End-to-end DNS SSRF rejections
+    let any = page("curl", "echo", 0, "")
+    assert web("https://example.com/", ["::ffff:127.0.0.1"], any).contains("leads to a private address (loopback)")
+    assert web("https://example.com/", ["::ffff:169.254.169.254"], any).contains("leads to a private address (metadata)")
+    assert web("https://example.com/", ["169.254.169.254"], any).contains("leads to a private address (metadata)")
+    assert web("https://example.com/", ["100.64.0.1"], any).contains("leads to a private address (cgnat)")
+    assert web("https://example.com/", ["fd00:ec2::254"], any).contains("leads to a private address (metadata)")
+    assert web("https://example.com/", ["1.1.1.1", "fe80::1%eth0"], any).contains("leads to a private address (link-local)")
+
+    // End-to-end redirect SSRF rejections
+    let ok = page("--url https://example.com/new", "HTTP/2 200\r\n\r\n[{\"id\":1}]", 0, "")
+    for bad_target in ["https://[::ffff:127.0.0.1]/", "https://[::ffff:169.254.169.254]/", "https://[fd00:ec2::254]/", "https://100.64.0.1/", "https://2130706433/", "https://localhost./", "https://metadata.google.internal./"] {
+        assert web("https://example.com/old", ["1.1.1.1"], both(ok, page("/old", "HTTP/2 302\r\nLocation: $bad_target\r\n\r\n", 0, ""))).starts_with("failed ")
+    }
+}
+
+test "bounded response size caps reject oversized web and GitHub bodies, headers, Content-Length, and interim storms" {
+    // Web body exceeding 2 MB even when curl exits 0 (closes the +64 KB gap)
+    let over_2m = repeat_str("a", 2_097_153)
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 200 OK\r\n\r\n$over_2m", 0, "")).contains("more than 2 MB")
+
+    // Declared Content-Length exceeding 2 MB
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 200 OK\r\nContent-Length: 3000000\r\n\r\n[]", 0, "")).contains("more than 2 MB")
+
+    // Header block exceeding 64 KB
+    let big_hdr = repeat_str("X-Pad: 0123456789abcdef\r\n", 3000)
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 200 OK\r\n$big_hdr\r\n[]", 0, "")).contains("headers larger than 64 KB")
+
+    // GitHub response exceeding 4 MB
+    let over_4m = repeat_str("x", 4_194_305)
+    assert gh_says("HTTP/2.0 200 OK\r\n\r\n$over_4m", 0, "").contains("more than 4 MB")
+
+    // Interim 1xx storm (> 8 interim headers) rejected cleanly
+    let storm = repeat_str("HTTP/1.1 100 Continue\r\n\r\n", 10)
+    assert parse_reply("${storm}HTTP/1.1 200 OK\r\n\r\n[]") is .None
+}
+
+test "rate-limit, Retry-After, X-RateLimit-Reset, and Cache-Control parsing and diagnostics" {
+    // Retry-After delta-seconds (including 0, normal, overflow cap, negative)
+    assert parse_retry_after_ms("0", 1_000_000) == .Some(0)
+    assert parse_retry_after_ms("240", 1_000_000) == .Some(240_000)
+    assert parse_retry_after_ms("99999999999999999999999", 1_000_000) == .Some(veins.DAY)
+    assert parse_retry_after_ms("-5", 1_000_000) is .None
+    assert parse_retry_after_ms("", 1_000_000) is .None
+
+    // Retry-After IMF-fixdate / mail date (future, past, far-future capped at 24h)
+    let base_ms: i64 = 0 // 1970-01-01T00:00:00Z
+    assert parse_retry_after_ms("Thu, 01 Jan 1970 00:05:00 GMT", base_ms) == .Some(300_000)
+    assert parse_retry_after_ms("Wed, 31 Dec 1969 23:55:00 GMT", base_ms) == .Some(0)
+    assert parse_retry_after_ms("Fri, 01 Jan 2027 00:00:00 GMT", base_ms) == .Some(veins.DAY)
+
+    // X-RateLimit-Reset (future, past, huge epoch without i64 overflow, invalid)
+    assert parse_rate_limit_reset_ms("900", 0) == .Some(900_000)
+    assert parse_rate_limit_reset_ms("50", 100_000) == .Some(0)
+    assert parse_rate_limit_reset_ms("99999999999999999", 0) == .Some(veins.DAY)
+    assert parse_rate_limit_reset_ms("not-a-number", 0) is .None
+
+    // Structured RateLimitInfo & diagnostics
+    let head = "HTTP/2 429 Too Many Requests\r\nRetry-After: 180\r\nX-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 900\r\nX-RateLimit-Resource: core\r\nX-Poll-Interval: 60\r\n\r\n"
+    let info = parse_rate_limit(head, 0)
+    assert info.retry_after_ms == .Some(180_000)
+    assert info.limit == .Some(5000)
+    assert info.remaining == .Some(0)
+    assert info.reset_at_secs == .Some(900)
+    assert info.reset_in_ms == .Some(900_000)
+    assert info.resource == "core"
+    assert info.poll_interval_ms == .Some(60_000)
+    assert info.wait_ms(120_000) == 180_000
+    assert info.diagnostic() == "retry-after=180s, remaining=0/5000, reset-in=900s, resource=core, poll-interval=60s"
+
+    // Web 429 honors X-RateLimit-Reset when Retry-After is absent, and Cache-Control is case-insensitive & overflow-safe
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 429\r\nX-RateLimit-Reset: 1200\r\n\r\n", 0, "")).contains("slow down wait 1200")
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 200\r\nCache-Control: public, MAX-AGE=600\r\n\r\n[{\"id\":1}]", 0, "")) == r#"items {"id":1} wait 600"#
+    assert web("https://example.com/", ["1.1.1.1"], page("curl", "HTTP/2 200\r\nCache-Control: max-age=99999999999999999999\r\n\r\n[{\"id\":1}]", 0, "")) == r#"items {"id":1} wait 3600"#
+
+    // GraphQL RATE_LIMITED honors Retry-After header when present
+    let gql_rl = "HTTP/2.0 200 OK\r\nRetry-After: 420\r\n\r\n{\"errors\":[{\"type\":\"RATE_LIMITED\",\"message\":\"API rate limit exceeded\"}]}"
+    provide { Fake(page("graphql", gql_rl, 1, "")), std.sys.Dns.Memory, std.sys.Clock.Fixed } {
+        assert show_got(read(r#"{"github":"my_prs"}"#, "")) == "failed GitHub's hourly limit is used up wait 420"
+    }
+}
