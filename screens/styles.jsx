@@ -1,4 +1,5 @@
 import { bar } from 'kit/layout'
+import { count } from 'kit/words'
 import { PasteButton, SITE } from 'screens/paste'
 import { style as night } from 'styles/night'
 
@@ -60,11 +61,15 @@ export function StyleSample({ w, h }) {
 export function StyleCard({ style: one, w, worn, onPress }) {
   const h = Math.round(w * 0.56), s = useStyle()
   return (
-    <Col w={w} gap={10} label={`${one.title}: ${one.about}`} hover={{ opacity: 0.88 }} onPress={onPress}>
+    <Col w={w} gap={8} label={`${one.title}: ${one.about}`} hover={{ opacity: 0.92 }} onPress={onPress}>
       <Styled with={whole(one)}><StyleSample w={w} h={h} /></Styled>
       <Row w="fill" gap={8} align="start">
         <Col grow gap={1}><Text size="sm" weight={s.weights.title} lines={1}>{one.title}</Text><Text size="sm" color="muted" lines={1}>{one.about}</Text></Col>
-        {worn && <Badge tone={worn === 'Trying' ? 'accent' : undefined}>{worn}</Badge>}
+        {worn && <Badge tone={worn === 'Trying' ? 'accent' : worn === 'Active' ? 'good' : undefined}>{worn}</Badge>}
+      </Row>
+      <Row w="fill" gap={6}>
+        <Button kind="plain" size="sm" icon="sliders" label={`Customize ${one.title} in Studio`} onPress={() => app.open('screens/style-studio', { from: one.id })}>Customize in Studio</Button>
+        <Space />
         <Button kind="quiet" size="sm" icon="copy" label={`Copy ${one.title}`} tip="Copy style" onPress={() => app.do('copy_out', { style: one.id })} />
       </Row>
     </Col>
@@ -93,24 +98,48 @@ export function MoreStyles({ w }) {
   )
 }
 
-const KINDS = [['', 'All'], ['light', 'Light'], ['dark', 'Dark'], ['mine', 'Yours']]
+const KINDS = [['', 'All'], ['dark', 'Dark'], ['light', 'Light']]
+const matchesStyle = (x, q) => {
+  if (!q) return true
+  const hay = `${x.id ?? ''} ${x.title ?? ''} ${x.about ?? ''} ${(x.parts ?? []).join(' ')}`.toLowerCase()
+  return q.split(/\s+/).every(tok => hay.includes(tok))
+}
+
 export default function Styles() {
   const s = useStyle(), here = useRecord('session', 'this'), worn = useRecord('settings', 'look')?.style ?? 'night'
   const [kind, setKind] = useState('')
-  const have = useRecords('styles'), all = have.filter(x => !kind || (kind === 'mine' ? x.own : !!x.dark === (kind === 'dark')))
+  const [query, setQuery] = useState('')
+  const have = useRecords('styles'), q = query.trim().toLowerCase()
+  const kinds = have.some(x => x.own) ? [...KINDS, ['mine', 'Yours']] : KINDS
+  const all = have.filter(x => (!kind || (kind === 'mine' ? x.own : !!x.dark === (kind === 'dark'))) && matchesStyle(x, q))
   const phone = screen.narrow, pad = phone ? 16 : 32, n = all.length + 1
+  const filtering = !!kind || !!q
   return (
     <Col w="fill" h={screen.height} gap={0}>
-      <Col w="fill" gap={phone ? 14 : 18} pad={[phone ? 14 : 28, pad, 18, pad]}>
+      <Col w="fill" gap={phone ? 12 : 16} pad={[phone ? 14 : 28, pad, 16, pad]}>
         {!phone && <Row w="fill" gap={16}><Col grow gap={4}><Text size="title" font="title" weight={s.weights.title} leading={1.15}>Styles</Text><Text color="muted">Press one to put it on. Nothing is kept until you say so.</Text></Col><Button kind="plain" icon="sliders" onPress={() => app.open('screens/style-studio')}>Style Studio</Button><StyleAsk /></Row>}
         {phone && <Col w="fill" gap={10}><StyleAsk /><Button wide kind="plain" icon="sliders" onPress={() => app.open('screens/style-studio')}>Open Style Studio</Button></Col>}
-        {have.length > 6 && <Row><Choice value={kind} onChange={setKind} options={KINDS.map(([value, label]) => ({ value, label }))} /></Row>}
+        <Row w="fill" gap={10} wrap>
+          <Input w={phone ? 'fill' : 260} icon="search" label="Search styles" placeholder="Search styles" value={query} onChange={setQuery}
+            end={query ? <Icon name="close" size={14} color="muted" label="Clear search" onPress={() => setQuery('')} /> : undefined} />
+          <Choice size="sm" wide={phone} value={kind} onChange={setKind} options={kinds.map(([value, label]) => ({ value, label }))} />
+          {!phone && <Space />}
+          <Text size="xs" color="muted">{filtering ? `${all.length} of ${count(have.length, 'style')}` : count(have.length, 'style')}</Text>
+        </Row>
       </Col>
-      <Tiles key={kind} count={n} w={screen.width} pad={pad} minW={phone ? 300 : n < 5 ? 320 : 250} gap={24} itemH={w => Math.round(w * 0.56) + 56} item={(i, w) => {
-        const x = all[i]
-        if (i === n - 1) return <MoreStyles key="more" w={w} />
-        return x ? <StyleCard key={x.id} style={x} w={w} worn={here?.trying === x.id ? 'Trying' : x.id === worn ? 'In use' : ''} onPress={() => app.do('try_style', { style: x.id === worn ? undefined : x.id })} /> : null
-      }} />
+      {all.length === 0 ? (
+        <Col w="fill" grow align="center" justify="center" pad={pad}>
+          <Empty icon="search" title="No matching styles" action={<Button size="sm" onPress={() => { setQuery(''); setKind('') }}>Clear filters</Button>}>
+            Try another search term or switch between All, Dark and Light.
+          </Empty>
+        </Col>
+      ) : (
+        <Tiles key={`${kind}:${q}`} count={n} w={screen.width} pad={pad} minW={phone ? 300 : n < 5 ? 320 : 250} gap={24} itemH={w => Math.round(w * 0.56) + (phone ? 104 : 94)} item={(i, w) => {
+          const x = all[i]
+          if (i === n - 1) return <MoreStyles key="more" w={w} />
+          return x ? <StyleCard key={x.id} style={x} w={w} worn={here?.trying === x.id ? 'Trying' : x.id === worn ? 'Active' : ''} onPress={() => app.do('try_style', { style: x.id === worn ? undefined : x.id })} /> : null
+        }} />
+      )}
     </Col>
   )
 }
@@ -123,6 +152,7 @@ export function TryBar() {
     <Row w="fill" minH={52} gap={8} pad={screen.narrow ? [16, 6] : [8, 0, 0, 10]} border={screen.narrow ? 'line' : undefined} borders="t" enter="rise">
       <Icon name="palette" size={16} color="muted" />
       <Text size="sm" grow lines={2}><Text weight={s.weights.title}>{one?.title ?? 'A new style'}</Text><Text color="muted">{screen.narrow ? '' : '  You are trying it. Look around, then decide.'}</Text></Text>
+      {!screen.narrow && <Button size="sm" kind="quiet" icon="sliders" onPress={() => app.open('screens/style-studio', { from: here.trying })}>Customize in Studio</Button>}
       <Button size="sm" kind="quiet" onPress={() => app.do('try_style', {})}>Go back</Button>
       <Button size="sm" kind="primary" onPress={() => app.setStyle(here.trying)}>Keep it</Button>
     </Row>

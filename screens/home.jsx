@@ -1,4 +1,4 @@
-import { ago } from 'kit/words'
+import { ago, count } from 'kit/words'
 import { PasteButton } from 'screens/paste'
 import { Picture } from 'screens/pictures'
 import { Question } from 'screens/questions'
@@ -76,10 +76,50 @@ export function SetUp({ agents }) {
     <Card gap={16} pad={24}>
       <Col w="fill" gap={6}>
         <Text size="lg" weight={useStyle().weights.title}>{out ? `Sign in to ${out.name}` : 'Choose an agent to begin'}</Text>
-        <Text color="muted">{out ? 'It is installed, and not signed in yet. Sign in, then ask for any page or change.' : 'An agent makes what you ask for. Claude Code, Codex, Antigravity and OpenCode work here, each with your own account. Vampi installs one for you.'}</Text>
+        <Text color="muted">{out ? 'It is installed, and not signed in yet. Sign in, then ask for any page or change.' : 'An agent makes what you ask for. Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, Ollama and LM Studio work here — cloud or local. Vampi helps you set one up.'}</Text>
       </Col>
       <Row><Button kind="primary" onPress={() => app.open('settings', { section: 'agents', agent: out?.id })}>{out ? 'Sign in' : 'Set up an agent'}</Button></Row>
     </Card>
+  )
+}
+
+const QUICK_ACTIONS = [
+  ['grid', 'Gallery', () => app.open('gallery')],
+  ['sliders', 'Style Studio', () => app.open('screens/style-studio')],
+  ['bolt', 'Quick capture', () => app.open('quick-capture')],
+]
+
+export function QuickActions() {
+  const s = useStyle()
+  return (
+    <Row w="fill" gap={8} wrap>
+      <Text size="xs" weight={s.weights.label} color="muted">Quick actions</Text>
+      {QUICK_ACTIONS.map(([icon, title, run]) => (
+        <Button key={title} size="sm" kind="plain" icon={icon} label={title} onPress={run}>{title}</Button>
+      ))}
+    </Row>
+  )
+}
+
+export function SyncBanner({ conflicts = [], pending = 0 }) {
+  const s = useStyle()
+  if (!conflicts.length && !pending) return null
+  const summary = conflicts.length > 0 && pending > 0
+    ? `${count(conflicts.length, 'sync conflict')} and ${count(pending, 'offline edit')} waiting.`
+    : conflicts.length > 0
+      ? `${count(conflicts.length, 'sync conflict')} waiting to resolve.`
+      : `${count(pending, 'offline edit')} queued to sync.`
+  return (
+    <Row w="fill" gap={10} pad={[10, 14]} radius="card" bg="surface" border="warn/50" borderW={s.line} wrap>
+      <Dot tone="warn" />
+      <Text size="sm" grow minW={180}>{summary}</Text>
+      <Row gap={6} wrap>
+        {pending > 0 && !conflicts.length && <Button size="sm" kind="plain" icon="refresh" onPress={() => app.do('sync_now')}>Sync now</Button>}
+        <Button size="sm" kind={conflicts.length > 0 ? 'primary' : 'quiet'} onPress={() => app.open('screens/offline')}>
+          {conflicts.length > 0 ? 'Resolve conflicts' : 'Review'}
+        </Button>
+      </Row>
+    </Row>
   )
 }
 
@@ -186,6 +226,7 @@ export function Start({ onPick, w }) { return <Col w="fill" gap={screen.narrow ?
 export function useHome() {
   const pages = useRecords('pages', { sort: '-opened_ms' }).filter(p => !p.ships && !p.hidden), all = useRecords('chats', { sort: '-at_ms' }), open = all.filter(c => !c.archived)
   const asks = useRecords('asks', { where: { status: 'pending' }, sort: '-at_ms' }), agents = useRecords('agents'), trouble = useRecords('automations', { where: { status: ['failing', 'refused'] } })
+  const conflicts = useRecords('conflicts'), here = useRecord('session', 'this'), pending = Number(here?.pending ?? 0)
   const [words, setWords] = useState('')
   const send = () => {
     const text = words.trim()
@@ -193,11 +234,11 @@ export function useHome() {
     const id = all.add({ title: text.slice(0, 80), status: 'idle' })
     app.ask(text, { chat: id }); setWords(''); app.open('chat', { chat: id })
   }
-  return { pages, chats: open.filter(c => c.status !== 'running'), working: open.filter(c => c.status === 'running' && !c.waits), asks, trouble, agents, words, setWords, send, able: agents.length === 0 || agents.some(a => a.status === 'looking' || (a.status === 'ready' && a.account !== 'out')) }
+  return { pages, chats: open.filter(c => c.status !== 'running'), working: open.filter(c => c.status === 'running' && !c.waits), asks, trouble, conflicts, pending, agents, words, setWords, send, able: agents.length === 0 || agents.some(a => a.status === 'looking' || (a.status === 'ready' && a.account !== 'out')) }
 }
 
 export default function Home() {
-  const s = useStyle(), { pages, chats: rest, working: busy, asks, trouble, agents, able, words, setWords, send } = useHome()
+  const s = useStyle(), { pages, chats: rest, working: busy, asks, trouble, conflicts, pending, agents, able, words, setWords, send } = useHome()
   const phone = screen.narrow, pad = phone ? 16 : 40, w = Math.min(1080, screen.width - 2 * pad), split = w >= 860, side = 320, left = split ? w - side - 48 : w
   const now_ = (asks.length > 0 || busy.length > 0 || trouble.length > 0) && <NowList asks={asks} busy={busy} trouble={trouble} />
   const recent = rest.length > 0 && <RecentChats chats={rest.slice(0, 6)} />
@@ -207,6 +248,8 @@ export default function Home() {
         <Col w="fill" gap={phone ? 14 : 18}>
           <Text size={phone ? 24 : 'title'} font="title" weight={s.weights.title} leading={1.15}>What do you want to make?</Text>
           {able ? <AskBox words={words} onChange={setWords} onSend={send} /> : <SetUp agents={agents} />}
+          <SyncBanner conflicts={conflicts} pending={pending} />
+          <QuickActions />
           {able && pages.length < 3 && <Ideas onPick={setWords} w={w} />}
         </Col>
         {pages.length < 3 && <Beginnings w={w} />}
@@ -225,4 +268,10 @@ export default function Home() {
 export const states = {
   first: { records: { pages: [], chats: [], asks: [], automations: [] } },
   'no agent': { records: { pages: [], chats: [], asks: [], automations: [], agents: [{ id: 'claude', name: 'Claude Code', status: 'ready', account: 'out' }] } },
+  conflicts: {
+    records: {
+      session: [{ id: 'this', env_name: 'Studio', link: 'online', pending: 2 }],
+      conflicts: [{ id: 'ob1', kind: 'cards', rec_id: 'c1', op: 'put', base: { title: 'Draft' }, local: { title: 'Local title' }, remote: { title: 'Server title' }, fields: ['title'], at_ms: T - 3 * MIN }],
+    },
+  },
 }

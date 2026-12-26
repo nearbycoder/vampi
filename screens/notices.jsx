@@ -1,4 +1,4 @@
-import { ago, idOf } from 'kit/words'
+import { ago, count, idOf } from 'kit/words'
 
 // What Vampi has to say about something just done, and a page that cannot be drawn.
 export const page = { title: 'Notices', icon: 'bell', about: 'What Vampi says about something just done' }
@@ -19,7 +19,10 @@ export function Notice({ notice, onClose }) {
   return (
     <Row w="fill" minH={44} gap={10} pad={[6, 6, 6, 14]} bg="raised" border="line" borderW={s.line} radius="card" shadow="pop" frost={28} enter="rise" motion="smooth">
       <Icon name={icon} size={16} color={ink} />
-      <Text size="sm" grow>{notice.text}</Text>
+      <Col grow gap={1}>
+        <Text size="sm">{notice.text}</Text>
+        {notice.at_ms ? <Text size="xs" color="muted">{ago(notice.at_ms)}</Text> : null}
+      </Col>
       {notice.undo && <Button size="sm" kind="quiet" color="text" onPress={() => { app.do('undo', { change: notice.undo }); onClose() }}>Undo</Button>}
       <Button size="sm" kind="quiet" icon="close" label="Dismiss" onPress={onClose} />
     </Row>
@@ -58,11 +61,13 @@ export function PageTrouble({ page: id }) {
 
 export default function Notices() {
   const notices = useRecords('notices', { sort: '-at_ms' })
+  const clearAll = () => { for (const n of [...notices]) notices.remove(n.id) }
   return (
-    <Page title="Notices" maxW={640}>
+    <Page title="Notices" about={notices.length ? count(notices.length, 'notice') : undefined}
+      actions={notices.length >= 2 ? <Button size="sm" kind="quiet" icon="trash" onPress={clearAll}>Clear all</Button> : undefined} maxW={640}>
       <PageTrouble page="notices" />
       <Col w="fill" gap={8}>
-        {notices.map(n => <Col key={n.id} w="fill" gap={4}><Text size="xs" color="muted">{ago(n.at_ms)}</Text><Notice notice={n} onClose={() => notices.remove(n.id)} /></Col>)}
+        {notices.map(n => <Notice key={n.id} notice={n} onClose={() => notices.remove(n.id)} />)}
         {!notices.length && <Empty icon="bell" title="No notices">News of your changes shows here for a while.</Empty>}
       </Col>
     </Page>

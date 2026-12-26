@@ -14,26 +14,31 @@ const partOf = (c, at) => { const d = days(at, c.at_ms ?? at); return d < 1 ? 'T
 
 // What a chat is doing, at the end of its line.
 export function ChatState({ chat }) {
-  if (chat.waits) return <Text size="xs" weight={500} color="warn" lines={1}>Needs you</Text>
+  if (chat.waits) return <Badge tone="warn">Needs you</Badge>
   if (chat.status === 'running' || chat.status === 'stopping') return <Spinner size={13} />
   return (
-    <Row gap={7}>
-      {chat.unread && <Col w={6} h={6} radius={3} bg="accent" label="New answer" />}
+    <Row gap={6}>
+      {chat.unread && <Badge tone="accent" label="New answer">New</Badge>}
       <Text size="xs" color="muted" lines={1}>{ago(chat.at_ms)}</Text>
     </Row>
   )
 }
 
-export function ChatRow({ chat, on, tall, onOpen, onMore }) {
-  const s = useStyle(), about = tall ? chat.match || chat.page_title : ''
+export function ChatRow({ chat, on, tall, onOpen, onMore, onPin, onArchive }) {
+  const s = useStyle(), about = tall ? chat.match || chat.page_title : '', name = chat.title || 'New chat'
+  const btn = screen.narrow ? 36 : 24
   return (
-    <Row w="fill" h="fill" pad={[0, 4, 0, 13]} gap={8} radius="control" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={chat.title || 'New chat'} onPress={onOpen}>
+    <Row w="fill" h="fill" pad={[0, 4, 0, 12]} gap={6} radius="control" bg={on ? 'raised' : undefined} hover={{ bg: 'raised' }} label={name} onPress={onOpen}>
       <Col grow gap={1}>
-        <Text lines={1} size={screen.narrow ? 'md' : 'sm'} weight={on || chat.unread ? s.weights.label : undefined}>{chat.title || 'New chat'}</Text>
+        <Text lines={1} size={screen.narrow ? 'md' : 'sm'} weight={on || chat.unread ? s.weights.label : undefined}>{name}</Text>
         {about && <Text size="xs" color="muted" lines={1}>{about}</Text>}
       </Col>
       <ChatState chat={chat} />
-      <Button kind="quiet" size="sm" h={screen.narrow ? 40 : 26} minW={screen.narrow ? 40 : 26} icon="more" label={'More for ' + (chat.title || 'this chat')} onPress={onMore} />
+      <Row gap={1}>
+        {onPin && <Button kind="quiet" size="sm" h={btn} minW={btn} icon="bookmark" color={chat.pinned ? 'accent' : 'muted'} label={(chat.pinned ? 'Unpin ' : 'Pin ') + name} tip={chat.pinned ? 'Unpin' : 'Pin'} onPress={onPin} />}
+        {onArchive && <Button kind="quiet" size="sm" h={btn} minW={btn} icon="archive" color={chat.archived ? 'accent' : 'muted'} label={(chat.archived ? 'Unarchive ' : 'Archive ') + name} tip={chat.archived ? 'Bring back' : 'Archive'} onPress={onArchive} />}
+        <Button kind="quiet" size="sm" h={btn} minW={btn} icon="more" label={'More for ' + (chat.title || 'this chat')} onPress={onMore} />
+      </Row>
     </Row>
   )
 }
@@ -85,16 +90,33 @@ export function ChatGroup({ title, count, open, onPress }) {
   )
 }
 
+const CHAT_FILTERS = [
+  ['all', 'All'],
+  ['active', 'Active'],
+  ['pinned', 'Pinned'],
+  ['archived', 'Archived'],
+]
+
+const isActiveChat = c => !c.archived && (c.status === 'running' || c.status === 'stopping' || c.waits || c.unread)
+
 // `current` is the open one. `onNew` puts a button beside the search. With `head` the search stands in a line of that height.
 export function ChatList({ current, onOpen, onNew, head, focus }) {
   const s = useStyle()
   const [words, setWords] = useState('')
+  const [filter, setFilter] = useState('all')
   const [open, setOpen] = useState({ id: '', what: '' })
   const [archive, setArchive] = useState(false)
   const chats = useRecords('chats', { sort: '-at_ms', find: words.trim() || undefined }), at = now()
-  const found = words.trim() ? chats.filter(c => c.match || has(c.title ?? '', words)) : chats
+  const matched = words.trim() ? chats.filter(c => c.match || has(c.title ?? '', words)) : chats
+  const found = filter === 'active'
+    ? matched.filter(isActiveChat)
+    : filter === 'pinned'
+      ? matched.filter(c => c.pinned && !c.archived)
+      : filter === 'archived'
+        ? matched.filter(c => c.archived)
+        : matched
   const items = []
-  if (words.trim()) items.push(...found)
+  if (words.trim() || filter !== 'all') items.push(...found)
   else {
     const put = found.filter(c => c.archived)
     let part = ''
@@ -111,9 +133,10 @@ export function ChatList({ current, onOpen, onNew, head, focus }) {
     if (open.id === c.id && open.what === 'rename') return <ChatRename chat={c} onSave={title => chats.put(c.id, { title })} onClose={shut} />
     if (open.id === c.id && open.what === 'delete') return <ChatDelete chat={c} onClose={shut} />
     if (open.id === c.id) return <ChatTools chat={c} onPin={() => set(c, { pinned: !c.pinned })} onArchive={() => set(c, { archived: !c.archived })} onRename={() => setOpen({ id: c.id, what: 'rename' })} onDelete={() => setOpen({ id: c.id, what: 'delete' })} onClose={shut} />
-    return <ChatRow chat={c} on={c.id === current} tall={!!words.trim() || screen.narrow} onOpen={() => onOpen(c.id)} onMore={() => setOpen({ id: c.id, what: 'tools' })} />
+    return <ChatRow chat={c} on={c.id === current} tall={!!words.trim() || screen.narrow} onOpen={() => onOpen(c.id)} onPin={() => chats.put(c.id, { pinned: !c.pinned })} onArchive={() => chats.put(c.id, { archived: !c.archived })} onMore={() => setOpen({ id: c.id, what: 'tools' })} />
   }
   const high = screen.narrow ? 54 : words.trim() ? 46 : 34
+  const emptyTitle = words ? 'No chat holds all of those words' : filter === 'active' ? 'No active chats' : filter === 'pinned' ? 'No pinned chats' : filter === 'archived' ? 'No archived chats' : 'No chats yet'
   return (
     <Col w="fill" grow gap={head ? 0 : 8} pad={head ? 0 : [screen.narrow ? 16 : 8, 8]}>
       <Row w="fill" gap={8} h={head || undefined} pad={head ? [8, 0] : 0} border={head ? 'line' : undefined} borderW={s.line} borders="b">
@@ -121,8 +144,18 @@ export function ChatList({ current, onOpen, onNew, head, focus }) {
           end={words ? <Icon name="close" size={14} color="muted" label="Clear" onPress={() => setWords('')} /> : undefined} />
         {onNew && <Button icon="plus" label="New chat" tip="New chat" h={screen.narrow ? s.control.touch : s.control.h + 2} minW={screen.narrow ? s.control.touch : s.control.h + 2} onPress={onNew} />}
       </Row>
+      <Row w="fill" gap={4} pad={head ? [6, 8] : 0} border={head ? 'line' : undefined} borderW={head ? s.line : 0} borders={head ? 'b' : undefined} wrap>
+        {CHAT_FILTERS.map(([id, label]) => {
+          const on = filter === id
+          return (
+            <Row key={id} h={screen.narrow ? 34 : 26} pad={[8, 0]} radius="pill" bg={on ? 'raised' : undefined} border={on ? 'line' : undefined} borderW={on ? s.line : 0} hover={{ bg: 'raised' }} label={label} onPress={() => setFilter(id)}>
+              <Text size="xs" weight={on ? s.weights.label : undefined} color={on ? 'text' : 'muted'} lines={1}>{label}</Text>
+            </Row>
+          )
+        })}
+      </Row>
       {items.length ? <Col w="fill" grow pad={head ? [8, 4] : 0}><List w="fill" grow items={items} itemH={high} item={c => <Col w="fill" h={high} pad={[0, 1]}>{row(c)}</Col>} /></Col>
-        : <Empty icon={words ? 'search' : 'chat'} title={words ? 'No chat holds all of those words' : 'No chats yet'} />}
+        : <Empty icon={words ? 'search' : filter === 'pinned' ? 'bookmark' : filter === 'archived' ? 'archive' : 'chat'} title={emptyTitle} />}
     </Col>
   )
 }

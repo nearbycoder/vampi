@@ -26,12 +26,14 @@ export const IDEAS = {
   page: [
     { icon: 'search', title: 'Add a search box', ask: 'Add a search box to this page that filters what it shows as I type.' },
     { icon: 'filter', title: 'Put what needs attention first', ask: 'Show what needs attention first on this page, and set it apart from the rest.' },
+    { icon: 'columns', title: 'Compare A/B layout variations', ask: 'Create two distinct A/B layout variations for this page so I can compare them side by side and pick the better one.' },
     { icon: 'phone', title: 'Check this page on a phone', ask: 'Look at how this page draws on a phone and fix whatever is cramped or hard to press.' },
   ],
   any: [
     { icon: 'git-pull-request', title: 'Track my open pull requests', ask: 'Build a live dashboard of my open pull requests: title, repository, review state and checks, with the ones waiting on me first.' },
     { icon: 'chart', title: 'Chart a number every week', ask: 'Create a weekly metrics page. I enter sign-ups, active users and revenue once a week, and it charts each of them over time.' },
     { icon: 'calendar', title: 'Plan a launch with dates and owners', ask: 'Create a launch calendar: dated milestones grouped by week, each with an owner and a status, and a form to add one.' },
+    { icon: 'columns', title: 'Try A/B layouts & check on a phone', ask: 'Build two A/B layout variations for a page, inspect how both look on a phone screen, and polish anything cramped.' },
   ],
 }
 
@@ -54,7 +56,7 @@ export function ChatStart({ agents, use, about, onIdea, onModel }) {
   const s = useStyle(), ready = agents.filter(a => a.status === 'ready'), agent = agents.get(use.agent), name = agent?.name ?? 'The agent'
   const setup = id => app.open('settings', { section: 'agents', agent: id })
   if (!ready.length && agents.some(a => a.status === 'looking')) return <Row gap={12}><Spinner size={16} /><Text color="muted">Looking for agents on this machine</Text></Row>
-  if (!ready.length) return <Notice title="No agent found" about="An agent makes the changes you ask for. Install Claude, Codex, Antigravity or OpenCode to begin."><Button kind="primary" onPress={() => setup()}>Set up an agent</Button></Notice>
+  if (!ready.length) return <Notice title="No agent found" about="An agent makes the changes you ask for. Install Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, Ollama or LM Studio to begin."><Button kind="primary" onPress={() => setup()}>Set up an agent</Button></Notice>
   if (agent?.status === 'missing') return <Notice title={name + ' is not installed'} about="Install it, or let another agent answer."><Button kind="primary" onPress={() => setup(agent.id)}>{'Install ' + name}</Button><Button onPress={onModel}>Use another agent</Button></Notice>
   if (agent?.account === 'out') return <Notice title={name + ' is not signed in'} about="Sign in once and every chat can use it."><Button kind="primary" onPress={() => setup(agent.id)}>Sign in</Button>{ready.length > 1 && <Button onPress={onModel}>Use another agent</Button>}</Notice>
   return (
