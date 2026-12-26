@@ -9,35 +9,46 @@ priv const LOOK_MS: u64 = 14_400_000
 
 /// Starts a chore, or passes a sign-in code or a cancel to the one that runs.
 priv fn send_chore(agent: str, task: str, value: str, h: Hall) {
-    let name = harness.chore_name(agent)
-    if task == "cancel" { h.control.stop(name) } else if task == "code" { let _ = h.control.answer(name, value) } else {
+    if task == "cancel" {
+        h.control.stop(harness.chore_name(agent))
+    } else if task == "code" {
+        let _ = h.control.answer(harness.chore_name(agent), value)
+    } else {
         // From here on, so a cancel counts while it still waits for a thread.
-        if harness.is_big(task) { h.control.expect(name) }
+        if harness.is_big(task) { h.control.expect(harness.chore_name(agent)) }
         let _ = h.chores.try_send(harness.Chore { agent: agent.clone(), task: task.clone(), value: value.clone() })
     }
 }
 
 /// Stores what chores reported since the last tick. `true` when there was anything.
+/// Exits immediately with zero allocations when nothing has arrived.
 priv fn hear_chores(h: Hall) -> bool needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
-    let any = false
-    loop {
-        let n = match h.news.try_recv() { .Ok(x) => move x, .Err(_) => break }
-        any = true
+    let first = match h.news.try_recv() { .Ok(x) => move x, .Err(_) => return false }
+    let next: Option<harness.News> = .Some(move first)
+    while next is .Some(n) {
         // A look ends with a line about no agent in particular.
-        if n.agent.len() == 0 { coven.looked()?; continue }
-        coven.on_news(n.agent, n.fields)?
-        // A task that ended may have changed anything, so look at that agent again. One that a look
-        // found is asked what it offers. Looks bring no `task`, so this comes to rest.
-        let ended = n.fields.get_view("task") is .Some(t) && t.as_str() == .Some("")
-        if ended { send_chore(n.agent, "look", "", h) } else if veins.str_at(n.fields, "status") == "ready" {
-            for task in ["models", "account"] { send_chore(n.agent, task, "", h) }
+        if n.agent.len() == 0 {
+            coven.looked()?
+        } else {
+            coven.on_news(n.agent, n.fields)?
+            // A task that ended may have changed anything, so look at that agent again. One that a look
+            // found is asked what it offers. Looks bring no `task`, so this comes to rest.
+            let ended = n.fields.get_view("task") is .Some(t) && t.as_str() == .Some("")
+            if ended { send_chore(n.agent, "look", "", h) } else if veins.str_at(n.fields, "status") == "ready" {
+                for task in ["models", "account"] { send_chore(n.agent, task, "", h) }
+            }
         }
+        next = match h.news.try_recv() { .Ok(x) => .Some(move x), .Err(_) => .None }
     }
-    any
+    true
 }
 
 /// Looks again every few hours. The first look is at the start.
-priv fn look_again(beat: u64, h: Hall) { if beat > 0 && beat % (LOOK_MS / TICK_MS) == 0 { send_chore("", "look", "", h) } }
+/// Exits cleanly without allocating when nothing is due.
+priv fn look_again(beat: u64, h: Hall) {
+    if beat == 0 || beat % (LOOK_MS / TICK_MS) != 0 { return }
+    send_chore("", "look", "", h)
+}
 
 /// Ends every task about an agent, so a download does not hold up the server's own end.
 priv fn stop_chores(h: Hall) { for a in harness.agent_ids() { h.control.stop(harness.chore_name(a)) } }

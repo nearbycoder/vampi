@@ -197,3 +197,105 @@ test "a change is in memory first and beside the database soon, and either is en
         }
     }
 }
+
+priv fn test_hall(keeper_ch: std.sync.Channel<crypt.Job>) -> Hall needs { std.sys.Env, std.sys.Clock } {
+    let nest = Nest { dir: "/tmp/vampi-test", host: "", work: "/tmp/vampi-test/work", web: "/tmp/vampi-test/web", mcp_url: "http://127.0.0.1:1897/mcp" }
+    Hall.new(move nest, time.TimeZone.utc(), keeper_ch.sink())
+}
+
+test "SSE room flush coalesces queued updates per client without per-event locking and formats SSE payloads" {
+    provide { std.sys.Host, crypt.InMemory, crypt.Indexed, coven.HeldBy(coven.Pack {}), http.SseHub.Memory(http.SseHubConfig {}) } {
+        coven.open()?
+        crypt.pour("devices", "d1", .Some(std.json.Value.parse(r#"{"name":"Laptop"}"#) ?? .Null))?
+        crypt.pour("devices", "d2", .Some(std.json.Value.parse(r#"{"name":"Phone"}"#) ?? .Null))?
+
+        let keeper_ch: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
+        let h = test_hall(keeper_ch)
+        defer { release(move h); std.sync.Channel.release(move keeper_ch) }
+
+        let conn1 = http.ConnId { slot: 1, gen: 1 }
+        let conn2 = http.ConnId { slot: 2, gen: 1 }
+        let who1 = coven.Who { device: "d1", client: "client111111" }
+        let who2 = coven.Who { device: "d2", client: "client222222" }
+
+        join(conn1, who1.clone(), [], 0, h)?
+        join(conn2, who2.clone(), [], 0, h)?
+        send(h)?
+
+        // Both clients received their initial hello frame in a single coalesced flush round.
+        let initial = http.SseHub.drain_pending()
+        assert initial.len() >= 2
+        assert initial.any({ d => d.conn == conn1 && d.frame.event == "hello" && d.frame.id.len() > 0 })
+        assert initial.any({ d => d.conn == conn2 && d.frame.event == "hello" && d.frame.id.len() > 0 })
+
+        // Multiple rapid notifications to who1 plus one to who2 coalesce into one news frame per client in a single round.
+        let rounds_before = std.sync.Mutex.with(h.den) { mut d => d.flush_rounds }
+        tell(who1.clone(), coven.text("first notice"), h)
+        tell(who1.clone(), coven.text("second notice"), h)
+        tell(who1.clone(), coven.text("third notice"), h)
+        tell(who2.clone(), coven.text("hello two"), h)
+        send(h)?
+
+        let batch = http.SseHub.drain_pending()
+        let c1_frames = [d.frame.clone() for d in batch if d.conn == conn1 && d.frame.event == "news"]
+        let c2_frames = [d.frame.clone() for d in batch if d.conn == conn2 && d.frame.event == "news"]
+        assert c1_frames.len() == 1
+        assert c1_frames[0].data.contains("first notice") && c1_frames[0].data.contains("second notice") && c1_frames[0].data.contains("third notice")
+        assert c2_frames.len() == 1 && c2_frames[0].data.contains("hello two")
+        let rounds_after = std.sync.Mutex.with(h.den) { mut d => d.flush_rounds }
+        assert rounds_after == rounds_before + 1
+
+        // Targeted flush delivers immediately to who1 while deferring who2 via `d.rest`.
+        tell(who1.clone(), coven.text("urgent one"), h)
+        tell(who2.clone(), coven.text("waiting two"), h)
+        send_to(.Some(who1.clone()), h)?
+        let targeted = http.SseHub.drain_pending()
+        assert targeted.len() == 1 && targeted[0].conn == conn1 && targeted[0].frame.data.contains("urgent one")
+        assert std.sync.Mutex.with(h.den) { mut d => d.rest }
+
+        send(h)?
+        let deferred = http.SseHub.drain_pending()
+        assert deferred.len() == 1 && deferred[0].conn == conn2 && deferred[0].frame.data.contains("waiting two")
+        assert !std.sync.Mutex.with(h.den) { mut d => d.rest }
+
+        // Disconnecting conn2 removes its line and leaves conn1 receiving normally.
+        leave(conn2, h)
+        tell(who1.clone(), coven.text("still live"), h)
+        tell(who2.clone(), coven.text("departed"), h)
+        send(h)?
+        let after_leave = http.SseHub.drain_pending()
+        assert after_leave.len() == 1 && after_leave[0].conn == conn1 && after_leave[0].frame.data.contains("still live")
+
+        // Pre-sized SSE wire payload formatting and id formatting (single-line and multi-line).
+        assert sse_id_str(1_700_000_000_000) == "1700000000000"
+        assert format_sse_payload("news", 42, r#"{"say":["hi"]}"#) == "event: news\nid: 42\ndata: {\"say\":[\"hi\"]}\n\n"
+        assert format_sse_payload("news", 43, "line1\nline2") == "event: news\nid: 43\ndata: line1\ndata: line2\n\n"
+    }
+}
+
+test "idle chore ticks and empty event/ping polls exit cleanly with zero heap allocations" {
+    provide { std.sys.Host, crypt.InMemory, crypt.Indexed, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let keeper_ch: std.sync.Channel<crypt.Job> = std.sync.Channel.unbounded()
+        let h = test_hall(keeper_ch)
+        defer { release(move h); std.sync.Channel.release(move keeper_ch) }
+
+        // Warm up once, then verify 100 idle ticks allocate zero heap objects and enqueue nothing.
+        assert !hear_chores(h)?
+        look_again(1, h)
+        ping(h)
+        let before = std.perf.heap_allocs()
+        for beat in 1..101u64 {
+            assert !hear_chores(h)?
+            look_again(beat, h)
+            ping(h)
+        }
+        assert std.perf.heap_allocs() == before
+        assert h.chores.len() == 0
+
+        // When the periodic look interval IS reached, a look chore is enqueued cleanly.
+        look_again(LOOK_MS / TICK_MS, h)
+        assert h.chores.len() == 1
+        let c = match h.chores.try_recv() { .Ok(c) => move c, .Err(_) => { assert false; return } }
+        assert c.agent == "" && c.task == "look"
+    }
+}

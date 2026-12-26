@@ -4,6 +4,108 @@ namespace vampi
 
 priv const TRY_AGAIN_MS: i64 = 500
 priv const PAUSE_MS: i64 = 3
+/// Minimum size of a valid SQLite 3 database header.
+priv const SQLITE_HEADER_BYTES: u64 = 100
+/// Linux EDQUOT (122) and macOS/BSD EDQUOT (69), plus EPERM (1) where not mapped to `.Denied`.
+priv const ERRNO_EDQUOT_LINUX: i32 = 122
+priv const ERRNO_EDQUOT_BSD: i32 = 69
+priv const ERRNO_EPERM: i32 = 1
+
+/// Structured category for backup creation and verification failures.
+@derive(Copy, Eq, Show)
+pub enum BackupIssue {
+    Ok,
+    DiskSpace,
+    Permission,
+    Corruption,
+    NotVampi,
+    Missing,
+    Busy,
+    Io,
+}
+
+/// Structured result of verifying or creating a backup copy.
+pub struct BackupCheck {
+    issue: BackupIssue = .Ok
+    path: str = ""
+    detail: str = ""
+    message: str = ""
+}
+
+/// Maps an OS I/O error kind into a structured [[BackupIssue]] (disk space, permission, missing, busy, or generic I/O).
+pub fn classify_io_issue(kind: std.sys.IoKind) -> BackupIssue {
+    match kind {
+        .Denied => .Permission,
+        .NotFound => .Missing,
+        .Other { code } => {
+            if code == std.os.ENOSPC || code == std.os.EFBIG || code == ERRNO_EDQUOT_LINUX || code == ERRNO_EDQUOT_BSD { .DiskSpace }
+            else if code == std.os.EACCES || code == std.os.EROFS || code == ERRNO_EPERM { .Permission }
+            else if code == std.os.EBUSY { .Busy }
+            else if code == std.os.ENOENT { .Missing }
+            else { .Io }
+        }
+        _ => .Io,
+    }
+}
+
+/// Short machine-readable tag for a [[BackupIssue]].
+pub fn backup_issue_tag(issue: BackupIssue) -> str {
+    match issue {
+        .Ok => "ok",
+        .DiskSpace => "disk_space",
+        .Permission => "permission",
+        .Corruption => "corruption",
+        .NotVampi => "not_vampi",
+        .Missing => "missing",
+        .Busy => "busy",
+        .Io => "io",
+    }
+}
+
+/// Formats a clear structured diagnostic string for a backup failure.
+pub fn format_backup_diagnostic(issue: BackupIssue, path: str, detail: str) -> str {
+    match issue {
+        .Ok => "",
+        .DiskSpace => "[disk_space] insufficient disk space for $path: $detail",
+        .Permission => "[permission] permission denied for $path: $detail",
+        .Corruption => "[corruption] backup database is damaged ($path): $detail",
+        .NotVampi => "[not_vampi] database is not a Vampi backup ($path): $detail",
+        .Missing => "[missing] backup path not found ($path): $detail",
+        .Busy => "[busy] database is busy ($path): $detail",
+        .Io => "[io] backup I/O error ($path): $detail",
+    }
+}
+
+priv fn backup_fail(issue: BackupIssue, path: str, detail: str) -> BackupCheck {
+    BackupCheck {
+        issue,
+        path: path.clone(),
+        detail: detail.clone(),
+        message: format_backup_diagnostic(issue, path, detail),
+    }
+}
+
+priv fn classify_broken_issue(why: str) -> BackupIssue {
+    let low = std.text.ascii_lower_str(why)
+    if low.contains("disk") || low.contains("full") || low.contains("no space") || low.contains("quota") { .DiskSpace }
+    else if low.contains("permission") || low.contains("denied") || low.contains("readonly") || low.contains("read-only") { .Permission }
+    else if low.contains("busy") || low.contains("locked") { .Busy }
+    else { .Corruption }
+}
+
+/// Fast check that the first 16 bytes match the SQLite 3 magic header `"SQLite format 3\0"`.
+priv fn has_sqlite_magic(header: [u8]) -> bool {
+    if header.len() < 16 { return false }
+    let magic: [u8; 16] = [83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0]
+    for i in 0..16u64 { if header[i] != magic[i] { return false } }
+    true
+}
+
+/// Cleans up stale orphaned `.part` files older than `max_age_ms` (default 1 hour) in `dir/copies`,
+/// leaving active recent `.part` files, subdirectories, and valid `.db` / `.vampibk` copies untouched.
+pub fn cleanup_copy_parts(dir: str, now_ms: i64, max_age_ms: i64 = coven.ORPHAN_PART_MAX_AGE_MS) -> PartCleanup needs { std.sys.Fs } {
+    cleanup_orphan_parts(copies_dir(dir), now_ms, max_age_ms)
+}
 
 /// What came of a copy: all there are now, or why there is no new one.
 priv struct Copied { why: str = "", files: Vec<coven.CopyFile> = [] }
@@ -45,6 +147,8 @@ priv fn keep_shared(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.
 }
 
 priv fn keep_here(dir: str, work: std.sync.Channel<crypt.Job>, news: std.sync.Channel<crypt.News>, copied: std.sync.Channel<Copied>, mut left: crypt.Left) needs { sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock } fails { crypt.Broken, sql.Error } {
+    // Reclaim stale (>1h) orphaned `.part` backup files left behind by prior crashes or power loss.
+    let _ = cleanup_copy_parts(dir, crypt.now_ms())
     sql.sqlite.Sqlite.pragma_exec("wal_autocheckpoint = 0")?
     // A change does not wait until the disk says it has it. The log is synced before it is folded in, so the file stays whole.
     sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
@@ -67,13 +171,21 @@ priv fn is_folded() -> bool needs { sql.sqlite.Sqlite } {
 }
 
 /// What [[coven.Effect]] asks of the keeper: `copy NAME` or `drop PATH`.
-priv fn do_other(dir: str, name: str, copied: std.sync.Channel<Copied>) needs { sql.sqlite.Sqlite, std.sys.Fs } {
+priv fn do_other(dir: str, name: str, copied: std.sync.Channel<Copied>) needs { sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock } {
+    do_other_at(dir, name, copied, crypt.now_ms())
+}
+
+/// Same as [[do_other]] with an explicit timestamp `now_ms` for deterministic maintenance and rotation tests.
+priv fn do_other_at(dir: str, name: str, copied: std.sync.Channel<Copied>, now_ms: i64) needs { sql.sqlite.Sqlite, std.sys.Fs } {
     if name.starts_with("copy ") {
-        let why = copy_to(dir, name[5..name.len()].clone())
+        let why = copy_to_at(dir, name[5..name.len()].clone(), now_ms)
         let _ = copied.try_send(Copied { why, files: copy_files(dir) })
     }
-    // Only a file of that folder, whatever the record says.
-    if name.starts_with("drop ") { let _ = try std.sys.Fs.remove(std.path.join(copies_dir(dir), leaf(name[5..name.len()].clone()))) }
+    // Only a file of that folder, whatever the record says. Also sweep stale orphan `.part` files during rotation.
+    if name.starts_with("drop ") {
+        let _ = try std.sys.Fs.remove(std.path.join(copies_dir(dir), leaf(name[5..name.len()].clone())))
+        let _ = cleanup_copy_parts(dir, now_ms)
+    }
 }
 
 priv fn copies_dir(dir: str) -> str { std.path.join(dir, "copies") }
@@ -83,37 +195,83 @@ priv fn leaf(path: str) -> str { let parts = path.split("/"); parts[parts.len() 
 /// else writes, so the file is whole. It has another name until it was opened and looked over, so a file with the name of a copy is one that works.
 ///
 /// The copy holds what the database holds, keys among it, so its folder is the owner's alone.
-priv fn copy_to(dir: str, name: str) -> str needs { sql.sqlite.Sqlite, std.sys.Fs } {
-    if !is_folded() { return "The copy could not be written, for the database is busy. Try it again." }
-    copy_file(std.path.join(dir, "crypt.db"), dir, name)
+priv fn copy_to(dir: str, name: str) -> str needs { sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock } {
+    copy_to_at(dir, name, crypt.now_ms())
 }
 
-priv fn copy_file(from: str, dir: str, name: str) -> str needs { std.sys.Fs } {
+priv fn copy_to_at(dir: str, name: str, now_ms: i64) -> str needs { sql.sqlite.Sqlite, std.sys.Fs } {
+    if !is_folded() { return "The copy could not be written, for the database is busy. Try it again." }
+    copy_file_at(std.path.join(dir, "crypt.db"), dir, name, now_ms)
+}
+
+priv fn copy_file(from: str, dir: str, name: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    copy_file_at(from, dir, name, crypt.now_ms())
+}
+
+priv fn copy_file_at(from: str, dir: str, name: str, now_ms: i64) -> str needs { std.sys.Fs } {
     let into = copies_dir(dir)
     let part = std.path.join(into, "$name.part")
+    let _ = cleanup_copy_parts(dir, now_ms)
     let why = try {
         if !std.sys.Fs.exists(into)? { std.sys.Fs.create_dir_mode(into, 0o700)? }
         let _ = std.sys.Fs.copy_file_with(from, part, std.sys.CopyOptions {})?
         sync_file(part)?
-        looked_over(part)
-    } catch { std.sys.IoError { kind, .. } => kind.message() }
-    let why = if why.len() > 0 { why } else { try { std.sys.Fs.rename(part, std.path.join(into, name))?; std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(into))?; "" } catch { std.sys.IoError { kind, .. } => kind.message() } }
+        verify_backup(part).message
+    } catch { std.sys.IoError { kind, path } => backup_fail(classify_io_issue(kind), if path.len() > 0 { path } else { part.clone() }, kind.message()).message }
+    let why = if why.len() > 0 { why } else {
+        let dest = std.path.join(into, name)
+        try {
+            std.sys.Fs.rename(part, dest)?
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(into))?
+            ""
+        } catch { std.sys.IoError { kind, path } => backup_fail(classify_io_issue(kind), if path.len() > 0 { path } else { dest.clone() }, kind.message()).message }
+    }
     if why.len() == 0 { return "" }
     drop_file(part)
     "The copy could not be made in $into: $why"
 }
 
-/// Reads all of the database at `path`, and says what is wrong with it.
-priv fn looked_over(path: str) -> str needs { std.sys.Fs } {
-    let why = try {
-        provide { sql.sqlite.Open(path, .{}) } {
+/// Fast pre-flight check + single-pass SQLite integrity verification of a backup database at `path`.
+/// Rejects missing, unreadable, truncated, or non-SQLite files before opening SQLite, and returns
+/// a structured [[BackupCheck]] diagnosing disk space, permission, corruption, or schema issues.
+pub fn verify_backup(path: str) -> BackupCheck needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => return backup_fail(classify_io_issue(kind), path, kind.message()) }
+    if !(st.kind is .File) { return backup_fail(.Io, path, "not a regular file") }
+    if st.len < SQLITE_HEADER_BYTES { return backup_fail(.Corruption, path, "file is too small to be a SQLite database (${st.len} bytes)") }
+    let head = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_exact_at(fd, 0, 16)?
+    } catch { std.sys.IoError { kind, .. } => return backup_fail(classify_io_issue(kind), path, kind.message()) }
+    if !has_sqlite_magic(head.view_of()) { return backup_fail(.Corruption, path, "invalid SQLite header") }
+
+    let res = try {
+        provide { sql.sqlite.Open(path, .{ trusted: true }) } {
             let said = sql.sqlite.Sqlite.pragma_str("integrity_check")?
-            if said != "ok" { "it is damaged" } else { provide { crypt.OnSql } { if crypt.Store.scan("m\t", "m\u{7f}", 1, false, "")?.len() == 0 { "it is not one of Vampi's" } else { "" } } }
+            if said != "ok" {
+                backup_fail(.Corruption, path, said)
+            } else {
+                provide { crypt.OnSql } {
+                    if crypt.Store.scan("m\t", "m\u{7f}", 1, false, "")?.len() == 0 {
+                        backup_fail(.NotVampi, path, "missing Vampi metadata entries")
+                    } else {
+                        BackupCheck { issue: .Ok, path: path.clone() }
+                    }
+                }
+            }
         }
-    } catch { crypt.Broken { why } => why, _ => "it does not open" }
+    } catch {
+        crypt.Broken { why } => backup_fail(classify_broken_issue(why), path, why),
+        sql.Error.Busy => backup_fail(.Busy, path, "database is locked"),
+        sql.Error.Timeout => backup_fail(.Busy, path, "timed out waiting for database lock"),
+        e => backup_fail(.Corruption, path, "SQLite could not read the database (${std.text.show(e)})"),
+    }
     for more in ["-wal", "-shm"] { drop_file("$path$more") }
-    why
+    res
 }
+
+/// Reads all of the database at `path`, and says what is wrong with it.
+priv fn looked_over(path: str) -> str needs { std.sys.Fs } { verify_backup(path).message }
 
 priv fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
 
@@ -208,7 +366,7 @@ priv fn put_back(dir: str, from: str, by_hand: bool) -> str needs { std.sys.Fs, 
         std.sys.Fs.rename(new, db)?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
         ""
-    } catch { std.sys.IoError { kind, .. } => { drop_file(new); "The copy ${leaf(from)} could not be put back: ${kind.message()}" } }
+    } catch { std.sys.IoError { kind, path } => { drop_file(new); let diag = backup_fail(classify_io_issue(kind), if path.len() > 0 { path } else { from.clone() }, kind.message()).message; "The copy ${leaf(from)} could not be put back: $diag" } }
 }
 
 /// Copies what is in `from` into the file `to`, which is there.

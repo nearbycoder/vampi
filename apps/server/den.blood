@@ -18,7 +18,7 @@ priv struct Live { token: str, run: coven.Run }
 priv struct Pass { chat: str, agent: str, token: str }
 
 /// `rest` while only who pressed was told. `due` is when what changed by itself may go out again. `learning` while words are still being read into the search.
-priv struct Den { room: coven.Room, lines: Vec<Line> = [], due: u64 = 0, sent: u64 = 0, learn_due: u64 = 0, learning: bool = true, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], clocks: Vec<u64> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false, rest: bool = false,
+priv struct Den { room: coven.Room, lines: Vec<Line> = [], due: u64 = 0, sent: u64 = 0, learn_due: u64 = 0, learning: bool = true, runs: Vec<Live> = [], passes: Vec<Pass> = [], held: Vec<Held> = [], clocks: Vec<u64> = [], flights: u64 = 0, tools_rev: str = "", dirty: bool = false, rest: bool = false, flush_rounds: u64 = 0, flush_frames: u64 = 0,
     /// How fast things come, for each device, chat and feed.
     acts: coven.Pace, bytes: coven.Pace, calls: coven.Pace, hooks: coven.Pace, slow_said: i64 = 0,
     /// The server ends and starts again, with a copy in place of everything.
@@ -173,8 +173,8 @@ priv fn hand_out(h: Hall) needs { coven.Outbox } {
     for l in coven.Outbox.labors() { let _ = if l is .Try { .. } { h.trials.try_send(l.clone()) } else { h.programs.try_send(l.clone()) } }
 }
 
-/// Takes in what those threads computed.
-priv fn hear_labor(h: Hall) needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
+/// Takes in what those threads computed. `true` when anything arrived.
+priv fn hear_labor_into(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, http.SseHub, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken } {
     let any = false
     // What comes back may lead to more at once, so others get their turn in between.
     for _i in 0..8 {
@@ -184,7 +184,7 @@ priv fn hear_labor(h: Hall) needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engi
         coven.on_labored(move l, mut fx)?
         perform(fx, h)?
     }
-    if any { mark(h) }
+    any
 }
 
 /// The server looks here each time it was woken, and so also when [[laborer]] rang. It offers no worker of its own.
@@ -197,8 +197,11 @@ priv layer Bell(h: Hall, handle: http.ServerHandle): http.WorkerLane needs { sql
     fn try_submit(_reactor_id: u64, _conn: http.ConnId, _meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> { .Err((http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .None }, move req)) }
     fn drain_into(_reactor_id: u64, mut _out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
         try {
-            hear_labor(h)?
-            let rest = std.sync.Mutex.with(h.den) { mut d => d.rest }
+            let labor_dirty = hear_labor_into(h)?
+            let rest = std.sync.Mutex.with(h.den) { mut d =>
+                if labor_dirty { d.dirty = true }
+                d.rest
+            }
             if rest { send(h)? }
             // What an answer waits for goes on whenever nobody else needs this thread.
             if grow(h)? { handle.wake() }
@@ -223,21 +226,22 @@ priv struct Said { chat: str, text: str = "", thought: bool = false }
 priv fn flush(mut said: Said) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     if said.text.len() == 0 { return }
     if said.thought { coven.on_thought(said.chat, said.text)? } else { coven.on_text(said.chat, said.text)? }
-    said.text = ""
+    std.text.clear(mut said.text)
 }
 
 /// Stores what agents did since the last tick. `true` when there was anything.
+/// Exits immediately with zero allocations when no agent events are queued.
 priv fn hear(h: Hall) -> bool
     needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
-    let any = false
+    let first = match h.events.try_recv() { .Ok(x) => move x, .Err(_) => return false }
     let said: Vec<Said> = []
-    loop {
-        let (chat, event) = match h.events.try_recv() { .Ok(x) => move x, .Err(_) => break }
-        any = true
+    let next: Option<(str, harness.Event)> = .Some(move first)
+    while next is .Some(pair) {
+        let (chat, event) = move pair
         let at = said.len()
         for i in 0..said.len() { if said[i].chat == chat { at = i } }
-        if at == said.len() { said.push(Said { chat: chat.clone() }) }
+        if at == said.len() { said.push(Said { chat: chat.clone(), text: std.text.with_capacity(256) }) }
         let words: Option<(str, bool)> = match event { .Text { delta } => .Some((delta.clone(), false)), .Thinking { delta } => .Some((delta.clone(), true)), _ => .None }
         if words is .Some(w) {
             if said[at].thought != w.1 { flush(mut said[at])? }
@@ -265,9 +269,10 @@ priv fn hear(h: Hall) -> bool
                 .Failed { message } => end(chat, message, h)?,
             }
         }
+        next = match h.events.try_recv() { .Ok(x) => .Some(move x), .Err(_) => .None }
     }
     for s in mut said { flush(mut s)? }
-    any
+    true
 }
 
 /// The chats that have a turn under way.
@@ -281,22 +286,33 @@ priv fn agent_of(h: Hall, chat: str) -> str {
     }
 }
 
+priv fn take_run_agent(h: Hall, chat: str) -> str {
+    std.sync.Mutex.with(h.den) { mut d =>
+        let out = ""
+        for r in d.runs { if r.run.chat == chat { out = r.run.agent.clone() } }
+        d.runs.retain { r => r.run.chat != chat }
+        out
+    }
+}
+
 priv fn end(chat: str, trouble: str, h: Hall)
     needs { sql.Db, crypt.Crypt, coven.Shelf, coven.Engine, coven.Outbox, std.sys.Clock, std.sys.Random, std.sys.Fs } fails { crypt.Broken }
 {
-    let agent = agent_of(h, chat)
+    let agent = take_run_agent(h, chat)
     if agent.len() > 0 {
         if harness.wants_sign_in(trouble) { coven.on_signed_out(agent)? }
         send_chore(agent, "usage", "", h)
     }
-    std.sync.Mutex.with(h.den) { mut d => d.runs.retain { r => r.run.chat != chat } }
     let fx: Vec<coven.Effect> = []
     coven.on_end(chat, trouble, mut fx)?
     perform(fx, h)?
 }
 
 priv fn ping(h: Hall) needs { http.SseHub } {
-    let conns = std.sync.Mutex.with(h.den) { mut d => [ l.conn for l in d.lines ] }
+    let conns = std.sync.Mutex.with(h.den) { mut d =>
+        if d.lines.len() == 0 { [] } else { [l.conn for l in d.lines] }
+    }
+    if conns.len() == 0 { return }
     for c in conns { let _ = http.SseHub.push_to(c, http.SseFrame { event: "ping", data: "{}" }) }
 }
 
@@ -310,7 +326,7 @@ priv fn flow(h: Hall) -> bool needs { sql.Db, crypt.Crypt, coven.Shelf, coven.En
         coven.on_got(feed, got, h.zone, mut fx)?
     }
     if coven.tick(h.zone, mut fx)? { any = true }
-    perform(fx, h)?
+    if fx.len() > 0 { perform(fx, h)? }
     any
 }
 
@@ -319,29 +335,54 @@ priv layer Pulse(h: Hall): http.Ticker needs { sql.Db, crypt.Slate, crypt.Crypt,
     let beats: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
 
     fn on_tick(_now_ms: u64) -> http.TickAction {
+        let again = false
         try {
-            let clocks = std.sync.Mutex.with(h.den) { mut d => d.clocks.clone() }
-            for c in clocks { coven.wind(c) }
+            std.sync.Mutex.with(h.den) { mut d => for c in d.clocks { coven.wind(c) } }
             crypt.Slate.turn()
-            hear_labor(h)?
-            if hear(h)? { mark(h) }
-            if hear_chores(h)? { mark(h) }
-            if hear_bonds(h)? { mark(h) }
-            if hear_keeper(h)? { mark(h) }
+            let dirty = hear_labor_into(h)?
+            if hear(h)? { dirty = true }
+            if hear_chores(h)? { dirty = true }
+            if hear_bonds(h)? { dirty = true }
+            if hear_keeper(h)? { dirty = true }
             // Feeds and crons move on a scale of seconds, so they are looked at about once a second.
             let beat = beats.fetch_add(1, .Relaxed)
             if beat % (1000 / TICK_MS) == 0 {
-                if flow(h)? { mark(h) }
-                if coven.present(connected(h), h.zone, std.sync.Mutex.with(h.den) { mut d => d.room.shows_code() })? { mark(h) }
-                if (std.sync.Mutex.with(h.den) { mut d => d.room.needs_presence_prune(now_ms().to_i64()) }) { mark(h) }
+                if flow(h)? { dirty = true }
+                let now_i64 = now_ms().to_i64()
+                let (devices, shows_code, prune_presence) = std.sync.Mutex.with(h.den) { mut d =>
+                    (d.room.devices(), d.room.shows_code(), d.room.needs_presence_prune(now_i64))
+                }
+                if coven.present(devices, h.zone, shows_code)? { dirty = true }
+                if prune_presence { dirty = true }
                 dismiss_removed(h)?
             }
             if beat % (PING_MS / TICK_MS) == 0 { ping(h) }
             look_again(beat, h)
-            if is_due(h) { send(h)? }
-            learn(beat, h)?
-        } catch { crypt.Broken { why } => std.sys.Stdio.eprintln("vampi: the database failed: $why") }
-        let again = std.sync.Mutex.with(h.den) { mut d => d.again }
+            let now = now_ms()
+            let (due, can_learn, stop) = std.sync.Mutex.with(h.den) { mut d =>
+                if dirty { d.dirty = true }
+                let due = d.dirty && now >= d.due
+                let can_learn = !due && !d.dirty && now >= d.sent + QUIET_MS && now >= d.learn_due && (d.learning || beat % (1000 / TICK_MS) == 0)
+                (due, can_learn, d.again)
+            }
+            again = stop
+            if due {
+                send(h)?
+                again = std.sync.Mutex.with(h.den) { mut d => d.again }
+            } else if can_learn {
+                let more = coven.learn_ahead()?
+                let done = now_ms()
+                let elapsed = if done > now { done - now } else { 0 }
+                again = std.sync.Mutex.with(h.den) { mut d =>
+                    d.learning = more
+                    d.learn_due = done + elapsed * 4 + TICK_MS
+                    d.again
+                }
+            }
+        } catch { crypt.Broken { why } => {
+            std.sys.Stdio.eprintln("vampi: the database failed: $why")
+            again = std.sync.Mutex.with(h.den) { mut d => d.again }
+        } }
         if again { .Stop } else { .Continue }
     }
 }
