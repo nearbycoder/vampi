@@ -28,7 +28,8 @@ export default function QuickCapture() {
   const s = useStyle()
   const here = useRecord('session', 'this')
   const pages = useRecords('pages', { sort: 'order' }).filter(p => !p.hidden && !p.ships)
-  const chats = useRecords('chats', { sort: '-at_ms' }).filter(c => !c.archived)
+  const allChats = useRecords('chats', { sort: '-at_ms' })
+  const chats = allChats.filter(c => !c.archived)
   const asks = useRecords('asks', { where: { status: 'pending' }, sort: '-at_ms' })
 
   const [mode, setMode] = useState(app.params.mode || 'note')
@@ -37,6 +38,7 @@ export default function QuickCapture() {
   const [noteText, setNoteText] = useState('')
   const [askText, setAskText] = useState('')
   const [recent, setRecent] = useState([])
+  const [savedBanner, setSavedBanner] = useState(null)
 
   const activeTarget = target && pages.some(p => p.id === target) ? target : (pages[0]?.id ?? 'home')
   const targetPage = pages.find(p => p.id === activeTarget)
@@ -47,28 +49,34 @@ export default function QuickCapture() {
   // Target page's local notes collection so quick captures land directly inside the chosen page's data.
   const pageNotes = useRecords(`${activeTarget}/notes`)
 
-  useKey('mod+1', () => setMode('note'))
-  useKey('mod+2', () => setMode('ask'))
-  useKey('mod+3', () => setMode('glance'))
-
   const saveNote = () => {
     const text = noteText.trim()
     if (!text) return
     const firstLine = text.split('\n')[0].slice(0, 80)
+    const savedTitle = targetPage?.title ?? activeTarget
     pageNotes.add({ title: firstLine, text, page: activeTarget, at_ms: now(), source: 'quick-capture' })
-    setRecent([{ id: String(now()), text: firstLine, page: targetPage?.title ?? activeTarget, at_ms: now() }, ...recent.slice(0, 4)])
+    setRecent([{ id: String(now()), text: firstLine, page: savedTitle, pageId: activeTarget, at_ms: now() }, ...recent.slice(0, 4)])
+    setSavedBanner({ page: activeTarget, title: savedTitle, text: firstLine, at_ms: now() })
     setNoteText('')
-    app.notify(`Saved note to ${targetPage?.title ?? activeTarget}`)
+    app.notify(`Saved note to ${savedTitle}`)
   }
 
   const sendAsk = () => {
     const text = askText.trim()
     if (!text) return
-    const id = chats.add({ title: text.slice(0, 80), page: activeTarget, page_title: targetPage?.title ?? activeTarget, status: 'idle' })
+    const id = allChats.add({ title: text.slice(0, 80), page: activeTarget, page_title: targetPage?.title ?? activeTarget, status: 'idle' })
     app.ask(text, { chat: id, page: activeTarget, quiet: true })
     setAskText('')
     app.notify(`Asked agent: ${text.slice(0, 60)}`)
   }
+
+  useKey('mod+1', () => setMode('note'))
+  useKey('mod+2', () => setMode('ask'))
+  useKey('mod+3', () => setMode('glance'))
+  useKey('mod+enter', () => {
+    if (mode === 'note') saveNote()
+    else if (mode === 'ask') sendAsk()
+  })
 
   const paneW = Math.max(260, screen.width - 28)
 
@@ -89,12 +97,13 @@ export default function QuickCapture() {
 
       {/* Mode tabs: Note / Ask / Glance */}
       <Row w="fill" gap={4} pad={[8, 12, 4, 12]}>
-        {MODES.map(([id, icon, label]) => (
+        {MODES.map(([id, icon, label], i) => (
           <Row key={id} grow h={30} gap={6} justify="center" radius="control"
             bg={mode === id ? 'raised' : undefined} border={mode === id ? 'line' : undefined} borderW={mode === id ? s.line : 0}
             hover={mode === id ? undefined : { bg: 'raised/60' }} label={label} onPress={() => setMode(id)}>
             <Icon name={icon} size={14} color={mode === id ? 'text' : 'muted'} />
             <Text size="xs" weight={mode === id ? 600 : 400} color={mode === id ? 'text' : 'muted'}>{label}</Text>
+            {!screen.narrow && <Kbd plain>{`mod ${i + 1}`}</Kbd>}
           </Row>
         ))}
       </Row>
@@ -108,7 +117,10 @@ export default function QuickCapture() {
               placeholder={`Jot a quick note into ${targetPage?.title ?? 'Home'}…`}
               value={noteText} onChange={setNoteText} onEnter={saveNote} />
             <Row w="fill" gap={6} pad={[4, 8, 8, 12]}>
-              <Text size="xs" color="muted" grow lines={1}>Enter saves</Text>
+              <Row gap={4} grow>
+                <Kbd plain>mod enter</Kbd>
+                <Text size="xs" color="muted" lines={1}>saves</Text>
+              </Row>
               <Button size="sm" kind="quiet" off={!noteText.trim()} onPress={() => {
                 const t = noteText.trim()
                 if (!t) return
@@ -119,6 +131,17 @@ export default function QuickCapture() {
               <Button size="sm" kind="primary" iconEnd="arrow-up" off={!noteText.trim()} onPress={saveNote}>Save</Button>
             </Row>
           </Col>
+          {savedBanner && (
+            <Row w="fill" gap={8} pad={[8, 10]} radius="control" bg="good/15" border="good/40" borderW={s.line} enter="fade">
+              <Icon name="check" size={14} color="good" />
+              <Col grow gap={1}>
+                <Text size="xs" weight={600} lines={1}>{`Saved to ${savedBanner.title}`}</Text>
+                <Text size="xs" color="muted" lines={1}>{savedBanner.text}</Text>
+              </Col>
+              <Button size="sm" kind="primary" iconEnd="chevron-right" onPress={() => app.open(savedBanner.page)}>Open page</Button>
+              <Button size="sm" kind="quiet" icon="close" label="Dismiss confirmation" onPress={() => setSavedBanner(null)} />
+            </Row>
+          )}
           {asks.length > 0 && (
             <Col w="fill" gap={8} pad={10} bg="surface" border="warn/40" borderW={s.line} radius="card">
               <Text size="xs" weight={600} color="warn">Waiting for your answer</Text>
@@ -148,7 +171,10 @@ export default function QuickCapture() {
               placeholder={`Ask an agent about ${targetPage?.title ?? 'your workspace'}…`}
               value={askText} onChange={setAskText} onEnter={sendAsk} />
             <Row w="fill" gap={6} pad={[4, 8, 8, 12]}>
-              <Text size="xs" color="muted" grow lines={1}>Runs quietly in background</Text>
+              <Row gap={4} grow>
+                <Kbd plain>mod enter</Kbd>
+                <Text size="xs" color="muted" lines={1}>runs quietly</Text>
+              </Row>
               <Button size="sm" kind="primary" iconEnd="arrow-up" off={!askText.trim()} onPress={sendAsk}>Ask</Button>
             </Row>
           </Col>
@@ -216,4 +242,9 @@ export function PageChips({ pages, active, onPick, emptyLabel }) {
       </Row>
     </Scroll>
   )
+}
+
+export const states = {
+  ask: { params: { mode: 'ask' } },
+  glance: { params: { mode: 'glance' } },
 }

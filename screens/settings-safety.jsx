@@ -1,7 +1,7 @@
 // Safety: what agents and services may do, what always asks, whether changes go live, and what was allowed when.
 import { ago } from 'kit/words'
 import { AskAllow } from 'screens/run'
-import { VisualCompare } from 'screens/diff-view'
+import { PreviewCard, UnifiedCodeDiff } from 'screens/diff-view'
 import { useSettingsPlace, SettingsColumn, SettingGroup, SettingRow, SettingActs, SettingMore, ServiceMark, ModePick, count } from 'screens/settings-parts'
 
 export const page = { title: 'Safety', icon: 'shield', about: 'What may happen without asking you' }
@@ -109,12 +109,55 @@ export function ChangeRights({ drafts }) {
   )
 }
 
-export function DraftRow({ draft: d }) {
-  const rows = useRecords('drafts'), [open, setOpen] = useState(false)
-  const diffStats = d.diff && (d.diff.added > 0 || d.diff.removed > 0) ? ` (+${d.diff.added} / -${d.diff.removed})` : ''
+export function DraftDiffPanel({ draft: d }) {
+  const [vp, setVp] = useState('desktop')
+  const view = vp === 'phone' ? [390, 620] : [1050, 600]
+  const maxW = Math.min(screen.width - 64, 680)
+  const sideW = screen.narrow ? maxW : Math.max(240, Math.floor((maxW - 12) / 2))
   return (
-    <SettingRow icon="clock" title={`Draft of ${d.title}`} about={`${d.about}. ${d.who}, ${d.when}${diffStats}`} open={open} onPress={() => setOpen(!open)}>
-      {open && <VisualCompare beforePath={d.id} afterPath={d.id + '@draft'} beforeLabel="Live" afterLabel="Draft" diff={d.diff} />}
+    <Col w="fill" gap={12}>
+      <Row w="fill" gap={8} wrap>
+        <Text size="xs" weight={600} color="muted" grow>Live vs @draft preview</Text>
+        <Choice size="sm" value={vp} options={[
+          { value: 'desktop', label: 'Desktop', icon: 'monitor' },
+          { value: 'phone', label: 'Phone', icon: 'phone' },
+        ]} onChange={setVp} />
+      </Row>
+      {screen.narrow ? (
+        <Col w="fill" gap={12}>
+          <PreviewCard path={d.id} label="Live" w={sideW} view={view} />
+          <PreviewCard path={`${d.id}@draft`} label="Draft" tone="accent" w={sideW} view={view} />
+        </Col>
+      ) : (
+        <Grid cols={2} gap={12}>
+          <PreviewCard path={d.id} label="Live" w={sideW} view={view} />
+          <PreviewCard path={`${d.id}@draft`} label="Draft" tone="accent" w={sideW} view={view} />
+        </Grid>
+      )}
+      <UnifiedCodeDiff diff={d.diff} title={`${d.id} → ${d.id}@draft`} maxH={260} />
+    </Col>
+  )
+}
+
+export function DraftRow({ draft: d }) {
+  const s = useStyle(), rows = useRecords('drafts'), [open, setOpen] = useState(false)
+  const added = d.added ?? d.diff?.added ?? 0, removed = d.removed ?? d.diff?.removed ?? 0
+  return (
+    <SettingRow icon="clock" more={false} under open={open}
+      title={
+        <Row gap={6} wrap>
+          <Text weight={s.weights.label} lines={1}>{`Draft of ${d.title}`}</Text>
+          {added > 0 && <Badge tone="good">{`+${added}`}</Badge>}
+          {removed > 0 && <Badge tone="bad">{`-${removed}`}</Badge>}
+        </Row>
+      }
+      about={`${d.about}. ${d.who}, ${d.when}`}
+      end={
+        <Button size="sm" kind={open ? 'plain' : 'outline'} icon="columns" onPress={() => setOpen(!open)}>
+          {open ? 'Hide diff' : 'Review diff'}
+        </Button>
+      }>
+      {open && <DraftDiffPanel draft={d} />}
       <SettingActs>
         <Trusted do={{ publish: d.id }} kind="primary" />
         <Button icon="eye" onPress={() => app.open(d.id.split('/')[1], { draft: true })}>Look at it</Button>
@@ -150,11 +193,30 @@ export function RuleRow({ rule: r }) {
 }
 
 export function GrantLog({ grants }) {
-  const [sort, setSort] = useState('always'), [more, setMore] = useState(false)
-  const hits = grants.filter(g => sort === 'all' || (g.for === 'always' && g.on)), shown = more ? hits.slice(0, 200) : hits.slice(0, 6)
+  const [sort, setSort] = useState('always'), [find, setFind] = useState(''), [more, setMore] = useState(false)
+  const words = find.trim().toLowerCase()
+  const matches = g => !words || [g.words, g.service, g.from, g.device, g.when].filter(Boolean).join(' ').toLowerCase().includes(words)
+  const hits = grants.filter(g => (sort === 'all' || (g.for === 'always' && g.on)) && matches(g)), shown = more ? hits.slice(0, 200) : hits.slice(0, 6)
   return (
     <SettingGroup title="What you allowed" action={grants.length > 0 && <Choice size="sm" value={sort} options={[{ value: 'always', label: 'In force' }, { value: 'all', label: 'All' }]} onChange={v => { setSort(v); setMore(false) }} />}>
-      {!hits.length && <Empty icon="history" title={grants.length ? 'Nothing is allowed for good' : 'You have allowed nothing yet'}>Each answer you give is kept here with its time and device.</Empty>}
+      {grants.length > 0 && (
+        <Col w="fill" pad={[12, 16]}>
+          <Input icon="search" value={find} onChange={v => { setFind(v); setMore(false) }} placeholder="Filter permissions by service, action, or device"
+            end={find && <Button size="sm" kind="quiet" icon="close" label="Clear grant filter" onPress={() => setFind('')} />} />
+        </Col>
+      )}
+      {!hits.length && (
+        <Empty icon={words ? 'search' : 'history'}
+          title={words ? `No permissions match "${find.trim()}"` : grants.length ? 'Nothing is allowed for good' : 'You have allowed nothing yet'}
+          action={words ? (
+            <Row gap={8}>
+              <Button size="sm" kind="plain" onPress={() => setFind('')}>Clear search</Button>
+              {sort === 'always' && <Button size="sm" kind="quiet" onPress={() => setSort('all')}>Search all history</Button>}
+            </Row>
+          ) : undefined}>
+          {words ? 'Try another service, action, or device name.' : 'Each answer you give is kept here with its time and device.'}
+        </Empty>
+      )}
       {shown.map(g => <GrantRow key={g.id} grant={g} />)}
       {shown.length < hits.length && <SettingMore onPress={() => setMore(true)}>{`Show ${hits.length - shown.length} more`}</SettingMore>}
     </SettingGroup>
@@ -182,7 +244,24 @@ export const samples = {
   tools: [{ id: 'linear/create_issue', connection: 'linear', name: 'create_issue', writes: true, mode: 'auto' }],
   flows: [{ id: 'f1', from: 'linear', from_title: 'Linear', to: 'slack', to_title: 'Slack', mode: 'auto', since: '2 December', uses: 14 }, { id: 'f2', from: 'gmail', from_title: 'Gmail', to: 'linear', to_title: 'Linear', mode: 'ask', since: '', uses: 3 }],
   settings: [{ id: 'safety', pages: 'live', screens: 'draft', styles: 'live' }],
-  drafts: [{ id: 'screens/home', title: 'Home', who: 'Claude Code', when: '20 minutes ago', about: 'Shows the calendar above the pages' }],
+  drafts: [{
+    id: 'screens/home', title: 'Home', who: 'Claude Code', when: '20 minutes ago', about: 'Shows the calendar above the pages',
+    added: 2, removed: 1,
+    diff: {
+      added: 2, removed: 1, unchanged: 4,
+      text: '@@ -12,4 +12,5 @@\n export default function Home() {\n-  return <PageGrid pages={pages} />\n+  return <Col gap={16}>\n+    <CalendarStrip />\n+    <PageGrid pages={pages} />',
+      hunks: [{
+        old_start: 12, old_count: 4, new_start: 12, new_count: 5, header: '@@ -12,4 +12,5 @@',
+        lines: [
+          { kind: ' ', old_line: 12, new_line: 12, text: 'export default function Home() {' },
+          { kind: '-', old_line: 13, new_line: 0, text: '  return <PageGrid pages={pages} />' },
+          { kind: '+', old_line: 0, new_line: 13, text: '  return <Col gap={16}>' },
+          { kind: '+', old_line: 0, new_line: 14, text: '    <CalendarStrip />' },
+          { kind: ' ', old_line: 14, new_line: 15, text: '    <PageGrid pages={pages} />' },
+        ],
+      }],
+    },
+  }],
   rules: [{ id: 'people', title: 'Messages to other people', about: 'Mail, chat and comments, also from automations', icon: 'send', on: true }, { id: 'public', title: 'Making something public', about: 'Sharing a file, publishing a site', icon: 'globe', on: true }, ...FIXED('Spending or moving money', 'Deleting in a connected service', 'Installing, updating or removing an agent', 'Signing in, keys and codes', 'Pairing or removing a device', 'Putting an older version or a copy back')],
   grants: [
     G('g1', 'Create issue in Linear', 'Linear', 'check', 'Settings', 'Today at 09:12', 0.5), G('g2', 'Send data from Linear to Slack', 'Slack', 'arrow-right', 'Standup notes', '2 December', 500), G('g3', 'Run Morning brief on weekdays at 08:00', '', 'clock', 'Automations', '1 December', 530, { device: 'Pixel 9' }),
@@ -192,5 +271,5 @@ export const samples = {
 export const states = {
   'nothing connected or allowed': { records: { asks: [], connections: [], flows: [], drafts: [], grants: [], settings: [] } },
   'loosening three things': { press: ['Slack, change: Without asking', 'Gmail to Linear: Without asking', 'Messages to other people'] },
-  'live again, and the draft': { press: ['Go live at once', 'Draft of Home', 'All'], records: { settings: [{ id: 'safety', pages: 'draft', screens: 'draft', styles: 'live' }] } },
+  'live again, and the draft': { press: ['Go live at once', 'Review diff', 'All'], records: { settings: [{ id: 'safety', pages: 'draft', screens: 'draft', styles: 'live' }] } },
 }

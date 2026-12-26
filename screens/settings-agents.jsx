@@ -6,6 +6,7 @@ export const page = { title: 'Agents', icon: 'terminal', about: 'Install, sign i
 
 const TASKS = { install: 'Installing', update: 'Updating', sign_in: 'Signing in', sign_out: 'Signing out', models: 'Reading its models' }
 const later = (a, b) => a && b && a !== b
+export const isLocalAgent = a => Boolean(a?.local || a?.id === 'ollama' || a?.id === 'lmstudio' || /\b(ollama|lm\s*studio)\b/i.test(a?.name ?? ''))
 
 // What an agent needs from the person, in one word and one colour.
 export const agentState = a =>
@@ -23,7 +24,7 @@ export default function SettingsAgents({ place }) {
   const agents = useRecords('agents'), machine = useMachine(), here = agents.filter(a => a.status === 'ready')
   return (
     <SettingsColumn title="Agents" about={`They make the changes you ask for. Each is its maker's own program, runs on ${machine.name} and uses your account there.`}
-      actions={!screen.narrow && <AgentLook looking={machine.looking} />}>
+      actions={<AgentLook looking={machine.looking} />}>
       {agents.length > 0 && !here.length && <SettingNote tone="accent" icon="terminal" title="Install one to begin">One is enough, and you can add others later.</SettingNote>}
       <AgentList agents={agents} machine={machine} first={item} />
       {here.length > 0 && <NewChats agents={here} />}
@@ -34,7 +35,7 @@ export default function SettingsAgents({ place }) {
 }
 
 export function AgentLook({ looking }) {
-  return looking ? <SettingStatus busy>Looking</SettingStatus> : <Button size="sm" icon="refresh" onPress={() => app.do({ agent: '', task: 'look' })}>Check again</Button>
+  return looking ? <SettingStatus busy>Looking</SettingStatus> : <Button size="sm" icon="refresh" onPress={() => app.do({ agent: '', task: 'look' })}>Refresh agents</Button>
 }
 
 export function AgentList({ agents, machine, first = '' }) {
@@ -47,20 +48,20 @@ export function AgentList({ agents, machine, first = '' }) {
     </SettingGroup>
   )
   return (
-    <SettingGroup title={`On ${machine.name}`} action={screen.narrow && <AgentLook looking={machine.looking} />}>
+    <SettingGroup title={`On ${machine.name}`}>
       {agents.map(a => <AgentRow key={a.id} agent={a} open={open === a.id} onOpen={() => setOpen(open === a.id ? '' : a.id)} />)}
     </SettingGroup>
   )
 }
 
 export function AgentRow({ agent: a, open, onOpen }) {
-  const s = useStyle(), state = agentState(a), worst = [...(a.limits ?? [])].sort((x, y) => y.used - x.used)[0]
+  const s = useStyle(), state = agentState(a), local = isLocalAgent(a), worst = [...(a.limits ?? [])].sort((x, y) => y.used - x.used)[0]
   const shown = open || a.link || a.code || a.wants_code
   const line = state.is === 'busy' ? a.step : state.is === 'missing' ? a.about : state.is === 'limited' ? a.limited : state.is === 'update' ? `${a.latest} is out` : state.is === 'trouble' ? a.trouble : a.plan || a.about
   return (
     <SettingRow icon={<ServiceMark icon={a.icon} off={state.is === 'missing'} />} label={`${a.name}, ${state.words}`} onPress={onOpen} open={!!shown}
-      title={<Row gap={8}><Text weight={s.weights.label} lines={1}>{a.name}</Text>{a.version && <Text size="xs" color="muted" lines={1}>{a.version}</Text>}</Row>}
-      about={screen.narrow ? <Col gap={4}><SettingStatus tone={state.tone} busy={state.busy}>{state.words}</SettingStatus>{line && state.is !== 'ready' && <Text size="sm" color="muted">{line}</Text>}</Col> : line}
+      title={<Row gap={6} wrap><Text weight={s.weights.label} lines={1}>{a.name}</Text>{local && <Badge tone="good">Local</Badge>}{local && !screen.narrow && <Badge>No API key</Badge>}{a.version && <Text size="xs" color="muted" lines={1}>{a.version}</Text>}</Row>}
+      about={screen.narrow ? <Col gap={4}><Row gap={6} wrap><SettingStatus tone={state.tone} busy={state.busy}>{state.words}</SettingStatus>{local && <Text size="xs" color="muted" lines={1}>No API key</Text>}</Row>{line && state.is !== 'ready' && <Text size="sm" color="muted">{line}</Text>}</Col> : line}
       end={!screen.narrow && (state.is === 'ready' && worst ? <AgentUse limit={worst} /> : <SettingStatus tone={state.tone} busy={state.busy}>{state.words}</SettingStatus>)}>
       <AgentDetail agent={a} state={state} />
     </SettingRow>
@@ -87,6 +88,7 @@ export function AgentDetail({ agent: a, state }) {
       {later(a.latest, a.version) && <SettingActs><Trusted do={{ agent: a.id, task: 'update' }} kind="primary" /></SettingActs>}
       {a.limits?.length > 0 && <AgentLimits agent={a} />}
       <Col w="fill" gap={8}>
+        {isLocalAgent(a) && <SettingFact label="Runs">Locally on this machine · No API key required</SettingFact>}
         {a.plan && <SettingFact label="Plan">{a.plan}</SettingFact>}
         <SettingFact label="Version">{later(a.latest, a.version) ? `${a.version}, newest is ${a.latest}` : `${a.version}, up to date`}</SettingFact>
         <SettingFact label="Vampi's tools">{a.trusted ? 'Uses them without asking' : 'Asks before each of them'}</SettingFact>
@@ -273,8 +275,15 @@ export function FavouriteModels({ agents }) {
 
 const UNIT_OPTIONS = [{ value: '', label: 'Auto' }, { value: 'metric', label: 'Metric' }, { value: 'imperial', label: 'Imperial' }]
 const DENSITY_OPTIONS = [{ value: '', label: 'Auto' }, { value: 'compact', label: 'Compact' }, { value: 'comfortable', label: 'Comfortable' }, { value: 'spacious', label: 'Spacious' }]
+export const QUICK_RULES = [
+  { label: 'Metric units', fields: { units: 'metric' } },
+  { label: 'Compact density', fields: { density: 'compact' } },
+  { label: 'Always verify on phone' },
+  { label: 'Prefer dark themes' },
+]
 
 export function AgentMemory() {
+  const s = useStyle()
   const settings = useRecords('settings'), memories = useRecords('memory'), pages = useRecords('pages')
   const mem = settings.get('memory') ?? { units: '', density: '', visual: '', rules: [] }
   const rules = mem.rules ?? []
@@ -290,6 +299,11 @@ export function AgentMemory() {
     if (!clean || rules.includes(clean)) return
     putMem({ rules: [...rules, clean] })
     setNewRule('')
+  }
+  const togglePreset = preset => {
+    const on = rules.includes(preset.label)
+    const nextRules = on ? rules.filter(r => r !== preset.label) : [...rules, preset.label]
+    putMem({ ...(on ? {} : (preset.fields ?? {})), rules: nextRules })
   }
   const dropRule = idx => putMem({ rules: rules.filter((_, i) => i !== idx) })
 
@@ -320,7 +334,20 @@ export function AgentMemory() {
         </Col>
       </SettingRow>
       <SettingRow title="Global rules" about={rules.length ? `${rules.length} ${rules.length === 1 ? 'rule' : 'rules'} remembered` : 'Standing instructions for every page'} open>
-        <Col w="fill" gap={8}>
+        <Col w="fill" gap={10}>
+          <Row w="fill" gap={6} wrap>
+            {QUICK_RULES.map(p => {
+              const on = rules.includes(p.label)
+              return (
+                <Row key={p.label} w="hug" h={screen.narrow ? 34 : 26} gap={5} pad={[10, 0]} radius="pill"
+                  bg={on ? 'accent/15' : 'raised'} border={on ? 'accent/60' : 'line'} borderW={s.line}
+                  hover={{ border: on ? 'accent' : 'muted' }} label={p.label} onPress={() => togglePreset(p)}>
+                  <Icon name={on ? 'check' : 'plus'} size={12} color={on ? 'accent' : 'muted'} />
+                  <Text size="xs" weight={on ? 600 : 500} color={on ? 'text' : 'muted'} lines={1}>{p.label}</Text>
+                </Row>
+              )
+            })}
+          </Row>
           {rules.map((r, i) => (
             <Row key={r} w="fill" gap={8} align="center">
               <Text size="sm" grow>{r}</Text>
@@ -369,6 +396,8 @@ export const samples = {
     { id: 'codex', name: 'Codex', by: 'OpenAI', about: "OpenAI's coding agent", icon: 'codex', site: 'https://openai.com/codex', version: '0.91.0', latest: '0.94.0', status: 'ready', account: 'in', plan: 'ChatGPT Pro', limited: 'Your plan is used up until 14:20', limits: [{ name: '5 hours', used: 100, resets: '14:20' }, { name: 'Weekly', used: 71, resets: 'Friday 08:00' }] },
     { id: 'antigravity', name: 'Antigravity', by: 'Google', about: "Google's coding agent", icon: 'antigravity', site: 'https://antigravity.google', version: '1.12.3', latest: '1.12.3', status: 'ready', account: 'out', methods: [{ id: 'google', name: 'Google account', about: 'With your Google account, in the browser' }, { id: 'key', name: 'API key', about: 'With a Gemini API key, paid by use' }] },
     { id: 'opencode', name: 'OpenCode', by: 'OpenCode', about: 'Open source, works with many model makers', icon: 'opencode', site: 'https://opencode.ai', status: 'missing', how: 'curl -fsSL https://opencode.ai/install | bash' },
+    { id: 'ollama', name: 'Ollama', by: 'Ollama', about: 'Offline local models on your machine', icon: 'terminal', site: 'https://ollama.com', version: '0.6.2', latest: '0.6.2', status: 'ready', account: 'in', plan: 'Runs locally · Offline capable', model: 'qwen2.5-coder:14b', local: true },
+    { id: 'lmstudio', name: 'LM Studio', by: 'LM Studio', about: 'Local OpenAI-compatible model server', icon: 'terminal', site: 'https://lmstudio.ai', status: 'missing', how: 'Download LM Studio from https://lmstudio.ai and start the local server', local: true },
   ],
   settings: [
     { id: 'chat', agent: 'claude', model: 'opus', effort: 'high' },
@@ -387,6 +416,7 @@ export const samples = {
     { id: 'claude/haiku', agent: 'claude', model: 'haiku', name: 'Haiku 5.5', about: 'The fastest', levels: [] },
     { id: 'codex/', agent: 'codex', model: '', name: 'Its own choice', about: 'Whatever Codex uses by itself', levels: LEVELS('low', 'medium', 'high') },
     { id: 'codex/gpt-6-codex', agent: 'codex', model: 'gpt-6-codex', name: 'GPT-6 Codex', about: 'Made for code', star: true, levels: LEVELS('low', 'medium', 'high', 'xhigh') },
+    { id: 'ollama/qwen2.5-coder:14b', agent: 'ollama', model: 'qwen2.5-coder:14b', name: 'Qwen 2.5 Coder 14B', about: 'Local Ollama model · 14B Q4_K_M', levels: [] },
   ],
 }
 const one = (id, f) => samples.agents.map(a => a.id === id ? { ...a, ...f } : a)
