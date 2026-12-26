@@ -1,0 +1,195 @@
+namespace coven
+
+test "memoized import extraction caches by source_hash and invalidates on source change" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let src_a = "import { Alpha } from 'parts/alpha'\nimport { Beta } from \"parts/beta\"\nexport const page = { title: 'Demo' }\nexport default function Demo() { open('apps/timer'); return <Page /> }"
+        let src_b = "import { Alpha } from 'parts/alpha'\nimport { Gamma } from \"parts/gamma\"\nexport const page = { title: 'Demo' }\nexport default function Demo() { return <Page /> }"
+        assert hash_of(src_a) != hash_of(src_b)
+
+        assert import_cache_stats()? == (0, 0, 0)
+        let first = imports_of(src_a)?
+        assert first == ["parts/alpha", "parts/beta", "apps/timer"]
+        assert import_cache_stats()? == (0, 1, 1)
+
+        // Repeated calls on unchanged source hit the cache with zero new misses.
+        let second = imports_of(src_a)?
+        assert second == first
+        assert import_cache_stats()? == (1, 1, 1)
+
+        // `trial` uses the same source_hash cache and never re-scans unchanged JSX.
+        let _ = trial("pages/demo", src_a)?
+        let _ = trial("pages/demo", src_a)?
+        assert import_cache_stats()? == (3, 1, 1)
+
+        // Source change yields a new hash, misses once, extracts updated imports, then hits.
+        let updated = imports_of(src_b)?
+        assert updated == ["parts/alpha", "parts/gamma"]
+        assert import_cache_stats()? == (3, 2, 2)
+        assert imports_of(src_b)? == updated
+        assert import_cache_stats()? == (4, 2, 2)
+    }
+}
+
+test "import cache enforces bounded LRU capacity and evicts least-recently-used entry" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let s1 = "import { A } from 'parts/a'"
+        let s2 = "import { B } from 'parts/b'"
+        let s3 = "import { C } from 'parts/c'"
+        let s4 = "import { D } from 'parts/d'"
+
+        assert imports_of_hashed("h1", s1, 3)? == ["parts/a"]
+        assert imports_of_hashed("h2", s2, 3)? == ["parts/b"]
+        assert imports_of_hashed("h3", s3, 3)? == ["parts/c"]
+        assert import_cache_stats()? == (0, 3, 3)
+
+        // Touch h1 so h2 becomes the least-recently-used entry.
+        assert imports_of_hashed("h1", s1, 3)? == ["parts/a"]
+        assert import_cache_stats()? == (1, 3, 3)
+
+        // Inserting h4 evicts h2 while keeping h1, h3, h4 cached.
+        assert imports_of_hashed("h4", s4, 3)? == ["parts/d"]
+        assert import_cache_stats()? == (1, 4, 3)
+        assert imports_of_hashed("h1", s1, 3)? == ["parts/a"]
+        assert imports_of_hashed("h3", s3, 3)? == ["parts/c"]
+        assert imports_of_hashed("h4", s4, 3)? == ["parts/d"]
+        assert import_cache_stats()? == (4, 4, 3)
+
+        // h2 was evicted, so looking it up again is a miss and keeps size bounded at 3.
+        assert imports_of_hashed("h2", s2, 3)? == ["parts/b"]
+        assert import_cache_stats()? == (4, 5, 3)
+    }
+}
+
+test "import cache caps default LRU at 1024 entries" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        for i in 0..1040 {
+            let src = "import { X } from 'parts/m-$i'"
+            let got = imports_of(src)?
+            assert got.len() == 1 && got[0] == "parts/m-$i"
+        }
+        let (hits, misses, len) = import_cache_stats()?
+        assert hits == 0 && misses == 1040 && len == IMPORT_CACHE_CAP
+        // Most recent entry is still hot; oldest entry was evicted.
+        assert imports_of("import { X } from 'parts/m-1039'")? == ["parts/m-1039"]
+        let (hits2, misses2, len2) = import_cache_stats()?
+        assert hits2 == 1 && misses2 == 1040 && len2 == IMPORT_CACHE_CAP
+        assert imports_of("import { X } from 'parts/m-0'")? == ["parts/m-0"]
+        let (hits3, misses3, len3) = import_cache_stats()?
+        assert hits3 == 1 && misses3 == 1041 && len3 == IMPORT_CACHE_CAP
+    }
+}
+
+test "dependency closure and dependents handle chains, diamonds and cycles accurately" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let _ = save("parts/leaf", "export const Leaf = () => null", by("you"), "Leaf")?
+        let _ = save("parts/left", "import { Leaf } from 'parts/leaf'\nexport const Left = () => Leaf()", by("you"), "Left")?
+        let _ = save("parts/right", "import { Leaf } from 'parts/leaf'\nexport const Right = () => Leaf()", by("you"), "Right")?
+        let _ = save("parts/unused", "export const Unused = () => null", by("you"), "Unused")?
+        let _ = save("pages/diamond", "import { Left } from 'parts/left'\nimport { Right } from 'parts/right'\nexport const page = { title: 'Diamond' }\nexport default function Diamond() { return <Page /> }", by("you"), "Diamond")?
+        let _ = save("pages/plain", "export const page = { title: 'Plain' }\nexport default function Plain() { return <Page /> }", by("you"), "Plain")?
+
+        // Create two cyclic pairs directly in crypt (one reaching cyc-b, one isolated).
+        let cyc_a_meta = json(r#"{"imports":["parts/cyc-b"]}"#)
+        let cyc_b_meta = json(r#"{"imports":["parts/cyc-a"]}"#)
+        let iso_a_meta = json(r#"{"imports":["parts/iso-b"]}"#)
+        let iso_b_meta = json(r#"{"imports":["parts/iso-a"]}"#)
+        crypt.keep_source("h_cyca", "import { B } from 'parts/cyc-b'")?
+        crypt.keep_source("h_cycb", "import { A } from 'parts/cyc-a'")?
+        crypt.keep_source("h_isoa", "import { B } from 'parts/iso-b'")?
+        crypt.keep_source("h_isob", "import { A } from 'parts/iso-a'")?
+        crypt.put("parts", "cyc-a", crypt.merge(one("hash", text("h_cyca")), one("meta", cyc_a_meta)), by("you"))?
+        crypt.put("parts", "cyc-b", crypt.merge(one("hash", text("h_cycb")), one("meta", cyc_b_meta)), by("you"))?
+        crypt.put("parts", "iso-a", crypt.merge(one("hash", text("h_isoa")), one("meta", iso_a_meta)), by("you"))?
+        crypt.put("parts", "iso-b", crypt.merge(one("hash", text("h_isob")), one("meta", iso_b_meta)), by("you"))?
+        let _ = save("pages/uses-cyc", "import { A } from 'parts/cyc-a'\nexport const page = { title: 'Uses Cyc' }\nexport default function C() { return <Page /> }", by("you"), "Uses cyc")?
+        let _ = save("pages/uses-iso", "import { A } from 'parts/iso-a'\nexport const page = { title: 'Uses Iso' }\nexport default function I() { return <Page /> }", by("you"), "Uses iso")?
+
+        // Transitive diamond closure visits each module exactly once.
+        let closed = closure(["pages/diamond"])?
+        let paths = [m.path.clone() for m in closed]
+        assert paths.len() == 4
+        assert paths.contains("pages/diamond") && paths.contains("parts/left") && paths.contains("parts/right") && paths.contains("parts/leaf")
+
+        // Dependents find diamond transitively, ignore unrelated pages, and terminate cleanly on cycles.
+        let leaf_users = users_of("parts/leaf")?
+        assert leaf_users == ["pages/diamond"]
+        let cyc_users = users_of("parts/cyc-b")?
+        assert cyc_users == ["pages/uses-cyc"]
+        assert users_of("parts/unused")?.len() == 0
+    }
+}
+
+test "changed_modules, versions, pages and styles keep exact output after batching DB reads" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let fx: Vec<Effect> = []
+        tap(r#"[{"do":"keep","app":"apps/timer","instead":"board"}]"#, mut fx)?
+        let _ = save("pages/timer", "export const page = { title: 'Timer One', icon: 'clock' }\nexport default function Timer() { return <Page /> }", by("you"), "First edit")?
+        wait(1000)
+        let _ = save("pages/timer", "export const page = { title: 'Timer Two', icon: 'clock' }\nexport default function Timer() { return <Page>2</Page> }", by("you"), "Second edit")?
+        let _ = save("styles/amber", "export const style = { title: 'Amber', dark: false, accent: '#f59e0b' }", by("you"), "Warm style")?
+
+        let timer_mod = module("pages/timer")? ?? Mod { path: "", hash: "", meta: .Null, ours: false }
+        failed("pages/timer", json("{\"hash\":\"${timer_mod.hash}\",\"line\":2,\"why\":\"boom\"}"))?
+
+        // `versions` finds v2 (current), v1, and v0 (origin app) without extra scans.
+        let vs = versions("pages/timer")?
+        assert vs.len() == 3
+        assert veins.str_at(vs[0], "id") == "pages/timer@2" && veins.truthy(veins.at(vs[0], "now")) && veins.str_at(vs[0], "who") == "You"
+        assert veins.str_at(vs[1], "id") == "pages/timer@1" && !veins.truthy(veins.at(vs[1], "now"))
+        assert veins.str_at(vs[2], "id") == "pages/timer@0" && veins.str_at(vs[2], "who") == "Vampi" && veins.str_at(vs[2], "about") == "How it came"
+
+        // `changed_modules` returns accurate counts, titles, sorts, and ship flags.
+        let mods = changed_modules()?
+        let saw_timer = false
+        let saw_amber = false
+        for m in mods {
+            let id = veins.str_at(m, "id")
+            if id == "pages/timer" {
+                saw_timer = true
+                assert veins.str_at(m, "title") == "Timer Two" && int_at(m, "count") == 2 && veins.str_at(m, "sort") == "page" && !veins.truthy(veins.at(m, "ships"))
+            }
+            if id == "styles/amber" {
+                saw_amber = true
+                assert veins.str_at(m, "title") == "Amber" && int_at(m, "count") == 1 && veins.str_at(m, "sort") == "style"
+            }
+        }
+        assert saw_timer && saw_amber
+
+        // `pages` reflects batch-loaded fault and updated title.
+        let saw_fault = false
+        for p in pages()? {
+            if veins.str_at(p, "id") == "timer" {
+                assert veins.str_at(p, "title") == "Timer Two" && veins.str_at(p, "broken") == "boom, at line 2"
+                saw_fault = true
+            }
+        }
+        assert saw_fault
+
+        // `styles` marks shipped vs own styles and strips metadata keys.
+        let saw_night = false
+        let saw_own_amber = false
+        for s in styles()? {
+            let id = veins.str_at(s, "id")
+            if id == "night" {
+                saw_night = true
+                assert !veins.truthy(veins.at(s, "own")) && veins.str_at(s, "title") == "Night"
+            }
+            if id == "amber" {
+                saw_own_amber = true
+                assert veins.truthy(veins.at(s, "own")) && veins.str_at(s, "title") == "Amber" && veins.str_at(veins.at(s, "style"), "accent") == "#f59e0b"
+                assert !has(veins.at(s, "style"), "title") && !has(veins.at(s, "style"), "dark")
+            }
+        }
+        assert saw_night && saw_own_amber
+    }
+}

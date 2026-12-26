@@ -12,6 +12,122 @@ priv const SHIPPED: [str; 4] = ["home", "styles", "settings", "chat"]
 /// Kinds whose records are modules.
 priv const CODE: [str; 5] = ["kit", "styles", "screens", "parts", "pages"]
 priv const SOURCE_BYTES: u64 = 200_000
+priv const IMPORT_CACHE_META: str = "cache:imports"
+priv const IMPORT_CACHE_CAP: u64 = 1_024
+priv const LRU_NONE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+priv struct ImportNode {
+    key: str,
+    imports: Vec<str>,
+    prev: u64,
+    next: u64,
+}
+
+priv struct ImportCache {
+    index: Map<str, u64> = Map.new(),
+    nodes: Vec<ImportNode> = [],
+    free: Vec<u64> = [],
+    head: u64 = LRU_NONE,
+    tail: u64 = LRU_NONE,
+    hits: u64 = 0,
+    misses: u64 = 0,
+}
+
+priv fn ImportCache.touch(mut c: ImportCache, idx: u64) {
+    if idx == c.head { return }
+    let prev = c.nodes[idx].prev
+    let next = c.nodes[idx].next
+    if prev != LRU_NONE { c.nodes[prev].next = next }
+    if next != LRU_NONE { c.nodes[next].prev = prev } else { c.tail = prev }
+    c.nodes[idx].prev = LRU_NONE
+    c.nodes[idx].next = c.head
+    if c.head != LRU_NONE { c.nodes[c.head].prev = idx } else { c.tail = idx }
+    c.head = idx
+}
+
+priv fn ImportCache.get(mut c: ImportCache, key: str) -> Option<Vec<str>> {
+    let .Some(idx) = c.index.lookup(key) else { return .None }
+    c.touch(idx)
+    c.hits += 1
+    .Some(c.nodes[idx].imports.clone())
+}
+
+priv fn ImportCache.put(mut c: ImportCache, key: str, imports: Vec<str>, cap: u64) {
+    if c.index.lookup(key) is .Some(idx) {
+        c.nodes[idx].imports = imports.clone()
+        c.touch(idx)
+        return
+    }
+    if cap == 0 {
+        c.misses += 1
+        return
+    }
+    while c.index.len() >= cap && c.tail != LRU_NONE {
+        let ev = c.tail
+        let ev_key = c.nodes[ev].key.clone()
+        let prev = c.nodes[ev].prev
+        let _ = c.index.remove(ev_key)
+        c.tail = prev
+        if prev != LRU_NONE { c.nodes[prev].next = LRU_NONE } else { c.head = LRU_NONE }
+        c.nodes[ev] = ImportNode { key: "", imports: [], prev: LRU_NONE, next: LRU_NONE }
+        c.free.push(ev)
+    }
+    let node = ImportNode { key: key.clone(), imports: imports.clone(), prev: LRU_NONE, next: c.head }
+    let slot: u64 = if c.free.len() > 0 {
+        let s = (try c.free.pop()).ok() ?? c.nodes.len()
+        c.nodes[s] = move node
+        s
+    } else {
+        c.nodes.push(move node)
+        c.nodes.len() - 1
+    }
+    if c.head != LRU_NONE { c.nodes[c.head].prev = slot } else { c.tail = slot }
+    c.head = slot
+    c.index.insert(key.clone(), slot)
+    c.misses += 1
+}
+
+/// Extracted module paths referenced in `source`, memoized by `source_hash` in a bounded `std.hot` LRU.
+priv fn imports_of_hashed(source_hash: str, source: str, cap: u64 = IMPORT_CACHE_CAP) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } {
+    let raw_h = crypt.meta(IMPORT_CACHE_META)? ?? ""
+    let h = std.num.parse_u64(raw_h) ?? 0u64
+    if h != 0u64 {
+        match std.hot.try_box_claim<ImportCache>(h) {
+            .Claimed { value } => {
+                let cache = move value
+                if cache.get(source_hash) is .Some(hit) {
+                    std.hot.box_put<ImportCache>(h, move cache)
+                    return hit
+                }
+                let found = paths_in(source)
+                cache.put(source_hash, found, cap)
+                std.hot.box_put<ImportCache>(h, move cache)
+                return found
+            }
+            .Busy => return paths_in(source),
+            .Invalid => {}
+        }
+    }
+    let found = paths_in(source)
+    let fresh = ImportCache {}
+    fresh.put(source_hash, found, cap)
+    if std.hot.try_box_new_shared<ImportCache>(move fresh) is .Ok(new_h) {
+        crypt.set_meta(IMPORT_CACHE_META, "$new_h")?
+    }
+    found
+}
+
+/// Extracted module paths referenced in `source`, memoized by `hash_of(source)`.
+priv fn imports_of(source: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } {
+    imports_of_hashed(hash_of(source), source)?
+}
+
+/// Returns `(hits, misses, len)` for the `source_hash` import cache (for tests).
+priv fn import_cache_stats() -> (u64, u64, u64) needs { crypt.Crypt } fails { crypt.Broken } {
+    let h = std.num.parse_u64(crypt.meta(IMPORT_CACHE_META)? ?? "") ?? 0u64
+    if h == 0u64 { return (0, 0, 0) }
+    std.hot.try_with_box<ImportCache, (u64, u64, u64)>(h) { c => (c.hits, c.misses, c.index.len()) } ?? (0, 0, 0)
+}
 
 priv fn is_code(kind: str) -> bool { CODE.any({ k => k == kind }) }
 
@@ -39,6 +155,16 @@ priv fn shipped(path: str) -> Option<Mod> needs { Shelf } {
     match Shelf.item(path) { .Some(it) => .Some(Mod { path: path.clone(), hash: it.hash.clone(), meta: std.json.Value.parse(it.meta) ?? .Null, ours: false }), .None => .None }
 }
 
+priv fn module_from_record(path: str, r: std.json.Value) -> Option<Mod> needs { Shelf } {
+    let hash = veins.str_at(r, "hash")
+    if hash.len() > 0 { return .Some(Mod { path: path.clone(), hash, meta: veins.at(r, "meta"), ours: true }) }
+    let app = veins.str_at(r, "app")
+    if app.len() > 0 {
+        return match shipped(app) { .Some(m) => .Some(Mod { path: path.clone(), ..m }), .None => .None }
+    }
+    shipped(path)
+}
+
 /// The module at `path`, which may end in `@12` for its version 12, `@draft` for the change that waits, or `@variant:<set>:<slot>`.
 pub fn module(path: str) -> Option<Mod> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     if (try path.find("@")).ok() is .Some(at) {
@@ -51,12 +177,16 @@ pub fn module(path: str) -> Option<Mod> needs { crypt.Crypt, Shelf } fails { cry
     }
     let (kind, id) = split_path(path)
     if is_code(kind) && crypt.get(kind, id)? is .Some(r) {
-        if veins.str_at(r, "hash").len() > 0 { return .Some(Mod { path: path.clone(), hash: veins.str_at(r, "hash"), meta: veins.at(r, "meta"), ours: true }) }
-        if veins.str_at(r, "app").len() > 0 {
-            return match shipped(veins.str_at(r, "app")) { .Some(m) => .Some(Mod { path: path.clone(), ..m }), .None => .None }
-        }
+        return module_from_record(path, r)
     }
     shipped(path)
+}
+
+priv fn module_cached(path: str, mut cache: Map<str, Option<Mod>>) -> Option<Mod> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if cache.lookup(path) is .Some(found) { return found }
+    let loaded = module(path)?
+    cache.insert(path.clone(), loaded.clone())
+    loaded
 }
 
 pub fn source_of(m: Mod) -> Option<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
@@ -79,7 +209,9 @@ priv fn closure_and(roots: Vec<str>, mut missing: Vec<str>) -> Vec<Mod> needs { 
         let path = (try next.pop()).ok() ?? break
         if !seen.insert(path.clone()) { continue }
         let m = match module(path)? { .Some(m) => m, .None => { missing.push(path); continue } }
-        for i in words_in(veins.at(m.meta, "imports")) { next.push(i.clone()) }
+        for i in words_in(veins.at(m.meta, "imports")) {
+            if !seen.contains(i) { next.push(i.clone()) }
+        }
         out.push(m)
     }
     out
@@ -87,8 +219,15 @@ priv fn closure_and(roots: Vec<str>, mut missing: Vec<str>) -> Vec<Mod> needs { 
 
 /// Every part of the kit, and what everything needs.
 pub fn basis() -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let out = [it.path.clone() for it in Shelf.under("kit/")]
-    for r in crypt.all("kit")? { let path = "kit/${veins.str_at(r, "id")}"; if !out.contains(path) { out.push(path) } }
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for it in Shelf.under("kit/") {
+        if seen.insert(it.path.clone()) { out.push(it.path.clone()) }
+    }
+    for r in crypt.all("kit")? {
+        let path = "kit/${veins.str_at(r, "id")}"
+        if seen.insert(path.clone()) { out.push(path) }
+    }
     out.push("styles/night")
     out.push("screens/shell")
     for id in SHIPPED { out.push("screens/$id") }
@@ -124,26 +263,87 @@ priv const MAIN: [str; 4] = ["screens/home", "screens/styles", "screens/settings
 /// How many pages a change of a part is tried with. Those opened last come first.
 priv const USERS: u64 = 6
 
+/// Whether `root` transitively imports `target`, caching module lookups and negative reachability across roots.
+priv fn reaches_target(root: str, target: str, mut mod_cache: Map<str, Option<Mod>>, mut no_reach: Set<str>) -> bool needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    if no_reach.contains(root) { return false }
+    let seen: Set<str> = Set.new()
+    let next: Vec<str> = [root.clone()]
+    while next.len() > 0 {
+        let cur = (try next.pop()).ok() ?? break
+        if no_reach.contains(cur) || !seen.insert(cur.clone()) { continue }
+        let .Some(m) = module_cached(cur, mut mod_cache)? else { continue }
+        if m.path == target { return true }
+        for imp in words_in(veins.at(m.meta, "imports")) {
+            if imp == target {
+                if module_cached(imp, mut mod_cache)? is .Some(_) { return true }
+                continue
+            }
+            if !seen.contains(imp) && !no_reach.contains(imp) { next.push(imp.clone()) }
+        }
+    }
+    no_reach.append(move seen)
+    false
+}
+
 /// The pages and screens that `path` is tried with when it changes: those that take something from it, directly or through others.
 priv fn users_of(path: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let kind = split_path(path).0
     if kind == "pages" { return [] }
+    if kind == "styles" { return [m.clone() for m in MAIN] }
     let opened: Vec<(i64, str)> = []
     for o in crypt.all("opens")? { opened.push((0 - int_at(o, "at_ms"), veins.str_at(o, "id"))) }
     opened.sort()
-    let roots: Vec<str> = if kind == "styles" || kind == "kit" { [m.clone() for m in MAIN] } else { [] }
-    if kind == "styles" { return roots }
-    for o in opened { let p = path_of(o.1)?; if !roots.contains(p) { roots.push(p) } }
+    let page_recs = crypt.all("pages")?
+    let screen_recs = crypt.all("screens")?
+    let mod_cache: Map<str, Option<Mod>> = Map.new()
+    let page_ids: Set<str> = Set.new()
+    let screen_ids: Set<str> = Set.new()
+    for p in page_recs {
+        let id = veins.str_at(p, "id")
+        page_ids.insert(id.clone())
+        let full = "pages/$id"
+        mod_cache.insert(full.clone(), module_from_record(full, p))
+    }
+    for s in screen_recs {
+        let id = veins.str_at(s, "id")
+        screen_ids.insert(id.clone())
+        let full = "screens/$id"
+        mod_cache.insert(full.clone(), module_from_record(full, s))
+    }
+    let root_seen: Set<str> = Set.new()
+    let roots: Vec<str> = []
+    if kind == "kit" {
+        for m in MAIN {
+            if root_seen.insert(m.clone()) { roots.push(m.clone()) }
+        }
+    }
+    for o in opened {
+        let oid = o.1
+        let p = if oid.contains("/") { oid.clone() }
+            else if page_ids.contains(oid) { "pages/$oid" }
+            else if Shelf.item("screens/$oid") is .Some(_) || screen_ids.contains(oid) { "screens/$oid" }
+            else if Shelf.item("apps/$oid") is .Some(_) { "apps/$oid" }
+            else { "pages/$oid" }
+        if root_seen.insert(p.clone()) { roots.push(p) }
+    }
     if kind != "kit" {
-        for p in crypt.all("pages")? { let page = "pages/${veins.str_at(p, "id")}"; if !roots.contains(page) { roots.push(page) } }
-        for id in SHIPPED { let page = "screens/$id"; if !roots.contains(page) { roots.push(page) } }
+        for p in page_recs {
+            let page = "pages/${veins.str_at(p, "id")}"
+            if root_seen.insert(page.clone()) { roots.push(page) }
+        }
+        for id in SHIPPED {
+            let page = "screens/$id"
+            if root_seen.insert(page.clone()) { roots.push(page) }
+        }
     }
     let out: Vec<str> = []
+    let no_reach: Set<str> = Set.new()
     for r in roots {
         if out.len() >= USERS { break }
-        if r == path || module(r)? is .None { continue }
+        if r == path { continue }
+        let .Some(_) = module_cached(r, mut mod_cache)? else { continue }
         // Every page can use the whole kit without importing it.
-        if kind == "kit" || closure([r.clone()])?.any({ m => m.path == path }) { out.push(r.clone()) }
+        if kind == "kit" || reaches_target(r, path, mut mod_cache, mut no_reach)? { out.push(r.clone()) }
     }
     out
 }
@@ -152,13 +352,25 @@ priv fn users_of(path: str) -> Vec<str> needs { crypt.Crypt, Shelf } fails { cry
 pub fn trial(path: str, source: str) -> Trial needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let pages = users_of(path)?
     let style = style_now()?
-    let roots = paths_in(source)
-    for p in basis()? { if p.starts_with("kit/") || p == "styles/night" { roots.push(p.clone()) } }
+    let roots = imports_of(source)?
+    for it in Shelf.under("kit/") { roots.push(it.path.clone()) }
+    for r in crypt.all("kit")? { roots.push("kit/${veins.str_at(r, "id")}") }
+    roots.push("styles/night")
     roots.push("styles/$style")
     for p in pages { roots.push(p.clone()) }
     let modules: Vec<Piece> = []
-    for m in closure(roots)? { if m.path != path && source_of(m)? is .Some(s) { modules.push(Piece { path: m.path.clone(), hash: m.hash.clone(), source: s }) } }
-    let old = match module(path)? { .Some(m) => source_of(m)? ?? "", .None => "" }
+    let old_mod: Option<Mod> = .None
+    for m in closure(roots)? {
+        if m.path == path {
+            old_mod = .Some(m.clone())
+        } else if source_of(m)? is .Some(s) {
+            modules.push(Piece { path: m.path.clone(), hash: m.hash.clone(), source: s })
+        }
+    }
+    let old = match old_mod {
+        .Some(m) => source_of(m)? ?? "",
+        .None => match module(path)? { .Some(m) => source_of(m)? ?? "", .None => "" },
+    }
     Trial { path: path.clone(), source: source.clone(), modules, pages, old, style }
 }
 
@@ -208,7 +420,6 @@ priv fn put_live(path: str, hash: str, meta: std.json.Value, source: str, who: c
     let (more, less) = lines_between(old, source)
     let n = count_of(path)? + 1
     crypt.set_meta("n:$path", "$n")?
-    let had = crypt.get(kind, id)? ?? empty()
     let o = std.json.object()
     o.push("hash", text(hash))
     o.push("meta", meta)
@@ -220,7 +431,6 @@ priv fn put_live(path: str, hash: str, meta: std.json.Value, source: str, who: c
         // A name the person gave stays, unless this very change is about the name.
         for f in ["title", "icon"] { if veins.str_at(m.meta, f) != veins.str_at(meta, f) { o.push(f, .Null) } }
     } else if kind == "pages" { o.push("order", num(last_place()? + 1)) }
-    let _ = had
     crypt.patch(kind, id, o.finish(), who)?
     n
 }
@@ -277,17 +487,30 @@ priv fn publish(path: str) needs { crypt.Crypt, Shelf, Engine, std.sys.Clock } f
 }
 
 priv fn drafts() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let out: Vec<std.json.Value> = []
-    for d in crypt.all("drafts")? {
+    let all = crypt.all("drafts")?
+    if all.len() == 0 { return [] }
+    let offset = (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32()
+    let who_cache: Map<str, str> = Map.new()
+    let out: Vec<std.json.Value> = Vec.with_capacity(all.len())
+    for d in all {
         let path = veins.str_at(d, "id").replace(":", "/")
         let live_src = match module(path)? { .Some(m) => source_of(m)? ?? "", .None => "" }
         let draft_src = crypt.source(veins.str_at(d, "hash"))? ?? ""
         let u = unified_diff(live_src, draft_src, 3)
+        let author = veins.str_at(d, "who")
+        let who_label = match who_cache.lookup(author) {
+            .Some(w) => w,
+            .None => {
+                let w = who_words(author)?
+                who_cache.insert(author.clone(), w.clone())
+                w
+            }
+        }
         let o = std.json.object()
         o.push("id", text(path))
         o.push("title", text(title_at(path)?))
-        o.push("who", text(who_words(veins.str_at(d, "who"))?))
-        o.push("when", text(local(int_at(d, "at_ms"))?))
+        o.push("who", text(who_label))
+        o.push("when", text(veins.moment(int_at(d, "at_ms"), offset)))
         o.push("at_ms", veins.at(d, "at_ms"))
         o.push("about", veins.at(d, "asked"))
         o.push("added", std.json.Value.from_u64(u.added))
@@ -360,12 +583,16 @@ priv fn delete_page(id: str) needs { crypt.Crypt, std.sys.Clock } fails { crypt.
     drop_draft("pages/$id")?
 }
 
-/// Why the source `hash` of `path` cannot be drawn, if a device said so.
-priv fn fault_of(path: str, hash: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
-    let f = std.json.Value.parse(crypt.meta("fault:$path")? ?? "") ?? return ""
+priv fn fault_from_raw(raw: str, hash: str) -> str {
+    let f = std.json.Value.parse(raw) ?? return ""
     if veins.str_at(f, "hash") != hash { return "" }
     let line = int_at(f, "line")
     "${veins.str_at(f, "why")}${if line > 0 { ", at line $line" } else { "" }}"
+}
+
+/// Why the source `hash` of `path` cannot be drawn, if a device said so.
+priv fn fault_of(path: str, hash: str) -> str needs { crypt.Crypt } fails { crypt.Broken } {
+    fault_from_raw(crypt.meta("fault:$path")? ?? "", hash)
 }
 
 /// A device could not run a module.
@@ -380,10 +607,21 @@ priv fn failed(path: str, a: std.json.Value) needs { crypt.Crypt, Shelf } fails 
     touched("pages")
 }
 
+priv fn title_from_record(path: str, id: str, r: std.json.Value) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let top = veins.str_at(r, "title")
+    if top.len() > 0 { return top }
+    let said = match module_from_record(path, r) { .Some(m) => veins.str_at(m.meta, "title"), .None => crypt.meta("gone:$path")? ?? "" }
+    if said.len() > 0 { said } else { sentence(spaced(id)) }
+}
+
 /// What a person calls the module at `path`.
 priv fn title_at(path: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let (kind, id) = split_path(path)
-    if is_code(kind) && crypt.get(kind, id)? is .Some(r) && veins.str_at(r, "title").len() > 0 { return veins.str_at(r, "title") }
+    if !path.contains("@") && is_code(kind) {
+        if crypt.get(kind, id)? is .Some(r) { return title_from_record(path, id, r)? }
+        let said = match shipped(path) { .Some(m) => veins.str_at(m.meta, "title"), .None => crypt.meta("gone:$path")? ?? "" }
+        return if said.len() > 0 { said } else { sentence(spaced(id)) }
+    }
     let said = match module(path)? { .Some(m) => veins.str_at(m.meta, "title"), .None => crypt.meta("gone:$path")? ?? "" }
     if said.len() > 0 { said } else { sentence(spaced(id)) }
 }
@@ -392,17 +630,28 @@ priv fn title_at(path: str) -> str needs { crypt.Crypt, Shelf } fails { crypt.Br
 priv fn pages() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let opened: Map<str, i64> = Map.new()
     for o in crypt.all("opens")? { opened.insert(veins.str_at(o, "id"), int_at(o, "at_ms")) }
-    let out: Vec<std.json.Value> = []
+    let faults: Map<str, str> = Map.new()
+    for kv in crypt.metas("fault:")? { faults.insert(kv.0.clone(), kv.1.clone()) }
+    let screen_recs: Map<str, std.json.Value> = Map.new()
+    for s in crypt.all("screens")? { screen_recs.insert(veins.str_at(s, "id"), s.clone()) }
+    let page_recs = crypt.all("pages")?
+    let out: Vec<std.json.Value> = Vec.with_capacity(SHIPPED.len() + page_recs.len())
     let place: i64 = -4
     for id in SHIPPED {
-        if module("screens/$id")? is .Some(m) { out.push(page_row(id, m, empty(), opened.lookup(id) ?? 0, place)?) }
+        let sp = "screens/$id"
+        let sm = match screen_recs.lookup(id) {
+            .Some(r) => module_from_record(sp, r),
+            .None => shipped(sp),
+        }
+        if sm is .Some(m) { out.push(page_row(id, m, empty(), opened.lookup(id) ?? 0, place, faults.lookup(m.path) ?? "")?) }
         place += 1
     }
-    for p in crypt.all("pages")? {
+    for p in page_recs {
         let id = veins.str_at(p, "id")
+        let pp = "pages/$id"
         // An app that is gone leaves the page without code, which its row says.
-        let m = module("pages/$id")? ?? Mod { path: "pages/$id", hash: "", meta: empty(), ours: false }
-        out.push(page_row(id, m, p, opened.lookup(id) ?? 0, int_at(p, "order"))?)
+        let m = module_from_record(pp, p) ?? Mod { path: pp, hash: "", meta: empty(), ours: false }
+        out.push(page_row(id, m, p, opened.lookup(id) ?? 0, int_at(p, "order"), faults.lookup(m.path) ?? "")?)
     }
     out
 }
@@ -412,7 +661,7 @@ priv fn first_of(a: std.json.Value, b: std.json.Value, f: str, or: str) -> str {
     if veins.str_at(a, f).len() > 0 { veins.str_at(a, f) } else if veins.str_at(b, f).len() > 0 { veins.str_at(b, f) } else { or.clone() }
 }
 
-priv fn page_row(id: str, m: Mod, p: std.json.Value, opened: i64, order: i64) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+priv fn page_row(id: str, m: Mod, p: std.json.Value, opened: i64, order: i64, fault_raw: str) -> std.json.Value needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let own = m.path.starts_with("pages/")
     let o = std.json.object()
     o.push("id", text(id))
@@ -427,27 +676,52 @@ priv fn page_row(id: str, m: Mod, p: std.json.Value, opened: i64, order: i64) ->
     if opened > 0 { o.push("opened_ms", num(opened)) }
     if own { for v in crypt.versions("pages", id, 1)? { o.push("changed_ms", num(v.at_ms)) } }
     if veins.str_at(p, "app").len() > 0 { o.push("app", veins.at(p, "app")) }
-    let broken = if m.hash.len() == 0 { "The app it was made from is no longer here" } else { fault_of(m.path, m.hash)? }
+    let broken = if m.hash.len() == 0 { "The app it was made from is no longer here" } else if fault_raw.len() > 0 { fault_from_raw(fault_raw, m.hash) } else { "" }
     if broken.len() > 0 { o.push("broken", text(broken)) }
     o.finish()
 }
 
 /// The kind `styles`.
 priv fn styles() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
-    let ids = [split_path(it.path).1.clone() for it in Shelf.under("styles/")]
-    for r in crypt.all("styles")? { if !ids.contains(veins.str_at(r, "id")) { ids.push(veins.str_at(r, "id")) } }
-    let out: Vec<std.json.Value> = []
+    let shelf_ids: Set<str> = Set.new()
+    let ids: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for it in Shelf.under("styles/") {
+        let id = split_path(it.path).1
+        shelf_ids.insert(id.clone())
+        if seen.insert(id.clone()) { ids.push(id) }
+    }
+    let stored: Map<str, std.json.Value> = Map.new()
+    for r in crypt.all("styles")? {
+        let id = veins.str_at(r, "id")
+        stored.insert(id.clone(), r.clone())
+        if seen.insert(id.clone()) { ids.push(id) }
+    }
+    let strip_mask = std.json.Value.parse(r#"{"title":null,"about":null,"dark":null,"imports":null,"parts":null}"#) ?? .Null
+    let out: Vec<std.json.Value> = Vec.with_capacity(ids.len())
     for id in ids {
-        let m = module("styles/$id")? ?? continue
+        let path = "styles/$id"
+        let rec = stored.lookup(id)
+        let m = match rec {
+            .Some(r) => module_from_record(path, r),
+            .None => shipped(path),
+        } ?? continue
+        let title = match rec {
+            .Some(r) => first_of(r, m.meta, "title", sentence(spaced(id))),
+            .None => {
+                let s = veins.str_at(m.meta, "title")
+                if s.len() > 0 { s } else { sentence(spaced(id)) }
+            }
+        }
         let o = std.json.object()
         o.push("id", text(id))
         o.push("hash", text(m.hash))
-        o.push("title", text(title_at("styles/$id")?))
+        o.push("title", text(title))
         for f in ["about", "dark"] { o.push(f, veins.at(m.meta, f)) }
         // What it sets, without what is told beside it.
-        o.push("style", crypt.merge(if has(m.meta, "style") { veins.at(m.meta, "style") } else { m.meta.clone() }, std.json.Value.parse(r#"{"title":null,"about":null,"dark":null,"imports":null,"parts":null}"#) ?? .Null))
+        o.push("style", crypt.merge(if has(m.meta, "style") { veins.at(m.meta, "style") } else { m.meta.clone() }, strip_mask))
         o.push("parts", list_of(listed(veins.at(m.meta, "parts"))))
-        if Shelf.item("styles/$id") is .None { o.push("own", flag(true)) }
+        if !shelf_ids.contains(id) { o.push("own", flag(true)) }
         out.push(o.finish())
     }
     out
@@ -477,27 +751,57 @@ priv fn version_of(path: str, n: i64) -> Option<Mod> needs { crypt.Crypt, Shelf 
 priv fn versions(path: str) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
     let (kind, id) = split_path(path)
     let now = match module(path)? { .Some(m) => m.hash.clone(), .None => "" }
+    let history = crypt.versions(kind, id, 200)?
+    let offset = (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32()
+    let who_cache: Map<str, str> = Map.new()
     let out: Vec<std.json.Value> = []
     let current = false
-    for v in crypt.versions(kind, id, 200)? {
-        if out.len() >= 30 { break }
-        let was = std.json.Value.parse(v.before ?? "") ?? .Null
+    let origin_app = ""
+    for v in history {
         let r = std.json.Value.parse(v.after ?? "") ?? continue
+        if origin_app.len() == 0 {
+            let app = veins.str_at(r, "app")
+            if app.len() > 0 { origin_app = app }
+        }
+        if out.len() >= 30 {
+            if origin_app.len() > 0 { break }
+            continue
+        }
+        let hash = veins.str_at(r, "hash")
+        if hash.len() == 0 { continue }
+        let was = std.json.Value.parse(v.before ?? "") ?? .Null
         // Moving or naming a page is a change, and no version of its code.
-        if veins.str_at(r, "hash").len() == 0 || veins.str_at(r, "hash") == veins.str_at(was, "hash") { continue }
+        if hash == veins.str_at(was, "hash") { continue }
+        let who_label = match who_cache.lookup(v.author) {
+            .Some(w) => w,
+            .None => {
+                let w = who_words(v.author)?
+                who_cache.insert(v.author.clone(), w.clone())
+                w
+            }
+        }
         let o = std.json.object()
         o.push("id", text("$path@${int_at(r, "n")}"))
         o.push("of", text(path))
         o.push("n", veins.at(r, "n"))
-        o.push("who", text(who_words(v.author)?))
-        o.push("when", text(local(v.at_ms)?))
+        o.push("who", text(who_label))
+        o.push("when", text(veins.moment(v.at_ms, offset)))
         o.push("at_ms", num(v.at_ms))
         o.push("about", veins.at(r, "asked"))
         for f in ["more", "less"] { o.push(f, veins.at(r, f)) }
-        if !current && veins.str_at(r, "hash") == now { o.push("now", flag(true)); current = true }
+        if !current && hash == now { o.push("now", flag(true)); current = true }
         out.push(o.finish())
     }
-    if version_of(path, 0)? is .Some(first) {
+    let first: Option<Mod> = if shipped(path) is .Some(m) {
+        .Some(m)
+    } else if origin_app.len() > 0 {
+        shipped(origin_app)
+    } else if history.len() >= 200 {
+        version_of(path, 0)?
+    } else {
+        .None
+    }
+    if first is .Some(orig) {
         let o = std.json.object()
         o.push("id", text("$path@0"))
         o.push("of", text(path))
@@ -506,7 +810,7 @@ priv fn versions(path: str) -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } 
         o.push("when", text(""))
         o.push("about", text("How it came"))
         for f in ["more", "less"] { o.push(f, num(0)) }
-        if !current && first.hash == now { o.push("now", flag(true)) }
+        if !current && orig.hash == now { o.push("now", flag(true)) }
         out.push(o.finish())
     }
     out
@@ -534,20 +838,25 @@ priv fn restore(path: str, n: i64) needs { crypt.Crypt, Shelf, Engine, std.sys.C
 
 /// The kind `modules`: what was changed here, and what of it is gone.
 priv fn changed_modules() -> Vec<std.json.Value> needs { crypt.Crypt, Shelf } fails { crypt.Broken } {
+    let counts: Map<str, i64> = Map.new()
+    for kv in crypt.metas("n:")? { counts.insert(kv.0.clone(), std.num.parse_i64(kv.1) ?? 0) }
+    let offset = (std.num.parse_i64(crypt.meta("offset")? ?? "0") ?? 0).to_i32()
     let out: Vec<std.json.Value> = []
     for kind in CODE {
         for r in crypt.all(kind)? {
             let id = veins.str_at(r, "id")
             let path = "$kind/$id"
-            let ships = Shelf.item(path) is .Some(_)
+            let shelf = Shelf.item(path)
+            let ships = shelf is .Some(_)
+            let differs = match shelf { .Some(it) => it.hash != veins.str_at(r, "hash"), .None => false }
             let o = std.json.object()
             o.push("id", text(path))
-            o.push("title", text(title_at(path)?))
+            o.push("title", text(title_from_record(path, id, r)?))
             o.push("sort", text(sort_of(kind)))
             o.push("ships", flag(ships))
-            o.push("differs", flag(ships && Shelf.item(path) is .Some(it) && it.hash != veins.str_at(r, "hash")))
-            o.push("count", num(count_of(path)?))
-            for v in crypt.versions(kind, id, 1)? { o.push("when", text(local(v.at_ms)?)); o.push("at_ms", num(v.at_ms)) }
+            o.push("differs", flag(differs))
+            o.push("count", num(counts.lookup(path) ?? 0))
+            for v in crypt.versions(kind, id, 1)? { o.push("when", text(veins.moment(v.at_ms, offset))); o.push("at_ms", num(v.at_ms)) }
             out.push(o.finish())
         }
     }

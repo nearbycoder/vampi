@@ -469,3 +469,146 @@ test "pages, agents and automations cannot reach integrations" {
         assert count == 2 && veins.str_at(tools[0], "id") == "linear/list_issues" && veins.str_at(tools[1], "title") == "Create issue"
     }
 }
+
+test "cached catalog parses once and supports O(1) lookup by service id with full parity" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        assert bond_catalog_cache_parses()? == 0
+
+        let entries = catalog_entries()?
+        assert entries.len() > 40
+        assert bond_catalog_cache_parses()? == 1
+
+        // Every catalog entry matches O(1) `catalog_item` and legacy `from_catalog` identically.
+        for c in entries {
+            let id = veins.str_at(c, "id")
+            let .Some(got) = catalog_item(id)? else { assert false; return }
+            let .Some(legacy) = from_catalog(id) else { assert false; return }
+            assert got.encode() == legacy.encode()
+        }
+        assert catalog_item("does-not-exist")? is .None
+        assert catalog_item("")? is .None
+        assert bond_catalog_cache_parses()? == 1
+
+        // Adding, scrubbing, building doors, pasting, and listing connections reuse the single cached parse.
+        let _ = press_bond(r#"[{"connection":"linear","task":"add"}]"#)?
+        let _ = give_key("linear", "Authorization", SECRET)?
+        assert scrub("linear", "oops $SECRET")? == "oops •••"
+        let _ = door_of(bond_now("linear")?)?
+        assert paste_in("https://mcp.sentry.dev/mcp")?.0 == ""
+        assert connections()?.len() == 2
+        assert bond_catalog_cache_parses()? == 1
+    }
+}
+
+test "multi-integration tools_of_all and connections preserve exact parity at scale" {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5000)
+        open()?
+        let _ = press_bond(r#"[{"connection":"linear","task":"add"}]"#)?
+        let _ = press_bond(r#"[{"connection":"github","task":"add"}]"#, "{\"Authorization\":\"$SECRET\"}")?
+        let _ = press_bond(r#"[{"connection":"","task":"add","fields":{"title":"Notes","url":"","command":"npx -y notes-mcp --fast"}}]"#)?
+
+        let fx: Vec<Effect> = []
+        let lin_tools: Vec<bond.Tool> = [
+            bond.Tool { name: "list_issues", about: "Lists issues", input: empty(), writes: false },
+            bond.Tool { name: "search_issues", about: "Searches issues", input: empty(), writes: false },
+            bond.Tool { name: "create_issue", about: "Creates an issue", input: empty(), writes: true },
+        ]
+        on_reply(.Opened { id: "linear", name: "Linear", tools: lin_tools }, mut fx)?
+        let _ = press_bond(r#"[{"put":"tools","id":"linear/search_issues","fields":{"mode":"off"}}]"#)?
+
+        // Register 120 tools on GitHub (60 reads, 60 writes), including a secret in one description.
+        let gh_tools = [
+            bond.Tool {
+                name: "gh_tool_$i",
+                about: if i == 0 { "Uses $SECRET safely" } else { "GitHub tool $i" },
+                input: empty(),
+                writes: i >= 60,
+            }
+            for i in 0..120
+        ]
+        on_reply(.Opened { id: "github", name: "GitHub", tools: gh_tools }, mut fx)?
+
+        let note_tools: Vec<bond.Tool> = [
+            bond.Tool { name: "read_note", about: "Reads a note", input: empty(), writes: false },
+            bond.Tool { name: "write_note", about: "Writes a note", input: empty(), writes: true },
+        ]
+        on_reply(.Opened { id: "notes", name: "Notes", tools: note_tools }, mut fx)?
+        let _ = press_bond(r#"[{"connection":"notes","task":"mode","all":"writes","mode":"auto"}]"#)?
+
+        // Populate usage metadata for a subset of connections and tools.
+        crypt.set_meta("used:linear", "Today")?
+        crypt.set_meta("used:linear/list_issues", r#"{"when":"Today","n":4}"#)?
+        crypt.set_meta("used:github/gh_tool_5", r#"{"when":"Yesterday","n":12}"#)?
+
+        // Verify `connections()` fields across all three integrations.
+        let conns = connections()?
+        assert conns.len() == 3
+        let (saw_lin, saw_gh, saw_notes) = (false, false, false)
+        for c in conns {
+            let id = veins.str_at(c, "id")
+            if id == "linear" {
+                saw_lin = true
+                assert int_at(c, "tools") == 3 && veins.str_at(c, "via") == "http"
+                assert veins.str_at(c, "reads") == "mixed" && veins.str_at(c, "writes") == "ask"
+                assert veins.truthy(veins.at(c, "sign_in")) && veins.str_at(c, "used") == "Today"
+            } else if id == "github" {
+                saw_gh = true
+                assert int_at(c, "tools") == 120 && veins.str_at(c, "via") == "http"
+                assert veins.str_at(c, "reads") == "auto" && veins.str_at(c, "writes") == "ask"
+                assert !veins.truthy(veins.at(c, "sign_in")) && veins.str_at(c, "used") == ""
+            } else if id == "notes" {
+                saw_notes = true
+                assert int_at(c, "tools") == 2 && veins.str_at(c, "via") == "program"
+                assert veins.str_at(c, "command") == "npx -y notes-mcp --fast"
+                assert veins.str_at(c, "reads") == "auto" && veins.str_at(c, "writes") == "auto"
+            }
+        }
+        assert saw_lin && saw_gh && saw_notes
+
+        // Verify `tools_of_all()` contains all 125 tools with exact metadata, titles, and scrubbed descriptions.
+        let all = tools_of_all()?
+        assert all.len() == 125
+        let (saw_lin_list, saw_lin_search, saw_gh_0, saw_gh_5, saw_note_write) = (false, false, false, false, false)
+        for t in all {
+            let tid = veins.str_at(t, "id")
+            if tid == "linear/list_issues" {
+                saw_lin_list = true
+                assert veins.str_at(t, "connection") == "linear" && veins.str_at(t, "title") == "List issues"
+                assert veins.str_at(t, "used") == "Today" && int_at(t, "uses") == 4 && veins.str_at(t, "mode") == "auto"
+            } else if tid == "linear/search_issues" {
+                saw_lin_search = true
+                assert veins.str_at(t, "mode") == "off" && int_at(t, "uses") == 0
+            } else if tid == "github/gh_tool_0" {
+                saw_gh_0 = true
+                assert veins.str_at(t, "about") == "Uses ••• safely" && !veins.str_at(t, "about").contains(SECRET)
+            } else if tid == "github/gh_tool_5" {
+                saw_gh_5 = true
+                assert veins.str_at(t, "connection") == "github" && veins.str_at(t, "used") == "Yesterday" && int_at(t, "uses") == 12
+            } else if tid == "notes/write_note" {
+                saw_note_write = true
+                assert veins.str_at(t, "mode") == "auto" && veins.truthy(veins.at(t, "writes"))
+            }
+        }
+        assert saw_lin_list && saw_lin_search && saw_gh_0 && saw_gh_5 && saw_note_write
+
+        // Bulk mode update on all 60 GitHub writes + reconnect upgrading a read tool to a write tool resets its auto mode.
+        assert press_bond(r#"[{"connection":"github","task":"mode","all":"writes","mode":"auto"}]"#)?.0 == ""
+        let gh_re = [
+            bond.Tool {
+                name: "gh_tool_$i",
+                about: "GitHub tool $i",
+                input: empty(),
+                writes: i == 0 || i >= 60,
+            }
+            for i in 0..120
+        ]
+        on_reply(.Opened { id: "github", name: "GitHub", tools: gh_re }, mut fx)?
+        let updated_tools = listed(veins.at(bond_now("github")?, "tools"))
+        assert veins.str_at(updated_tools[0], "mode") == "ask"
+        assert veins.str_at(updated_tools[60], "mode") == "auto"
+        assert bond_catalog_cache_parses()? == 1
+    }
+}
