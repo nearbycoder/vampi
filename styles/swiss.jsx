@@ -2,6 +2,7 @@
 import { ChatState, PageTitle } from 'screens/shell'
 import { SettingsBack } from 'screens/settings-parts'
 import { Picture } from 'screens/pictures'
+import { titleSize } from 'kit/layout'
 import { ago } from 'kit/words'
 
 export const style = {
@@ -19,20 +20,24 @@ const big = () => (screen.narrow ? 42 : screen.width < 900 ? 52 : 64)
 export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, off, wide, label, children, ...rest }) {
   const s = useStyle(), high = { sm: s.control.h - 8, md: s.control.h, lg: s.control.h + 12 }[size], words = children !== undefined && children !== null
   const skin = off ? { bg: 'raised', color: 'muted' } : { primary: { bg: 'accent', color: 'onAccent', hover: { bg: 'text' } }, plain: { bg: 'text', color: 'bg', hover: { bg: 'accent' } }, outline: { bg: 'raised', color: 'text', hover: { bg: 'text', color: 'bg' } }, quiet: { color: 'text', hover: { color: 'accent' } }, danger: { bg: 'raised', color: 'bad', hover: { bg: 'bad', color: 'onAccent' } } }[kind]
-  return <Row h={screen.narrow ? Math.max(high, 42) : high} minW={words ? undefined : high} pad={[words ? (kind === 'quiet' ? 6 : size === 'sm' ? 11 : s.control.pad) : 0, 0]} gap={14} justify={words ? 'start' : 'center'} w={wide ? 'fill' : 'hug'} label={label} onPress={off ? undefined : onPress} {...skin} {...rest}>{icon && !words && <Icon name={icon} size={17} stroke={2} />}{words && <Text size={size === 'lg' ? 'md' : 'sm'} weight={700} lines={1}>{children}</Text>}{iconEnd && <Icon name={iconEnd} size={15} stroke={2.2} />}</Row>
+  const labelSize = size === 'lg' ? 'md' : size === 'sm' && screen.narrow ? Math.min(s.sizes.xs, 12) : 'sm'
+  return <Row h={screen.narrow ? Math.max(high, 42) : high} minW={words ? undefined : high} pad={[words ? (kind === 'quiet' ? 4 : size === 'sm' ? (screen.narrow ? 9 : 11) : s.control.pad) : 0, 0]} gap={size === 'sm' ? 6 : 10} justify={words ? 'start' : 'center'} w={wide ? 'fill' : 'hug'} label={label} onPress={off ? undefined : onPress} {...skin} {...rest}>{icon && !words && <Icon name={icon} size={17} stroke={2} />}{words && <Text size={labelSize} weight={700} lines={1}>{children}</Text>}{iconEnd && <Icon name={iconEnd} size={15} stroke={2.2} />}</Row>
 }
 export function Input({ icon, label, wide = true, w, grow, end, h, ...rest }) {
-  const s = useStyle()
-  return <Row w={w ?? (wide && !grow ? 'fill' : undefined)} grow={grow} minH={h ?? (screen.narrow ? s.control.touch : 38)} gap={10} pad={[0, rest.lines ? 8 : 0]} border="text" borderW={2} borders="b"><Entry grow label={label ?? rest.placeholder} {...rest} />{end ?? (icon && <Icon name={icon} size={16} stroke={2.2} />)}</Row>
+  const s = useStyle(), long = screen.narrow && (rest.placeholder ?? '').length > 22
+  return <Row w={w ?? (wide && !grow ? 'fill' : undefined)} grow={grow} minH={h ?? (screen.narrow ? s.control.touch : 38)} gap={10} pad={[0, rest.lines ? 8 : 0]} border="text" borderW={2} borders="b"><Entry grow size={rest.size ?? (long ? Math.min(s.sizes.xs, 12) : undefined)} label={label ?? rest.placeholder} {...rest} />{end ?? (icon && <Icon name={icon} size={16} stroke={2.2} />)}</Row>
 }
 export function Card({ children, onPress, hover, ...rest }) { return <Col w="fill" gap={8} pad={[14, 0, 18, 0]} border="text" borderW={2} borders="t" onPress={onPress} hover={onPress ? hover ?? { border: 'accent' } : hover} {...rest}>{children}</Col> }
 export function Check({ checked, onChange, children, label, round, off, ...rest }) { return <Row gap={14} minH={screen.narrow ? 42 : 28} opacity={off ? 0.6 : 1} label={label ?? (typeof children === 'string' ? children : 'Tick')} onPress={off ? undefined : () => onChange?.(!checked)} {...rest}><Col w={18} h={18} bg={checked ? 'accent' : undefined} border={checked ? 'accent' : 'text'} borderW={2} />{children !== undefined && (typeof children === 'string' ? <Text weight={checked ? 400 : 700} color={checked ? 'muted' : 'text'}>{children}</Text> : children)}</Row> }
 export function Switch({ checked, onChange, children, label, off }) { return <Row gap={14} minH={screen.narrow ? 42 : 28} opacity={off ? 0.6 : 1} label={label ?? (typeof children === 'string' ? children : 'Switch')} onPress={off ? undefined : () => onChange?.(!checked)}><Stack w={52} h={22} bg={checked ? 'accent' : 'raised'} border={checked ? 'accent' : 'text'} borderW={2}><Col x={checked ? 26 : 0} y={0} w={22} h={18} bg={checked ? 'bg' : 'text'} motion="smooth" /></Stack>{typeof children === 'string' ? <Text>{children}</Text> : children}</Row> }
 const optionOf = o => (o !== null && typeof o === 'object' ? o : { value: o, label: String(o) })
-export function Choice({ value, options, onChange, wide }) { return <Row w={wide ? 'fill' : 'hug'} h={screen.narrow ? 44 : 32} gap={16}>{options.map(optionOf).map(o => { const on = o.value === value; return <Col key={o.value} grow={wide} h="fill" justify="center" gap={3} label={o.label} onPress={() => onChange?.(o.value)}><Text size="sm" weight={700} lines={1} color={on ? 'accent' : 'text'}>{o.label}</Text><Col w="fill" h={3} bg={on ? 'accent' : 'line/0'} /></Col> })}</Row> }
+export function Choice({ value, options, onChange, wide }) {
+  const s = useStyle(), opts = options.map(optionOf), tight = screen.narrow && (opts.length > 2 || s.sizes.sm > 15)
+  return <Row w={wide ? 'fill' : 'hug'} h={screen.narrow ? 44 : 32} gap={screen.narrow ? (opts.length > 2 ? 10 : 12) : 16}>{opts.map(o => { const on = o.value === value; return <Col key={o.value} grow={wide} h="fill" justify="center" gap={3} label={o.label} onPress={() => onChange?.(o.value)}><Text size={tight ? 'xs' : 'sm'} weight={700} lines={1} color={on ? 'accent' : 'text'}>{o.label}</Text><Col w="fill" h={3} bg={on ? 'accent' : 'line/0'} /></Col> })}</Row>
+}
 export function Tabs({ value, options, onChange }) { return <Row w="fill" gap={28} align="end" wrap>{options.map(optionOf).map(o => <Text key={o.value} size={30} weight={700} leading={1.1} color={o.value === value ? 'text' : '#767676'} hover={{ color: 'accent' }} label={o.label} onPress={() => onChange?.(o.value)}>{o.label}</Text>)}</Row> }
 export function Progress({ value = 0, color = 'accent', h = 6 }) { return <Draw w="fill" h={Math.max(6, h)}>{({ w }) => <><Rect x={0} y={Math.max(6, h) - 1} w={w} h={1} fill="text" /><Rect x={0} y={0} w={w * Math.max(0, Math.min(1, value))} h={Math.max(6, h)} fill={color} /></>}</Draw> }
-export function Badge({ tone, children, color, icon, ...rest }) { const ink = color ?? { good: 'good', warn: 'warn', bad: 'bad', accent: 'accent' }[tone] ?? 'text'; return <Row w="hug" h={20} gap={6} {...rest}><Col w={8} h={8} bg={ink} /><Text size="xs" weight={700} color={ink} lines={1}>{children}</Text></Row> }
+export function Badge({ tone, children, color, icon, ...rest }) { const ink = color ?? { good: 'good', warn: 'warn', bad: 'bad', accent: 'accent' }[tone] ?? 'text'; return <Row w="hug" h={20} gap={5} {...rest}><Col w={6} h={6} bg={ink} /><Text size="xs" weight={700} color={ink} lines={1}>{children}</Text></Row> }
 export function Divider({ color = 'line', vertical, ...rest }) { return vertical ? <Col w={1} h="fill" bg={color} {...rest} /> : <Col w="fill" h={1} bg={color} {...rest} /> }
 export function Page({ title, about, actions, children, maxW = 1180, pad, gap = 32, ...rest }) {
   return <Col w="fill" pad={pad ?? (screen.narrow ? [16, 18] : [32, 26])} {...rest}><Col w="fill" maxW={maxW} gap={gap}>{(title || actions) && <Col w="fill" gap={12}>{title && <Text size={big()} weight={700} leading={0.95} track={-2}>{title}</Text>}<Row w="fill" gap={12} wrap={screen.narrow}>{<Col grow minW={140}>{about && <Text size={17}>{about}</Text>}</Col>}{actions && <Row gap={8}>{actions}</Row>}</Row></Col>}{children}</Col></Col>
@@ -43,14 +48,33 @@ export function ListRow({ icon, title, about, end, onPress, on, ...rest }) { ret
 // ---- settings: the heading in the left column, what it heads in the right
 
 export function SettingsColumn({ title, about, mark, actions, back, onBack, children }) {
-  return <Col w="fill" pad={screen.narrow ? [20, 16, 48, 16] : [26, 32, 72, 32]}><Col w="fill" maxW={960} gap={40}><Col w="fill" gap={14}>{back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}<Row w="fill" gap={16} align="end">{mark}<Text grow size={big()} weight={700} leading={0.95} track={-2}>{title}</Text>{actions && <Row gap={4}>{actions}</Row>}</Row>{typeof about === 'string' ? <Text size={up(17)} maxW={600}>{about}</Text> : about}</Col>{children}</Col></Col>
+  const s = useStyle()
+  return <Col w="fill" pad={screen.narrow ? [20, 16, 48, 16] : [26, 28, 72, 28]}><Col w="fill" maxW={1040} gap={40}><Col w="fill" gap={14}>{back && <SettingsBack onPress={onBack}>{back}</SettingsBack>}<Row w="fill" gap={16} align="end" wrap={screen.narrow}>{mark}<Text grow size={screen.narrow ? Math.min(42, titleSize(s, title, mark ? 56 : 0)) : big()} weight={700} leading={0.95} track={-2}>{title}</Text>{actions && <Row gap={4} wrap={screen.narrow}>{actions}</Row>}</Row>{typeof about === 'string' ? <Text size={up(17)} maxW={600}>{about}</Text> : about}</Col>{children}</Col></Col>
 }
 export function SettingGroup({ title, about, action, children, plain }) {
-  const rows = [children].flat(9).filter(x => x !== null && x !== undefined && x !== false && x !== true && x !== ''), split = screen.width > 860
+  const rows = [children].flat(9).filter(x => x !== null && x !== undefined && x !== false && x !== true && x !== ''), split = screen.width >= 960
   if (!rows.length) return null
-  const head = (title || action) && <Col w={split ? 200 : 'fill'} gap={6} align="start"><Text size={up(17)} weight={700}>{title}</Text>{about && <Text size="sm" color="muted">{about}</Text>}{action}</Col>
+  const head = (title || action) && <Col w={split ? 176 : 'fill'} gap={6} align="start"><Text size={up(17)} weight={700}>{title}</Text>{about && <Text size="sm" color="muted">{about}</Text>}{action}</Col>
   const body = <Col grow={split} w={split ? undefined : 'fill'} gap={0}>{plain ? children : rows.map((r, i) => <Col key={r.props?.key ?? i} w="fill" border={i ? 'line/25' : undefined} borders="t">{r}</Col>)}</Col>
-  return <Col w="fill" gap={14}><Rule h={2} />{split ? <Row w="fill" gap={32} align="start">{head}{body}</Row> : <>{head}{body}</>}</Col>
+  return <Col w="fill" gap={14}><Rule h={2} />{split ? <Row w="fill" gap={24} align="start">{head}{body}</Row> : <>{head}{body}</>}</Col>
+}
+export function SettingRow({ icon, title, about, end, under, onPress, open, children, label, more = !!onPress, tone }) {
+  const s = useStyle(), tall = Math.round(s.control.h * 0.34), low = under && screen.narrow
+  return (
+    <Col w="fill">
+      <Row w="fill" gap={12} pad={[0, tall]} minH={s.control.h + tall} onPress={onPress} hover={onPress ? { bg: 'raised/60' } : undefined} label={onPress ? label ?? (typeof title === 'string' ? title : undefined) : undefined}>
+        {typeof icon === 'string' ? <Icon name={icon} size={18} color="muted" /> : icon}
+        <Col grow gap={2}>
+          {typeof title === 'string' ? <Text weight={s.weights.label}>{title}</Text> : title}
+          {about && (typeof about === 'string' ? <Text size="sm" color={tone ?? 'muted'}>{about}</Text> : about)}
+          {low && end && <Col w="fill" pad={[8, 0, 2, 0]}>{end}</Col>}
+        </Col>
+        {!low && (typeof end === 'string' ? <Text size="sm" color="muted" align="end" maxW={280}>{end}</Text> : end)}
+        {more && <Icon name={open === undefined ? 'chevron-right' : open ? 'chevron-up' : 'chevron-down'} size={15} color="muted" />}
+      </Row>
+      {open && children && <Col w="fill" gap={14} pad={[4, 0, 16, 0]} enter="fade">{children}</Col>}
+    </Col>
+  )
 }
 
 // ---- the frame's parts: words, set flush left
@@ -74,6 +98,7 @@ export function AskBox({ words, onChange, onSend }) {
 }
 export function HomeSection({ title, action, children, gap = 12 }) { return <Col w="fill" gap={gap}><Rule h={2} /><Row w="fill"><Text size="lg" weight={700} grow>{title}</Text>{action}</Row>{children}</Col> }
 export function RecentPages({ pages, w }) {
+  if (!pages.length) return null
   const phone = screen.narrow, [first, ...rest] = pages, half = phone ? w : Math.floor(w * 0.52)
   // The last one large, the others as a numbered list beside it.
   return <HomeSection title="Pages"><Row w="fill" gap={24} align="start" wrap={phone}><Col w={half} gap={10} label={`Open ${first.title}`} onPress={() => app.open(first.id)}><Picture of={first} w={half} view={[960, 700]} /><Text size={30} weight={700} leading={1} hover={{ color: 'accent' }}>{first.title}</Text></Col><Col w={phone ? 'fill' : undefined} grow={!phone} gap={0}>{rest.slice(0, 7).map((p, i) => <Row key={p.id} w="fill" h={46} gap={14} border={i ? 'line/25' : undefined} borders="t" label={`Open ${p.title}`} onPress={() => app.open(p.id)}><Text size="md" color="accent" weight={700} w={22}>{i + 2}</Text><Text weight={700} grow lines={1} hover={{ color: 'accent' }}>{p.title}</Text><Text size="xs" color="muted">{ago(p.opened_ms)}</Text></Row>)}</Col></Row></HomeSection>
