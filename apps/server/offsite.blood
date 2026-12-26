@@ -215,3 +215,52 @@ pub fn offsite_verify_restore(encrypted_path: str, work_dir: str, master_key: [u
     if db_err.len() > 0 { return "Restored database failed integrity check: $db_err" }
     ""
 }
+
+/// Summary of cleaning up orphaned `.part` backup files in a directory.
+pub struct PartCleanup {
+    scanned: u64 = 0
+    removed: u64 = 0
+    reclaimed_bytes: u64 = 0
+    removed_paths: Vec<str> = []
+}
+
+/// Detects and removes orphaned `.part` backup files in `dir` strictly older than `max_age_ms`
+/// (default 1 hour, e.g. left behind after a hard power loss during local copy or off-site transfer).
+/// Never touches active recent `.part` files, subdirectories, or finalized `.db` / `.vampibk` copies.
+pub fn cleanup_orphan_parts(dir: str, now_ms: i64, max_age_ms: i64 = coven.ORPHAN_PART_MAX_AGE_MS) -> PartCleanup needs { std.sys.Fs } {
+    let candidates: Vec<coven.PartFile> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".part") { continue }
+        let path = std.path.join(dir, e.name)
+        let s = std.sys.Fs.lstat(path) ?? continue
+        if !(s.kind is .File) { continue }
+        candidates.push(coven.PartFile { path, bytes: s.len, modified_ms: s.modified.ns / 1_000_000 })
+    }
+    let stale = coven.stale_part_files(candidates.clone(), now_ms, max_age_ms)
+    let out = PartCleanup { scanned: candidates.len() }
+    for p in stale {
+        if (try std.sys.Fs.remove(p.path)) is .Ok(_) {
+            out.removed += 1
+            out.reclaimed_bytes += p.bytes
+            out.removed_paths.push(p.path.clone())
+        }
+    }
+    out
+}
+
+/// Summarizes verified backup files (`.db` or `.vampibk`, never `.part`) inside `dir`.
+pub fn folder_backup_health(dir: str, now_ms: i64, every: str = "day") -> coven.BackupHealth needs { std.sys.Fs } {
+    let files: Vec<coven.CopyFile> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".db") && !e.name.ends_with(".vampibk") { continue }
+        let path = std.path.join(dir, e.name)
+        let s = std.sys.Fs.lstat(path) ?? continue
+        if !(s.kind is .File) { continue }
+        let sort = if e.name.ends_with("-auto.db") { coven.CopySort.Alone }
+            else if e.name.ends_with("-before.db") { coven.CopySort.Before }
+            else if e.name.ends_with("-update.db") { coven.CopySort.Update }
+            else { coven.CopySort.Asked }
+        files.push(coven.CopyFile { path, bytes: s.len, at_ms: s.modified.ns / 1_000_000, sort })
+    }
+    coven.summarize_backup_health(files, now_ms, every)
+}

@@ -96,3 +96,53 @@ test "everything is put back only by a press on the client's own button" {
         assert has(words_row(json(r#"{"restore":"copies/none"}"#))?, "off")
     }
 }
+
+test "stale_part_files detects orphaned .part files older than 1 hour and protects active and finalized copies" {
+    let now: i64 = 10 * HOUR_MS
+    let parts: Vec<PartFile> = [
+        PartFile { path: "/d/copies/vampi-old.db.part", bytes: 4096, modified_ms: now - 2 * HOUR_MS },
+        PartFile { path: "/d/copies/vampi-edge.db.part", bytes: 1024, modified_ms: now - HOUR_MS },
+        PartFile { path: "/d/copies/vampi-active.db.part", bytes: 2048, modified_ms: now - 5 * 60_000 },
+        PartFile { path: "/d/copies/vampi-future.db.part", bytes: 512, modified_ms: now + 60_000 },
+        PartFile { path: "/d/copies/vampi-good.db", bytes: 8192, modified_ms: now - 24 * HOUR_MS },
+        PartFile { path: "/d/copies/vampi-good.vampibk", bytes: 8192, modified_ms: now - 24 * HOUR_MS },
+    ]
+    let stale = stale_part_files(parts, now)
+    assert stale.len() == 1 && stale[0].path == "/d/copies/vampi-old.db.part" && stale[0].bytes == 4096
+}
+
+test "backup health summarizes verified copy age, total bytes, and staleness warnings" {
+    let now: i64 = 10 * DAY_MS
+    // No backups yet -> stale when daily/weekly, not stale when never
+    let empty_day = summarize_backup_health([], now, "day")
+    assert empty_day.count == 0 && empty_day.total_bytes == 0 && empty_day.last_copy_age_ms is .None && empty_day.stale && empty_day.warning.contains("No verified backup")
+    let empty_never = summarize_backup_health([], now, "never")
+    assert !empty_never.stale && empty_never.warning == ""
+
+    // Fresh backup -> healthy
+    let fresh = summarize_backup_health([
+        CopyFile { path: "/d/copies/a.db", bytes: 1000, at_ms: now - 10 * HOUR_MS, sort: .Alone },
+        CopyFile { path: "/d/copies/b.db", bytes: 2500, at_ms: now - 30 * HOUR_MS, sort: .Asked },
+    ], now, "day")
+    assert fresh.count == 2 && fresh.total_bytes == 3500 && fresh.last_copy_age_ms == .Some(10 * HOUR_MS) && !fresh.stale && fresh.warning == ""
+
+    // Stale daily backup (> 48h), but still healthy under weekly schedule
+    let aging: Vec<CopyFile> = [CopyFile { path: "/d/copies/a.db", bytes: 4096, at_ms: now - 72 * HOUR_MS, sort: .Alone }]
+    let stale_day = summarize_backup_health(aging.clone(), now, "day")
+    assert stale_day.stale && stale_day.last_copy_age_ms == .Some(72 * HOUR_MS) && stale_day.warning.contains("3 days old")
+    let ok_week = summarize_backup_health(aging, now, "week")
+    assert !ok_week.stale && ok_week.warning == ""
+
+    // Crypt-backed backup_health ignores error rows
+    provide { std.sys.Clock.Test, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(small_pack()), coven.Glance } {
+        wait(5 * DAY_MS)
+        open()?
+        let fx: Vec<Effect> = []
+        on_copy("", [CopyFile { path: "/d/copies/v1.db", bytes: 1234, at_ms: crypt.now_ms() - 4 * HOUR_MS, sort: .Alone }], mut fx)?
+        copy_trouble("disk full")?
+        let h = backup_health()?
+        assert h.count == 1 && h.total_bytes == 1234 && !h.stale
+        let j = backup_health_json(h)
+        assert int_at(j, "count") == 1 && int_at(j, "total_bytes") == 1234 && !veins.truthy(veins.at(j, "stale"))
+    }
+}

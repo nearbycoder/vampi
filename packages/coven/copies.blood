@@ -9,11 +9,29 @@ priv const COPY_AT_MS: i64 = 3 * HOUR_MS
 priv const DAY_MS: i64 = 24 * HOUR_MS
 /// How many of the copies made before an update stay.
 priv const UPDATES_KEPT: u64 = 2
+/// Orphaned `.part` backup files older than 1 hour are safe to clean up (left behind by a hard power loss).
+pub const ORPHAN_PART_MAX_AGE_MS: i64 = HOUR_MS
+/// Backup staleness thresholds for daily and weekly schedules.
+pub const BACKUP_STALE_DAY_MS: i64 = 48 * HOUR_MS
+pub const BACKUP_STALE_WEEK_MS: i64 = 10 * DAY_MS
 
 /// A copy as it is in its folder. The name of the file says how it came about.
 pub struct CopyFile { path: str, bytes: u64, at_ms: i64, sort: CopySort }
 @derive(Copy, Eq)
 pub enum CopySort { Asked, Alone, Before, Update }
+
+/// A partial backup file discovered on disk (`.part`), with its size and last-modified time in ms.
+pub struct PartFile { path: str, bytes: u64, modified_ms: i64 }
+
+/// Health summary of verified backup copies for Settings and diagnostics.
+pub struct BackupHealth {
+    count: u64 = 0
+    total_bytes: u64 = 0
+    last_copy_ms: i64 = 0
+    last_copy_age_ms: Option<i64> = .None
+    stale: bool = false
+    warning: str = ""
+}
 
 /// `settings/copies`.
 priv fn copies_row() -> std.json.Value needs { crypt.Crypt } fails { crypt.Broken } {
@@ -118,6 +136,92 @@ priv fn put_back_words(id: str) -> Words needs { crypt.Crypt } fails { crypt.Bro
         button: "Put everything back to $when", tone: "bad"
         title: "Put everything back to $when? What there is now is copied first, so you can return to it. Vampi starts again, and agents that are at work are stopped. The devices that are paired now stay paired."
     }
+}
+
+/// Returns the orphaned `.part` backup files strictly older than `max_age_ms` relative to `now_ms`.
+/// Never selects finalized `.db` / `.vampibk` copies, active in-progress `.part` files whose age is
+/// `<= max_age_ms`, or entries with future / zero timestamps.
+pub fn stale_part_files(parts: Vec<PartFile>, now_ms: i64, max_age_ms: i64 = ORPHAN_PART_MAX_AGE_MS) -> Vec<PartFile> {
+    let out: Vec<PartFile> = []
+    let cutoff = std.num.max<i64>(max_age_ms, 0)
+    for p in parts {
+        if !p.path.ends_with(".part") { continue }
+        if p.modified_ms <= 0 || now_ms <= p.modified_ms { continue }
+        if now_ms - p.modified_ms > cutoff { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Summarizes verified backup health: copy count, total bytes, last verified copy age, and stale warning.
+pub fn summarize_backup_health(files: Vec<CopyFile>, now_ms: i64, every: str = "day") -> BackupHealth {
+    let total_bytes: u64 = 0
+    let last_copy_ms: i64 = 0
+    for f in files {
+        total_bytes += f.bytes
+        if f.at_ms > last_copy_ms { last_copy_ms = f.at_ms }
+    }
+    if files.len() == 0 {
+        let stale = every != "never"
+        return BackupHealth {
+            count: 0,
+            total_bytes: 0,
+            last_copy_ms: 0,
+            last_copy_age_ms: .None,
+            stale,
+            warning: if stale { "No verified backup copy yet" } else { "" },
+        }
+    }
+    let age_ms = std.num.max<i64>(now_ms - last_copy_ms, 0)
+    let threshold = if every == "week" { BACKUP_STALE_WEEK_MS } else if every == "day" { BACKUP_STALE_DAY_MS } else { 0 }
+    let stale = threshold > 0 && age_ms > threshold
+    let warning = if stale {
+        let hours = age_ms / HOUR_MS
+        if hours >= 48 {
+            "Last verified backup is ${hours / 24} days old"
+        } else {
+            "Last verified backup is $hours hours old"
+        }
+    } else { "" }
+    BackupHealth {
+        count: files.len(),
+        total_bytes,
+        last_copy_ms,
+        last_copy_age_ms: .Some(age_ms),
+        stale,
+        warning,
+    }
+}
+
+/// Computes backup health from the verified copies currently tracked in `crypt`.
+pub fn backup_health() -> BackupHealth needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
+    let every = veins.str_at(copies_row()?, "every")
+    let files: Vec<CopyFile> = []
+    for c in crypt.all("copies")? {
+        if has(c, "why") { continue }
+        let sort: CopySort = if veins.truthy(veins.at(c, "auto")) { .Alone }
+            else if veins.truthy(veins.at(c, "before")) { .Before }
+            else if veins.truthy(veins.at(c, "update")) { .Update }
+            else { .Asked }
+        files.push(CopyFile {
+            path: veins.str_at(c, "path"),
+            bytes: std.num.max<i64>(int_at(c, "bytes"), 0).to_u64(),
+            at_ms: int_at(c, "at_ms"),
+            sort,
+        })
+    }
+    summarize_backup_health(files, crypt.now_ms(), every)
+}
+
+/// Serializes a [[BackupHealth]] summary to JSON for Settings / diagnostics.
+pub fn backup_health_json(h: BackupHealth) -> std.json.Value {
+    let o = std.json.object()
+    o.push("count", std.json.Value.from_u64(h.count))
+    o.push("total_bytes", std.json.Value.from_u64(h.total_bytes))
+    o.push("last_copy_ms", num(h.last_copy_ms))
+    o.push("last_copy_age_ms", match h.last_copy_age_ms { .Some(age) => num(age), .None => .Null })
+    o.push("stale", flag(h.stale))
+    o.push("warning", text(h.warning))
+    o.finish()
 }
 
 // --- What a copy that is put back does not bring back ---

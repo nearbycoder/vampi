@@ -135,3 +135,46 @@ test "S3 SigV4 PUT and GET upload, download, and restore-verify against a local 
         std.sys.IoChild.abort(move child)
     } }
 }
+
+test "cleanup_orphan_parts removes stale .part files older than 1 hour and preserves active .part and verified copies" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("vampi-hygiene")?
+        defer std.r#test.TempDir.close(move t)?
+        let dir = t.path()
+
+        let old_part = std.path.join(dir, "vampi-crash.db.part")
+        let fresh_part = std.path.join(dir, "vampi-active.vampibk.part")
+        let good_db = std.path.join(dir, "vampi-1700000000-auto.db")
+        let good_enc = std.path.join(dir, "vampi-1700000000.vampibk")
+        let dir_part = std.path.join(dir, "keepme.part")
+
+        std.sys.Fs.write_durable(old_part, std.bytes.of_str("partial-data-12345"), .Stable)?
+        std.sys.Fs.write_durable(fresh_part, std.bytes.of_str("in-progress"), .Stable)?
+        std.sys.Fs.write_durable(good_db, std.bytes.of_str("good-db-bytes"), .Stable)?
+        std.sys.Fs.write_durable(good_enc, std.bytes.of_str("good-enc-bytes"), .Stable)?
+        std.sys.Fs.create_dir(dir_part)?
+
+        let mtime_ms = std.sys.Fs.lstat(old_part)?.modified.ns / 1_000_000
+
+        // When all files are recent (10 minutes old), nothing is removed.
+        let recent = cleanup_orphan_parts(dir, mtime_ms + 10 * 60_000)
+        assert recent.scanned == 2 && recent.removed == 0 && recent.reclaimed_bytes == 0
+        assert (std.sys.Fs.exists(old_part) ?? false) && (std.sys.Fs.exists(fresh_part) ?? false)
+
+        // With now_ms 2 hours past mtime, stale .part files are cleaned up while .db, .vampibk, and dirs stay untouched.
+        let cleaned = cleanup_orphan_parts(dir, mtime_ms + 2 * coven.ORPHAN_PART_MAX_AGE_MS)
+        assert cleaned.scanned == 2 && cleaned.removed == 2 && cleaned.reclaimed_bytes == 29
+        assert !(std.sys.Fs.exists(old_part) ?? true)
+        assert !(std.sys.Fs.exists(fresh_part) ?? true)
+        assert (std.sys.Fs.exists(good_db) ?? false)
+        assert (std.sys.Fs.exists(good_enc) ?? false)
+        assert (std.sys.Fs.exists(dir_part) ?? false)
+
+        // Health summary counts only verified .db / .vampibk copies and flags staleness accurately.
+        let latest_ms = std.sys.Fs.lstat(good_enc)?.modified.ns / 1_000_000
+        let h_ok = folder_backup_health(dir, latest_ms + 3_600_000, "day")
+        assert h_ok.count == 2 && h_ok.total_bytes == 27 && !h_ok.stale
+        let h_stale = folder_backup_health(dir, latest_ms + 73 * 3_600_000, "day")
+        assert h_stale.count == 2 && h_stale.stale && h_stale.warning.contains("3 days old")
+    }
+}

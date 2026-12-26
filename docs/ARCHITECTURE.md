@@ -26,19 +26,21 @@ every connected device runs the new version. Nothing is compiled or restarted, a
 
 | Part | Job | May touch |
 |---|---|---|
-| `packages/crypt` | Records, journal, undo, orders and the word index | `sql.Db`, the clock |
+| `packages/crypt` | Records, journal, undo, orders, word index, binary blobs (`blobs`), cross-kind joins/aggregations (`agg`) and CSV/JSON/Markdown/ICS/HTML import/export (`io`) | `sql.Db`, the clock, blob storage |
+| `packages/audio` | Pure Blood PCM/WAV synthesizer (`synth`), local NeuTTS Mini 1 TTS & voice cloning (`neutts`), and local whisper.cpp STT bridge (`stt`) | files, processes, env, the clock |
 | `packages/pulse` | What changed between two lists of rows, and applying it | nothing |
-| `packages/coven` | Every decision: pairing, modules, actions, chats, agent tools, permission, feeds and crons | `sql.Db`, the clock, randomness, the pack |
+| `packages/coven` | Every decision: pairing, modules, actions, chats, agent tools, permission, feeds, crons, reactive triggers (`triggers`), off-site encrypted backups (`offsite`), gallery (`gallery`), scoped sharing (`share`), A/B/C variants & diffs (`variants`), DevTools (`devtools`), multi-agent council (`council`), agent memory (`memory`), and headless layout/visual checks (`screenshot`) | `sql.Db`, the clock, randomness, the pack |
 | `packages/spell` | Runs programs that call tools, and says what a person has to be asked | the clock |
-| `packages/veins` | Checks feeds, turns answers into records, works out schedules | nothing |
-| `packages/bond` | Talks to other people's MCP servers, and to services with an HTTP API and a key | network, processes |
+| `packages/veins` | Checks feeds and triggers, turns answers into records, works out schedules | nothing |
+| `packages/bond` | Talks to other people's MCP servers and HTTP APIs (with transient HTTP backoff & `Retry-After` respect), plus E2E-encrypted relay tunnels (`relay`) | network, processes, the clock |
 | `packages/tap` | Reads feeds through the `gh` and `curl` programs | processes, DNS, the clock |
 | `packages/harness` | Runs vendor agents and normalises their events | processes, the clock |
 | `packages/stage` | Runs pages and gives what they draw as nodes | nothing |
-| `packages/client` | Client state, drawing, environment list | nothing |
+| `packages/client` | Client state, drawing, environment list, offline outbox & 3-way conflict resolution (`core/offline`), actionable OS notifications (`core/notify`) | nothing |
 | `packages/lair` | The mark and the icons | nothing |
-| `packages/renew` | New versions of the desktop app: finds one, proves that it is ours, puts it in place or back | files, processes, the environment |
-| `apps/server` | HTTP, SSE and threads around `coven` | everything the machine offers |
+| `packages/renew` | New versions of the desktop app and server: finds one, proves that it is ours, puts it in place or back, plus cross-platform background daemon management (`daemon`) | files, processes, the environment |
+| `apps/desktop` | Native desktop shell with system tray / global Quick-Capture hotkey (`tray`), multi-window & floating mini-app manager (`windows`), and auto-updater | everything the desktop offers |
+| `apps/server` | HTTP, SSE, audio/blob/export endpoints, off-site backup transports, Tailscale/relay remote access, and threads around `coven` | everything the machine offers |
 | `apps/demo` | `coven` as WebAssembly, for the public site | nothing: the page hands in time, chance and the pack |
 
 ## Modules
@@ -367,3 +369,41 @@ the page, with the service, the tool and all it would be sent. A tool that is `a
 - Answers stop at 2 MB, and agents see 60 kB of one. Keys are taken out of them.
 - There is no browser sign-in. Without a good key the bond is at `sign_in` and `why` says so.
 - A catalog entry may have `check`: a path only a good key can read, tried when it connects.
+- Transient `429`, `502`, `503` and `504` responses use deterministic jittered exponential backoff and honor `Retry-After` (`packages/bond/bond.blood`, `api.blood`, `hold.blood`), while bounding inline waits so flaky services recover without stalling workers or hammering rate limits.
+
+## Extended Subsystems
+
+### Data, Media, Import/Export & Audio
+
+- **Binary blobs (`packages/crypt/blobs.blood`, `apps/server/blobs_io.blood`).** Content-addressed binary & media store with SQLite metadata in `blobs.db` and owner-only (`0600`/`0700`) files under `<data>/blobs/<h0..2>/<hash>`. `GET /api/blobs/{hash}` serves immutable `ETag` caching and hardens against stored XSS: only safe non-scriptable MIME types (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, `audio/*`, `text/plain`, `application/pdf`) render `inline`; active/scriptable types (`image/svg+xml`, `text/html`, `application/javascript`, `application/xml`) are forced to `Content-Disposition: attachment` with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, with all `Content-Disposition` filenames sanitized against CR/LF/quote/path injection.
+- **Cross-kind joins & aggregations (`packages/crypt/agg.blood`).** Server-side `include` joins and reactive `groupBy` / `agg` (`count`, `sum`, `min`, `max`, `avg`) queries evaluated over Crypt records without shipping full tables to the client.
+- **Universal import/export (`packages/crypt/io.blood`, `apps/server/blobs_io.blood`).** Authenticated `/api/import` and `/api/export/*kind` supporting RFC-4180 CSV, JSON/NDJSON, Obsidian-compatible Markdown frontmatter, RFC-5545 iCalendar (`.ics`), and print-ready HTML reports, blocking direct import/export of hidden system kinds (`devices`, `bonds`, etc.).
+- **Local audio, TTS & STT (`packages/audio/{synth,neutts,stt}.blood`, `apps/server/audio.blood`).** Zero-dependency pure Blood PCM/WAV synthesizer (oscillators, ADSR envelopes, UI/percussion presets, sequences), local `neuphonic/neutts-mini-1` (~80 MB Q8_0 GGUF) TTS with chunked SSE streaming + word-level timestamps and local reference voice cloning, and local `whisper.cpp` STT with Web Speech API / OS dictation fallback. `/api/audio/*` endpoints enforce strict payload, text, transcript, and metadata length bounds.
+
+### Automation, Backups & Remote Access
+
+- **Reactive record triggers (`packages/coven/triggers.blood`).** `triggers/<id>` rules watch user record kinds for `add`, `put`, and `remove` mutations (with optional `where` matchers) and fire immediately. Shares the security model of feeds and crons: `<Trusted>` approval keyed to `veins.trigger_fingerprint` for `code`/`ask`/`call`, re-entrancy depth and cycle detection (`A -> A`, `A -> B -> A`), `runs_hour` rate limiting, and `_from` taint propagation.
+- **Encrypted off-site backups & hygiene (`packages/coven/offsite.blood`, `packages/coven/copies.blood`, `apps/server/offsite.blood`).** Client-side ChaCha20-Poly1305 chunked AEAD encryption (`VAMPIBK1` envelope, HKDF-SHA256 / Argon2id KDF) with target keys stored strictly in `crypt.meta`, AWS SigV4 signing for S3/R2/B2 (credentials piped via `curl --config -`, never argv), atomic `.part` cloud-folder and Git remote transports, and end-to-end decrypt + SQLite `PRAGMA integrity_check` restore verification. Orphaned `.part` files older than 1 hour are detected and cleaned up without touching active `.part` files or verified `.db`/`.vampibk` copies, alongside a backup health summary (verified count, total bytes, last copy age, and staleness warnings).
+- **E2E relay tunnel & Tailscale Serve (`packages/bond/relay.blood`, `apps/server/remote.blood`).** Zero-config encrypted remote access via automatic `tailscale status --json` / `tailscale serve` HTTPS provisioning + ISO 18004 QR pairing, or an untrusted relay forwarding opaque bytes over an ephemeral X25519 + PSK + HKDF-SHA256 handshake with directional ChaCha20-Poly1305 AEAD frames, monotonic anti-replay sequence checks, and key ratcheting (`rekey`).
+- **Background daemon mode (`packages/renew/daemon.blood`).** Cross-platform `vampi-server --daemon enable|disable|status` managing macOS LaunchAgents (`~/Library/LaunchAgents/dev.vampi.server.plist`), Linux systemd user units (`~/.config/systemd/user/vampi.service`), and Windows hidden Startup/ScheduledTask launchers.
+
+### Collaboration, Authoring & Agent Intelligence
+
+- **In-App App & Style Gallery (`packages/coven/gallery.blood`).** Searchable catalog (`gallery_apps`, `gallery_styles`), validated one-click install with undo, one-click remix with a pre-seeded agent chat, and signed `// vampi 1` bundle publishing.
+- **Scoped single-page multiplayer & sharing (`packages/coven/share.blood`).** `shares` records backed by 130-bit random guest tokens in `meta`, strictly scoped to a single page and its `<page>/*` kinds with `read` or `edit` mode, optional expiry, `<Trusted>` creation/revocation, and ephemeral SSE `presence` auto-pruned after 30 s of inactivity.
+- **A/B/C design variants & unified diffs (`packages/coven/variants.blood`).** Exact LCS-based unified line-by-line diff engine and multi-slot `variants` sets with live `@variant:<set>:<slot>` previews and one-click apply through `save` (integrating with drafts and full journal undo).
+- **Built-in DevTools & Provenance X-Ray (`packages/coven/devtools.blood`).** Read-only, zero-secret `inspect` kind exposing active-page record counts and sample rows, module dependency closures, `_from` taint provenance badges and allowed `flows`, Spell Replay step timelines, and server check metrics.
+- **Multi-agent council (`packages/coven/council.blood`).** Runs 2+ selected agents in parallel on one prompt in `compare` (competing proposals) or `review` (Builder + Reviewer loop) mode, tracking each stream, tool use, and change with one-click winner application.
+- **Persistent agent memory (`packages/coven/memory.blood`).** Global personal taste (`settings/memory`) and per-page notes (`memory/<page_id>`), concisely injected into agent turns via `prompt.blood` and managed through `remember` / `recall` MCP tools.
+- **Headless layout & visual check (`packages/coven/screenshot.blood`).** Renders pages, screens, or drafts at desktop (`1200x800`) and phone (`390x844`) viewports via `stage`, evaluates layout boxes to flag overflow, zero-size interactive targets, text clipping, empty screens, and contrast hints, and optionally emits rendered SVG output.
+
+### Client Resilience & Desktop Shell
+
+- **Offline-first outbox & 3-way conflict resolution (`packages/client/core/offline.blood`).** Queues record mutations and `app.ask` prompts with last-known `base` snapshots while offline/reconnecting, applies optimistic overlays across restarts, replays in strict FIFO order on reconnect, and surfaces `base` vs `remote` vs `local` field conflicts in the local `conflicts` kind (`Keep Mine`, `Keep Server`, or `Merge`).
+- **Actionable OS notifications (`packages/client/core/notify.blood`).** Emits `Order.NotifyAction` for waiting permission asks, completed agent runs, and fired automations, handling direct action callbacks and `vampi://ask/<id>/<answer>` deep-links.
+- **System tray & global Quick-Capture (`apps/desktop/tray.blood`).** Cross-platform menu bar / system tray popover (`NSStatusItem`, StatusNotifier/AppIndicator, `Shell_NotifyIcon`) and global Quick-Capture hotkey (`Cmd+Shift+V` on macOS, `Ctrl+Shift+V` on Linux/Windows).
+- **Multi-window & floating mini-apps (`apps/desktop/windows.blood`).** Spawns isolated thin desktop windows (`--quick-capture`, `--page`, `--float`, `--size`, `--window-id`) with unique client seats and persisted window bounds.
+
+### Performance Smoke Suite
+
+`node lab/perf_smoke.mjs` runs a zero-dependency performance and safety scorecard measuring `scripts/pack.mjs --all` pack time and size, `stage` WASM cold/warm draw latency across built-in screens (`home`, `chat`, `gallery`, `style-studio`, `devtools`), `apps/demo/try.mjs` WASM press latency (when built), and `packages/stage_lab/hostile.mjs` guard status.

@@ -102,4 +102,34 @@ test "a pasted page or style is marked as from the web, and so is what is writte
         assert told_text(add([("pages/more", POT.replace("Pot", "More"))])?).starts_with("no: Vampi is full") && !is_there("pages/more")?
     }
 }
+
+test "pasted validation gives specific error messages and deduplicates repeated renamed bundles" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, crypt.InMemory, crypt.Indexed, coven.Held(real_pack([])), coven.Staged } {
+        open()?
+        // Specific validation errors
+        assert told_text(add([("screens/home", POT.clone())])?).contains("only pages, styles, and parts can be pasted")
+        assert told_text(add([("parts/cup", "export const Cup = () => <Text>one</Text>\n")])?).contains("at least one page or style")
+        assert told_text(add([("pages/pot", POT.clone()), ("pages/pot", POT.clone())])?).contains("duplicate module `pages/pot`")
+        let fx: Vec<Effect> = []
+        let bad_hash = try { press("{\"add\":[{\"path\":\"pages/pot\",\"hash\":\"not-valid-hex!!!\"}]}", "{}", mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+        assert bad_hash.contains("invalid module hash")
+        let empty_add = try { press("{\"add\":[]}", "{}", mut fx)?; "" } catch { Refused { why } => why, _ => ? }
+        assert empty_add.contains("nothing to add")
+
+        // Oversized module names the path and KB limit
+        let huge = "${POT}// ${"a".repeat(SOURCE_BYTES + 2048)}\n"
+        let big_err = told_text(add([("pages/huge", huge)])?)
+        assert big_err.contains("`pages/huge`") && big_err.contains("exceeds the") && big_err.contains("KB limit")
+
+        // Re-pasting a bundle that had to be renamed deduplicates to the existing numbered copy
+        let part = "export const Cup = () => <Text>one</Text>\n"
+        let page = "import { Cup } from 'parts/cup'\n${HEAD}export default () => <Col><Cup /><Button>Go</Button></Col>\n"
+        assert told_text(add([("pages/pot", page.clone()), ("parts/cup", part.clone())])?) == "A was added"
+        let v2: Vec<(str, str)> = [("pages/pot", page.replace("Go", "Stop")), ("parts/cup", part.replace("one", "two"))]
+        assert told_text(add(v2.clone())?) == "A was added" && is_there("pages/pot-2")? && is_there("parts/cup-2")?
+        // Pasting the exact same v2 bundle again recognizes it is already installed instead of creating pot-3
+        assert told_text(add(v2)?) == "A is here already"
+        assert !is_there("pages/pot-3")? && !is_there("parts/cup-3")?
+    }
+}
 priv fn marks(id: str) -> Vec<str> needs { crypt.Crypt } fails { crypt.Broken } { labels_of(crypt.get("list", id)? ?? empty()) }

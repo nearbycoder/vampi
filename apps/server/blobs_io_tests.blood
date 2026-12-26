@@ -139,3 +139,67 @@ test "materialize_chat_attachments copies blob files safely into chat cwd .attac
         assert std.text.from_utf8_lossy(disk.view_of()) == "id,val\n1,hello\n"
     }
 }
+
+test "blob GET blocks stored XSS on SVG, HTML, JS, and XML and sanitizes Content-Disposition filenames" {
+    // Direct filename sanitization regression checks
+    assert sanitize_disposition_filename("logo.png", "fallback") == "logo.png"
+    assert sanitize_disposition_filename("../../etc/passwd", "fallback") == "passwd"
+    assert sanitize_disposition_filename("..\\..\\secret.txt", "fallback") == "secret.txt"
+    let injected = sanitize_disposition_filename("evil\"\r\nX-Injected: 1;name='x'.svg", "fallback")
+    assert !injected.contains("\r") && !injected.contains("\n") && !injected.contains("\"") && !injected.contains("'") && !injected.contains(";") && !injected.contains("/") && !injected.contains("\\")
+    assert sanitize_disposition_filename("...///", "fallback") == "fallback"
+
+    // Inline allowlist checks
+    for safe in ["image/png", "image/jpeg", "image/webp", "image/gif", "audio/wav", "audio/mpeg", "text/plain", "text/plain; charset=utf-8", "application/pdf"] {
+        assert is_inline_safe(safe)
+    }
+    for active in ["image/svg+xml", "image/svg+xml; charset=utf-8", "text/html", "application/javascript", "text/javascript", "application/xml", "text/xml", "application/xhtml+xml", "application/octet-stream"] {
+        assert !is_inline_safe(active)
+    }
+
+    provide { std.sys.Host } {
+        let temp = std.fs_ops.TempFile.create("vampi-xss")?
+        defer temp.remove()
+        let dir = "${temp.path()}-dir"
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        std.sys.Fs.create_dir(dir)?
+
+        // Active/scriptable uploads must be forced to attachment + sandbox CSP + nosniff
+        let cases: Vec<(str, str, str)> = [
+            ("image/svg+xml", "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>", "../../evil\"xss\r\n.svg"),
+            ("text/html", "<html><body><script>alert(1)</script></body></html>", "page\"bad.html"),
+            ("application/javascript", "alert('xss')", "script.js"),
+            ("application/xml", "<?xml version=\"1.0\"?><root/>", "doc.xml"),
+        ]
+        for c in cases {
+            let b64 = std.enc.base64_str(std.bytes.of_str(c.1), .Standard)
+            let payload = std.json.object()
+            payload.push("data", coven.text(b64))
+            payload.push("mime", coven.text(c.0))
+            payload.push("name", coven.text(c.2))
+            let up = blob_upload_in(dir, mk_req(.Post, "/api/blobs", [("content-type", "application/json")], std.bytes.of_str(payload.finish().encode()))?)?
+            let .Reply(up_res) = up else { assert false; return }
+            assert up_res.status == 201
+            let hash = veins.str_at(std.json.Value.parse(body_str(up_res.body)) ?? .Null, "hash")
+
+            let got = blob_get_in(dir, hash, mk_req(.Get, "/api/blobs/$hash", [], [])?)?
+            let .Reply(g_res) = got else { assert false; return }
+            assert g_res.status == 200
+            let disp = g_res.header("content-disposition") ?? ""
+            assert disp.starts_with("attachment; filename=\"")
+            assert !disp.contains("\r") && !disp.contains("\n") && !disp.contains("../") && !disp.contains("\\")
+            assert g_res.header("content-security-policy") == .Some("default-src 'none'; sandbox")
+            assert g_res.header("x-content-type-options") == .Some("nosniff")
+        }
+
+        // Safe text/plain blob renders inline with nosniff and no forced attachment
+        let txt_up = blob_upload_in(dir, mk_req(.Post, "/api/blobs?name=readme.txt", [("content-type", "text/plain")], std.bytes.of_str("hello plain"))?)?
+        let .Reply(tu) = txt_up else { assert false; return }
+        let txt_hash = veins.str_at(std.json.Value.parse(body_str(tu.body)) ?? .Null, "hash")
+        let txt_got = blob_get_in(dir, txt_hash, mk_req(.Get, "/api/blobs/$txt_hash", [], [])?)?
+        let .Reply(tg) = txt_got else { assert false; return }
+        assert tg.status == 200
+        assert (tg.header("content-disposition") ?? "") == "inline; filename=\"readme.txt\""
+        assert tg.header("x-content-type-options") == .Some("nosniff")
+    }
+}
