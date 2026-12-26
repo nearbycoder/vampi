@@ -85,11 +85,14 @@ export function ListRow({ icon, title, about, end, onPress, on, ...rest }) {
 
 export function Dialog({ open = true, title, children, onClose, actions, w = 420 }) {
   const s = useStyle(), { card, line } = s
+  const bottom = screen.narrow || screen.phone
+  useKey('escape', () => { if (open) onClose?.() })
   if (!open) return null
   return (
-    <Layer dim place={screen.narrow ? 'bottom' : 'center'} onClose={onClose}>
-      <Col w={screen.narrow ? screen.width : w} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" frost={28} enter="rise"
-        radius={screen.narrow ? footRadius(s) : 'card'}>
+    <Layer dim place={bottom ? 'bottom' : 'center'} onClose={onClose}>
+      <Col w={bottom ? screen.width : Math.min(w, Math.max(280, screen.width - 32))} maxH={bottom ? screen.height * 0.88 : undefined} gap={16} pad={22} bg={card.bg} border="line" borderW={line} shadow="pop" frost={28} enter={bottom ? 'slide' : 'rise'}
+        radius={bottom ? footRadius(s) : 'card'} clip>
+        {bottom && <Stack w="fill" align="center"><Col w={36} h={4} radius={2} bg="text/20" /></Stack>}
         {title && (
           <Row w="fill" gap={8}>
             <Text size="lg" weight={600} grow>{title}</Text>
@@ -105,14 +108,17 @@ export function Dialog({ open = true, title, children, onClose, actions, w = 420
 
 export function Sheet({ open = true, title, children, onClose, side = 'right', w = 380 }) {
   const s = useStyle()
+  const bottom = screen.narrow || screen.phone
+  useKey('escape', () => { if (open) onClose?.() })
   if (!open) return null
   return (
-    <Layer dim place={screen.narrow ? 'bottom' : side} onClose={onClose}>
-      <Scroll w={screen.narrow ? screen.width : w} h={screen.narrow ? undefined : 'fill'} maxH={screen.narrow ? screen.height * 0.85 : undefined}
-        gap={16} pad={22} bg="surface" shadow="pop" frost={28} enter="slide" radius={screen.narrow ? footRadius(s) : 0}>
+    <Layer dim place={bottom ? 'bottom' : side} onClose={onClose}>
+      <Scroll w={bottom ? screen.width : w} h={bottom ? undefined : 'fill'} maxH={bottom ? screen.height * 0.85 : undefined}
+        gap={16} pad={22} bg="surface" shadow="pop" frost={28} enter="slide" radius={bottom ? footRadius(s) : 0} clip>
+        {bottom && <Stack w="fill" align="center"><Col w={36} h={4} radius={2} bg="text/20" /></Stack>}
         <Row w="fill" gap={8}>
           <Text size="lg" weight={600} grow>{title}</Text>
-          <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />
+          {onClose && <Button kind="quiet" size="sm" icon="close" label="Close" onPress={onClose} />}
         </Row>
         {children}
       </Scroll>
