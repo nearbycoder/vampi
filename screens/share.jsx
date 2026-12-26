@@ -85,10 +85,13 @@ export function PresenceStrip({ presence }) {
 
 export function InviteCard({ invite }) {
   const s = useStyle(), phone = screen.narrow
+  const [copied, setCopied] = useState(false)
+  useEffect(() => { setCopied(false) }, [invite?.link])
   if (!invite?.link) return null
   const copy = () => {
     app.copy(invite.link)
     app.notify(`Copied invite link for ${invite.label || 'Guest'}`)
+    setCopied(true)
   }
   return (
     <Card gap={16} pad={18}>
@@ -104,8 +107,11 @@ export function InviteCard({ invite }) {
           <Col w="fill" pad={10} radius="control" bg="bg" border="line" borderW={s.line}>
             <Text size="xs" font="mono" select lines={3}>{invite.link}</Text>
           </Col>
-          <Row gap={8}>
-            <Button size="sm" kind="primary" icon="copy" onPress={copy}>Copy invite link</Button>
+          <Row gap={8} wrap>
+            <Button size="sm" kind={copied ? 'plain' : 'primary'} icon={copied ? 'check' : 'copy'} onPress={copy}>
+              {copied ? 'Copied link' : 'Copy invite link'}
+            </Button>
+            {copied && <Badge tone="good" icon="check">Copied link</Badge>}
           </Row>
         </Col>
       </Row>
@@ -139,11 +145,11 @@ export function CollaboratorRow({ share, shares, live }) {
   )
 }
 
-const EXPIRY_OPTIONS = [
-  { value: 'never', label: 'Never expires' },
-  { value: '1h', label: '1 hour' },
+export const EXPIRY_OPTIONS = [
+  { value: 'never', label: 'Never' },
   { value: '24h', label: '24 hours' },
   { value: '7d', label: '7 days' },
+  { value: '30d', label: '30 days' },
 ]
 
 export default function ShareScreen() {
@@ -162,9 +168,9 @@ export default function ShareScreen() {
 
   const expiresMs = useMemo(() => {
     const t = now()
-    if (expiry === '1h') return t + HOUR
     if (expiry === '24h') return t + DAY
     if (expiry === '7d') return t + 7 * DAY
+    if (expiry === '30d') return t + 30 * DAY
     return undefined
   }, [expiry])
 
@@ -194,11 +200,11 @@ export default function ShareScreen() {
               <Field label="Access" w={phone ? 'fill' : 210}>
                 <Choice wide value={mode} onChange={setMode} options={[{ value: 'read', label: 'Read-only' }, { value: 'edit', label: 'Can edit' }]} />
               </Field>
-              <Field label="Expiry" w={phone ? 'fill' : 160}>
-                <Select value={expiry} onChange={setExpiry} options={EXPIRY_OPTIONS} />
-              </Field>
             </Row>
-            <Row w="fill" gap={10}>
+            <Field label="Expires">
+              <Choice size="sm" wide={phone} value={expiry} onChange={setExpiry} options={EXPIRY_OPTIONS} />
+            </Field>
+            <Row w="fill" gap={10} wrap={phone}>
               <Trusted
                 key={`${target}-${label}-${mode}-${expiry}`}
                 do={{ share: target, label: label.trim() || 'Guest', mode, expires_ms: expiresMs }}

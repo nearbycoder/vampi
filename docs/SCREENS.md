@@ -22,10 +22,10 @@ says which steps a press made, because only the client sees that (`Core.did` in 
 
 | | Alone: also from a timer, an effect, or a pointer that passes over | After a press, a key, a drag that ends or typed words | Only as `Trusted`, on the client's own button |
 |---|---|---|---|
-| Records | `.add` `.put` `.remove` of kinds of pages, `samples`, `useSaved`. All but `useSaved` can be undone | `feeds` and `crons`, which then still wait to be allowed | |
-| Going about | `app.open`, `app.back`, `app.notify` | `app.link`, `app.copy`, `app.setStyle`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`, `pick`, `unpick`, `pick_around` | Pairing with a machine, removing an environment |
-| Agents and chats | | `app.ask`, at most 3 by one press; a new chat, its title, model, pin and archive; taking back a prompt that waits; stopping a turn or a run (`stop`); choosing among an agent's answers; `load_models`; `{ agent, task: 'look' 'models' 'cancel' }` | Allowing anything, deleting a chat, installing, updating and signing in or out |
-| Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft | Putting back a version, putting a draft live, deleting a page |
+| Records | `.add` `.put` `.remove` of kinds of pages, `samples`, `useSaved`. All but `useSaved` can be undone | `feeds`, `crons`, `triggers` (which then still wait to be allowed); `import` (CSV/JSON into writable kinds); `resolve_conflict`, `sync_now` | |
+| Going about | `app.open`, `app.back`, `app.notify`, `presence`, `audio_play`, `audio_speak`, `audio_stop` | `app.link`, `app.copy`, `app.setStyle`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`, `pick`, `unpick`, `pick_around`, `popout`, `scan`, `attach_file`, `remove_attachment`, `clear_attachments`, `voice_start`, `voice_stop` | Pairing with a machine, removing an environment |
+| Agents and chats | | `app.ask`, at most 3 by one press; `council`, `council_winner`, `council_stop`; a new chat, its title, model, pin and archive; taking back a prompt that waits; stopping a turn or a run (`stop`); choosing among an agent's answers; `load_models`; `{ agent, task: 'look' 'models' 'cancel' 'usage' }` | Allowing anything, deleting a chat, installing, updating and signing in or out |
+| Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft; `gallery_install`, `gallery_remix`, `gallery_publish`; `request_variants`, `save_variant`, `apply_variant`, `dismiss_variant`; updating `shares` (`label`, `mode`, `expires_ms`) | Putting back a version, putting a draft live, deleting a page, creating (`share`) or revoking (`revoke_share`) a guest share link |
 | Automations | | Pausing, removing | Allowing, running now, resuming, another time, its secret |
 | Integrations | | Turning one off, `check`, `cancel`, making a tool or a flow stricter | Adding, turning on, signing in, removing, keys, making a tool freer |
 | This Vampi | | Its name and those of devices, the look, `draft` for changes, how often copies are made, lower limits, taking back what was allowed | Pairing and removing a device, a copy, putting a copy back, `live` for changes, higher limits |
@@ -56,7 +56,7 @@ Files: `screens/shell`, `home`, `styles`, `paste`, `pictures`, `search`, `page-b
 
 | Kind or function | Fields |
 |---|---|
-| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `hosts` (Vampi came with this app and can run here: `<Trusted do={{ host: true }} />`), `host_why` (why it could not), `safe` (safe mode), `app` (only in an app that was downloaded: `version`, `latest` (blank until it looked), `notes` (link), `step` (what it does about it now, words), `why` (what went wrong), `ready` (a new start is all that is missing), `auto` (it comes by itself), `can` (it can replace itself)) |
+| `session` (device), one row, `this` | `env` (id), `env_name`, `url`, `link` `online` `connecting` `reconnecting` `offline` `denied`, `why` (words, when it is not online), `since` (ms, of that state), `pending` (queued offline edits), `conflicts` (unresolved offline sync conflicts), `trying` (id of a style while it is tried), `first` (no environment on this device yet), `pairing` (under way), `pair_why` (what went wrong), `hosts` (Vampi came with this app and can run here: `<Trusted do={{ host: true }} />`), `host_why` (why it could not), `safe` (safe mode), `app` (only in an app that was downloaded: `version`, `latest` (blank until it looked), `notes` (link), `step` (what it does about it now, words), `why` (what went wrong), `ready` (a new start is all that is missing), `auto` (it comes by itself), `can` (it can replace itself)) |
 | `environments` (device) | `id`, `name`, `url`, `link`, `current`, `asks` (how many questions wait there) |
 | `notices` (device) | `id`, `text`, `tone` `bad` `good` or blank, `at_ms`, `undo` (id of a change that can be taken back). `.remove` dismisses. Refused actions and `app.notify` make them |
 | `pages` (made) | `id`, `path` (`pages/board`), `title` **w**, `icon` **w**, `about`, `hidden` **w** (not in the navigation), `order` **w** (a number), `ships` (a built-in screen: cannot be deleted), `opened_ms`, `changed_ms`, `hash` (of its source; not of a built-in screen), `app` (on the website: the mini app it was kept from), `broken` (why it cannot be drawn; what shows is the last version that worked). `.add({ copy: id })` duplicates |
@@ -176,7 +176,9 @@ server, is empty rather than missing, and never holds a key, a code, a token or 
 | `flows` | What may pass from one service to another: `from`, `from_title`, `to`, `to_title`, `mode` (`auto`), `since` (words, when it was allowed), `uses` (how often it passed). Pairs that are not here ask. May put: `mode: 'ask'`, which takes it away; may remove |
 | `rules` | What always asks: `title`, `about`, `icon`, `fixed` (nobody can turn it off), `on`. For now all nine are fixed |
 | `settings/safety` | `pages`, `screens`, `styles`: `live` or `draft`, for changes agents make. May put: `draft` |
-| `drafts` | Changes that wait: `id` (`pages/board`), `title`, `who`, `when`, `about`. May remove |
+| `drafts` | Changes that wait: `id` (`pages/board`), `title`, `who`, `when`, `at_ms`, `about`, `added`, `removed`, `diff` (`{ added, removed, unchanged, text, hunks }`). May remove |
+| `settings/memory` | Persistent personal taste shared with agents: `units` (`metric` `imperial` or blank) **w**, `density` (`compact` `comfortable` `spacious` or blank) **w**, `visual` **w**, `rules` (`[str]`) **w** |
+| `memory` | Per-page memory notes: `id` (page id), `notes` (`[str]`) **w**. May put, may remove |
 | `grants` | What was allowed, newest first: `words`, `service`, `icon`, `from`, `device`, `when`, `at_ms`, `for` (`once always`), `on`. May put: `on: false` |
 | `styles` | `title`, `about`, `dark`, `hash`, `style` (whole: what it leaves out filled in from `styles/night.jsx`), `parts` (names of parts it replaces), `own` (made here). May add, may remove its own |
 | `settings/look` | `style` (its id), `over`: a part of a style laid over it, for every page and device. May put |
@@ -225,7 +227,44 @@ something, the client asks for it itself after the press, so page code never see
 | `{ restore: 'screens/home', version }` (`version: 0` is how it came) | Put Home back to version 12 | |
 | `{ copy: true }`, `{ restore: 'copies/ID' }` | Make a copy, Put everything back to Tuesday 03:00 | |
 | `{ limit: 'page_mb', to: 1024 }` | Allow 1 GB for each page | |
+| `{ share: 'board', label, mode, expires_ms }` | Share Launch board | Creates a 130-bit guest token in private server metadata (`mode`: `read` or `edit`; `expires_ms` optional) |
+| `{ revoke_share: 'sh-1' }` | Revoke access | Drops the share record, deletes its hashed token, and disconnects active guests |
 | `{ update: 'app' }` | Update now, or when a version is ready: Restart to update. About this app, so no server hears of it | |
+
+## Gallery, sharing, variations, councils, DevTools, offline & media
+
+Files: `screens/gallery`, `share`, `diff-view`, `devtools`, `offline`, `quick-capture`.
+
+| Kind or function | Fields |
+|---|---|
+| `gallery_apps` (made) | Searchable mini-app catalog: `id`, `path` (`apps/<id>`), `title`, `about`, `icon`, `topic`, `tags` (`[str]`), `words`, `dark`, `hash`, `url` (when remote), `installed`, `in_pack`. Supports `where: { id, topic, tag }` and `find` |
+| `gallery_styles` (made) | Searchable style catalog: `id`, `path` (`styles/<id>`), `title`, `about`, `icon`, `topic`, `tags` (`[str]`), `words`, `dark`, `hash`, `style`, `url`, `installed`, `in_pack`. Supports `where: { id, tag }` and `find` |
+| `gallery_published` (made) | Recently bundled signed `// vampi 1` shares (newest 20): `id`, `gallery` (`published`), `kind` (`page` `style`), `target`, `title`, `hash`, `parts` (`[path]`), `modules` (count), `bundle` (signed text), `gist_file`, `at_ms`, `text` |
+| `shares` (made) | Active single-page guest share links (never holds tokens or hashes): `id`, `page`, `page_title`, `label` **w**, `mode` (`read` `edit`) **w**, `created_ms`, `expires_ms` **w** (optional), `expired`. Created with `<Trusted do={{ share, label, mode, expires_ms }} />` and revoked with `<Trusted do={{ revoke_share: id }} />` |
+| `share_invite` (made, owner seat only) | One row for the most recently created share on this seat: `id`, `share` (`created`), `page`, `title`, `label`, `mode`, `link`, `token`, `qr` (0/1 matrix), `created_ms`, `expires_ms`, `text`. Never exposed to guests or other devices |
+| `presence` (made, ephemeral in-memory, 30s TTL) | Active collaborators on a shared page: `id` (`<device>:<client>`), `page`, `device`, `name`, `color`, `x`, `y`, `selection`, `at_ms`. Updated via `app.do('presence', { page, x, y, selection, name, color })` (allowed without a press) |
+| `variants` (made) | A/B/C design variation sets (newest first): `id`, `page`, `path`, `title`, `prompt`, `chat`, `status` (`generating` `ready` `applied` `dismissed`), `winner`, `at_ms`, `applied_ms`, `variants`: `[{ slot, label, summary, hash, status, preview_path, added, removed, diff }]`. `<Preview page="<path>@variant:<set>:<slot>" />` renders each candidate live |
+| `inspect` (made, read-only, zero secrets) | Safe DevTools & Provenance X-Ray snapshot for the active page (or `where: { id }` / `{ page }`): `id`, `path`, `title`, `hash`, `ours`, `style`, `seat` (`{ page, params, width, height, back_depth }`), `saved`, `records` (kind counts & sanitized samples), `modules` (closure hashes, sizes, lines, draft/fault flags), `provenance` (`{ page_labels, seat_read, seat_held, kinds, modules, flows }`), `runs` (redacted recent runs with `calls`), `checks` (`{ ok, fault, draft_pending, version_count, module_count, record_kind_count, total_records, total_source_bytes, generated_at_ms }`) |
+| `councils` (made) | Multi-agent parallel runs (newest first): `id`, `prompt`, `mode` (`compare` `review`), `page`, `who`, `status` (`running` `done` `applied` `stopped`), `winner`, `round`, `at_ms`, `applied_ms`, `seats`: `[{ id, chat, agent, model, effort, role, status, text, thought, tools, changes, verdict, error, started_ms, ended_ms }]` |
+| `conflicts` (device) | Unresolved 3-way offline sync conflicts (`base` vs `remote` vs `local`): `id`, `env`, `kind`, `rec_id`, `op` (`add` `put` `del`), `base`, `local`, `remote`, `merged`, `fields` (`[str]`), `at_ms` |
+| `attachments` (device) | Pending file/image attachments queued for the next prompt (at most 12): `id`, `hash`, `name`, `mime`, `bytes`, `width`, `height`, `excerpt`, `url`, `at_ms`. `.remove` drops one; sent and cleared automatically by `app.ask` |
+| `scans` (device) | Camera, barcode, document scan results and native share-sheet handoffs (includes `id: 'last'` plus up to 20 recent rows): `id`, `seq`, `mode` (`photo` `barcode` `document` `share`), `value`, `format`, `dataUrl`, `mime`, `width`, `height`, `error`, `at_ms`. `.remove` dismisses |
+| `app.do('gallery_install', { id, kind, path, bundle, replace })` | Installs a validated gallery app/style or signed `// vampi 1` bundle with undo support |
+| `app.do('gallery_remix', { id, kind, prompt })` | Installs a gallery item and opens a pre-seeded agent chat to customize it |
+| `app.do('gallery_publish', { page, style, include_style })` | Bundles a page (plus transitive `parts/*` and optional style) into a signed `// vampi 1` bundle recorded in `gallery_published` |
+| `app.do('presence', { page, x, y, selection, name, color })` | Broadcasts ephemeral cursor/selection presence for `page` (allowed without a press) |
+| `app.do('request_variants', { page, prompt, count, chat })` | Starts an A/B(/C) design variation set (`count`: 2 or 3) |
+| `app.do('save_variant', { set, slot, label, summary, source })` | Validates and stores a candidate variant option in `set` |
+| `app.do('apply_variant', { set, slot, as_draft })` | Applies the chosen variant through normal save/draft/undo history |
+| `app.do('dismiss_variant', { set, slot })` | Dismisses one slot (or the entire set when `slot` is omitted) |
+| `app.do('council', { prompt, agents, mode, page, picked })` | Runs 2–6 agents in parallel (`mode`: `compare` or `review`) |
+| `app.do('council_winner', { council, seat })`, `('council_stop', { council })` | Applies a winning council seat or stops an active council |
+| `app.do('import', { kind, format, data })` | Imports CSV or JSON records into a writable user record kind |
+| `app.do('resolve_conflict', { id, choice })`, `('sync_now')` | Resolves an offline conflict (`choice`: `mine` `server` `merge`) or replays queued offline edits immediately |
+| `app.do('attach_file', { accept, multiple })`, `('remove_attachment', { id })`, `('clear_attachments')` | Opens the file/image picker after a press, or removes/clears pending attachments |
+| `app.do('scan', { mode })` | Opens camera, barcode, or document capture (`mode`: `photo` `barcode` `document`) after a press |
+| `app.do('popout', { page, params, alwaysOnTop, width, height })` | Opens a floating mini-app window after a press |
+| `app.do('audio_play', …)`, `('audio_speak', …)`, `('audio_stop', …)`, `('voice_start', …)`, `('voice_stop', …)` | Plays audio/TTS (allowed without a press) or starts/stops voice input (needs a press) |
 
 Two sizes of screen matter: from 860 points there is a rail beside the section; below, the list and the section are a page each.
 Each file also exports `states`: `{ 'a name': { records, params, press } }`, laid over `samples`, which the lab draws as further pictures.

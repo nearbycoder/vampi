@@ -3,7 +3,7 @@ import { useSettingsPlace, useMachine, SettingsColumn, SettingGroup, SettingRow,
 
 export const page = { title: 'Integrations', icon: 'link', about: 'Connect other software' }
 
-const GROUPS = ['Work', 'Mail and chat', 'Code', 'Files', 'Data', 'Hosting', 'Design and web', 'Business', 'Search']
+const GROUPS = ['Work', 'Mail and chat', 'Files', 'Code', 'Data', 'Hosting', 'Design and web', 'Business', 'Search']
 const STATES = {
   ready: { words: 'Connected', tone: 'good' }, connecting: { words: 'Connecting', busy: true }, key: { words: 'Key needed', tone: 'warn' }, sign_in: { words: 'Sign in needed', tone: 'warn' },
   refused: { words: 'Key not accepted', tone: 'bad' }, failed: { words: 'Does not answer', tone: 'bad' }, off: { words: 'Off', tone: 'muted/50' },
@@ -26,20 +26,32 @@ export default function SettingsIntegrations({ place }) {
   )
 }
 
+export function toolSummaryOf(c, connTools = []) {
+  const total = connTools.length > 0 ? Math.max(c.tools ?? 0, connTools.length) : (c.tools ?? 0)
+  if (total <= 0) return 'No tools'
+  const auto = connTools.length > 0
+    ? connTools.filter(t => t.mode === 'auto').length
+    : (c.auto_tools ?? (c.reads === 'auto' && c.writes === 'auto' ? total : 0))
+  return `${total} ${total === 1 ? 'tool' : 'tools'} · ${auto} auto`
+}
+
 export function ConnectionList({ connections, onOpen }) {
+  const tools = useRecords('tools')
   const order = c => ({ refused: 0, failed: 0, key: 1, sign_in: 1, connecting: 2, ready: 3, off: 4 })[c.status] ?? 4
   return (
     <SettingGroup title="Connected">
-      {[...connections].sort((a, b) => order(a) - order(b)).map(c => <ConnectionRow key={c.id} connection={c} onPress={() => onOpen(c.id)} />)}
+      {[...connections].sort((a, b) => order(a) - order(b)).map(c => (
+        <ConnectionRow key={c.id} connection={c} tools={tools.filter(t => t.connection === c.id)} onPress={() => onOpen(c.id)} />
+      ))}
     </SettingGroup>
   )
 }
 
-export function ConnectionRow({ connection: c, onPress }) {
-  const s = connectionState(c), fine = c.status === 'ready'
+export function ConnectionRow({ connection: c, tools = [], onPress }) {
+  const s = connectionState(c), fine = c.status === 'ready', summary = toolSummaryOf(c, tools)
   return (
     <SettingRow icon={<ServiceMark icon={c.icon} off={c.status === 'off'} />} title={c.title} label={`${c.title}, ${s.words}`} onPress={onPress}
-      about={screen.narrow ? <SettingStatus tone={s.tone} busy={s.busy}>{fine ? count(c.tools ?? 0, 'tool') : s.words}</SettingStatus> : fine ? [count(c.tools ?? 0, 'tool'), c.used && `used ${c.used}`].filter(Boolean).join(', ') : c.why || c.about}
+      about={screen.narrow ? <SettingStatus tone={s.tone} busy={s.busy}>{fine ? summary : s.words}</SettingStatus> : fine ? [summary, c.used && `used ${c.used}`].filter(Boolean).join(' · ') : c.why || c.about}
       end={!screen.narrow && <SettingStatus tone={s.tone} busy={s.busy}>{fine ? { auto: 'Changes without asking', ask: 'Asks before changes', off: 'Reads only', mixed: 'Asks before some changes' }[c.writes] : s.words}</SettingStatus>} />
   )
 }
@@ -48,17 +60,24 @@ export function ConnectionRow({ connection: c, onPress }) {
 
 export function Catalog({ entries, onOpen }) {
   const [find, setFind] = useState(''), [group, setGroup] = useState('')
-  const words = find.trim().toLowerCase(), has = (e, k) => String(e[k]).toLowerCase().includes(words)
+  const words = find.trim().toLowerCase(), has = (e, k) => String(e[k] ?? '').toLowerCase().includes(words)
+  const availableGroups = GROUPS.filter(g => entries.some(e => e.group === g))
+  const inGroup = group ? entries.filter(e => e.group === group) : entries
   // What a service does counts only when none is called that, so "calendar" does not bring up all that has dates.
-  const named = entries.filter(e => has(e, 'title')), hits = (words ? (named.length ? named : entries.filter(e => has(e, 'about'))) : entries).filter(e => words || !group || e.group === group)
+  const named = inGroup.filter(e => has(e, 'title'))
+  const hits = words ? (named.length ? named : inGroup.filter(e => has(e, 'about') || has(e, 'group'))) : inGroup
   return (
     <SettingGroup plain title="Add a service" action={<Button size="sm" icon="plus" onPress={() => onOpen('new')}>Your own server</Button>}>
       <Col w="fill" gap={12}>
-        {entries.length > 0 && <Input icon="search" value={find} onChange={setFind} placeholder={`Search ${entries.length} services`} />}
-        {entries.length > 0 && !words && <CatalogGroups value={group} groups={GROUPS.filter(g => entries.some(e => e.group === g))} onChange={setGroup} />}
+        {entries.length > 0 && (
+          <Input icon="search" value={find} onChange={setFind} placeholder={`Search ${entries.length} services`}
+            end={find && <Button size="sm" kind="quiet" icon="close" label="Clear service search" onPress={() => setFind('')} />} />
+        )}
+        {entries.length > 0 && <CatalogGroups value={group} groups={availableGroups} onChange={setGroup} />}
         {hits.length > 0 && <Grid minCol={screen.narrow ? 300 : 220} gap={8}>{hits.map(e => <CatalogTile key={e.id} entry={e} onPress={() => onOpen(e.id)} />)}</Grid>}
         {!hits.length && (
-          <Empty icon="search" title={words ? `Nothing here is called "${find.trim()}"` : 'The list of services is not here'} action={<Button icon="plus" onPress={() => onOpen('new')}>Add your own server</Button>}>
+          <Empty icon="search" title={words ? `Nothing${group ? ` in ${group}` : ''} matches "${find.trim()}"` : group ? `No services left in ${group}` : 'The list of services is not here'}
+            action={words || group ? <Button kind="plain" onPress={() => { setFind(''); setGroup('') }}>Show all services</Button> : <Button icon="plus" onPress={() => onOpen('new')}>Add your own server</Button>}>
             If it has an MCP server or an API with a key, it can still be connected.
           </Empty>
         )}
@@ -72,8 +91,10 @@ export function CatalogGroups({ value, groups, onChange }) {
   return (
     <Scroll dir="x" w="fill" gap={6}>
       {['', ...groups].map(g => (
-        <Row key={g || 'all'} w="hug" h={screen.narrow ? 38 : 28} pad={[12, 0]} radius="pill" bg={g === value ? 'raised' : undefined} border={g === value ? 'muted' : 'line'} borderW={s.line} hover={{ border: 'muted' }} onPress={() => onChange(g)} label={g || 'All services'}>
-          <Text size="sm" weight={500} lines={1} color={g === value ? 'text' : 'muted'}>{g || 'All'}</Text>
+        <Row key={g || 'all'} w="hug" h={screen.narrow ? 38 : 28} pad={[12, 0]} radius="pill"
+          bg={g === value ? 'accent/15' : undefined} border={g === value ? 'accent/60' : 'line'} borderW={s.line}
+          hover={{ border: g === value ? 'accent' : 'muted' }} onPress={() => onChange(g)} label={g || 'All'}>
+          <Text size="sm" weight={g === value ? 600 : 500} lines={1} color={g === value ? 'text' : 'muted'}>{g || 'All'}</Text>
         </Row>
       ))}
     </Scroll>
@@ -131,7 +152,7 @@ export function Connection({ connection: c, machine, onBack }) {
   const s = connectionState(c), tools = useRecords('tools', { where: { connection: c.id } })
   return (
     <SettingsColumn back="Integrations" onBack={onBack} title={c.title} mark={<ServiceMark icon={c.icon} size={44} off={c.status === 'off'} />}
-      about={<SettingStatus size="md" tone={s.tone} busy={s.busy}>{c.status === 'ready' ? `Connected, ${count(c.tools ?? 0, 'tool').toLowerCase()}` : s.words}</SettingStatus>}>
+      about={<SettingStatus size="md" tone={s.tone} busy={s.busy}>{c.status === 'ready' ? `Connected · ${toolSummaryOf(c, tools)}` : s.words}</SettingStatus>}>
       {c.status !== 'ready' && <ConnectionNeeds connection={c} machine={machine} />}
       {c.status === 'ready' && c.ideas?.length > 0 && <ConnectionIdeas ideas={c.ideas} />}
       {c.status === 'ready' && <ConnectionTools connection={c} tools={tools} />}
