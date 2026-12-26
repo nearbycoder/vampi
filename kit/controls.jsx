@@ -32,13 +32,21 @@ export function Button({ kind = 'plain', size = 'md', icon, iconEnd, onPress, of
   )
 }
 
-export function Input({ icon, label, wide = true, w, grow, end, h, ...rest }) {
+export function Input({ icon, label, wide = true, w, grow, end, h, clearable, onClear, ...rest }) {
   const s = useStyle()
   const high = h ?? (screen.narrow ? s.control.touch : s.control.h + 2)
+  const hasValue = rest.value !== undefined && rest.value !== null && String(rest.value).length > 0
+  const showClear = Boolean(clearable) && hasValue && !rest.off
   return (
     <Row w={w ?? (wide && !grow ? 'fill' : undefined)} grow={grow} minH={high} gap={8} pad={[12, rest.lines ? 9 : 0]} bg="surface" border="line" borderW={s.line} radius="control">
       {icon && <Icon name={icon} size={16} color="muted" />}
       <Entry grow label={label ?? rest.placeholder} {...rest} />
+      {showClear && (
+        <Row w={screen.narrow ? 28 : 22} h={screen.narrow ? 28 : 22} radius="pill" align="center" justify="center" hover={{ bg: 'raised' }}
+          label={label ? `Clear ${label}` : 'Clear'} cursor="pointer" onPress={() => { rest.onChange?.(''); onClear?.() }}>
+          <Icon name="close" size={13} color="muted" />
+        </Row>
+      )}
       {end}
     </Row>
   )
@@ -111,6 +119,7 @@ export function Tabs({ value, options, onChange }) {
 // What opens from a control: under it, or from below on a phone. `wide` is how wide the control is.
 export function Drop({ title, wide = 0, onClose, children }) {
   const s = useStyle()
+  useKey('escape', () => onClose?.())
   if (!screen.phone) return (
     <Layer place="under" onClose={onClose}>
       <Col minW={Math.max(wide, 180)} maxW={Math.max(wide, 360)} bg="raised" border="line" borderW={s.line} radius="control" shadow="pop" frost={28} enter="pop" clip>{children}</Col>
@@ -146,12 +155,32 @@ export function DropRow({ icon, dot, title, about, end, on, lit, danger, off, on
 }
 
 // Up and down go through `n` rows, Enter takes one. Gives the row the keys are on.
-function useRows(n, start, take) {
+function useRows(n, start, take, skip) {
   const [mark, setMark] = useState(-1), at = n ? Math.min(mark < 0 ? start : mark, n - 1) : -1
-  const step = by => { if (n) setMark((Math.max(at, by > 0 ? -1 : 0) + by + n) % n) }
+  const step = by => {
+    if (!n) return
+    let next = (Math.max(at, by > 0 ? -1 : 0) + by + n) % n
+    if (skip) {
+      for (let tries = 0; tries < n && skip(next); tries++) next = (next + by + n) % n
+      if (skip(next)) return
+    }
+    setMark(next)
+  }
   useKey('up', () => step(-1))
   useKey('down', () => step(1))
-  useKey('enter', () => { if (at >= 0) take(at) })
+  useKey('home', () => {
+    if (!n) return
+    let next = 0
+    if (skip) { while (next < n && skip(next)) next++; if (next >= n) return }
+    setMark(next)
+  })
+  useKey('end', () => {
+    if (!n) return
+    let next = n - 1
+    if (skip) { while (next >= 0 && skip(next)) next--; if (next < 0) return }
+    setMark(next)
+  })
+  useKey('enter', () => { if (at >= 0 && !skip?.(at)) take(at) })
   return [at, setMark]
 }
 
@@ -160,23 +189,24 @@ const LONG = 9, MANY = 60
 function Options({ value, options, onPick, nth, search = options.length > LONG }) {
   const s = useStyle(), [words, setWords] = useState(''), typed = useRef({ at: 0, words: '' })
   const low = words.trim().toLowerCase(), shown = low ? options.filter(o => `${o.label} ${o.about ?? ''}`.toLowerCase().includes(low)) : options
-  const [at, setMark] = useRows(shown.length, low ? 0 : shown.findIndex(o => o.value === value), i => onPick(shown[i].value))
+  const start = low ? shown.findIndex(o => !o.off) : shown.findIndex(o => o.value === value && !o.off)
+  const [at, setMark] = useRows(shown.length, start, i => onPick(shown[i].value), i => !!shown[i]?.off)
   // What was looked for is not there the next time.
   useEffect(() => () => { setWords(''); setMark(-1) }, [])
   useKey('*', k => {
     if (search || k.length !== 1) return
     const t = typed.current, on = now() - t.at < 900 ? t.words + k : k, same = [...on].every(c => c === k), find = same ? k : on
     typed.current = { at: now(), words: on }
-    for (let i = 0; i < shown.length; i++) { const j = (Math.max(at, 0) + i + (same ? 1 : 0)) % shown.length; if (shown[j].label.toLowerCase().startsWith(find)) return setMark(j) }
+    for (let i = 0; i < shown.length; i++) { const j = (Math.max(at, 0) + i + (same ? 1 : 0)) % shown.length; if (!shown[j].off && shown[j].label.toLowerCase().startsWith(find)) return setMark(j) }
   })
   const high = screen.phone ? 46 : 34, room = Math.min(screen.phone ? screen.height * 0.6 : 320, screen.height * 0.6)
-  const row = (o, i) => <DropRow key={'o' + i} icon={o.icon} dot={o.dot} title={o.label} about={o.about} on={o.value === value} lit={i === at} onPress={() => onPick(o.value)} />
+  const row = (o, i) => <DropRow key={'o' + i} icon={o.icon} dot={o.dot} title={o.label} about={o.about} off={o.off} on={o.value === value} lit={i === at} onPress={() => onPick(o.value)} />
   return (
     <Col w="fill" gap={0}>
       {search && (
         <Row w="fill" h={screen.phone ? 46 : 40} pad={[14, 0]} gap={10} border="line" borderW={s.line} borders="b">
           <Icon name="search" size={15} color="muted" />
-          <Entry grow value={words} onChange={v => { setWords(v); setMark(-1) }} onEnter={() => at >= 0 && onPick(shown[at].value)} focus={!screen.phone} label="Search" placeholder="Search" />
+          <Entry grow value={words} onChange={v => { setWords(v); setMark(-1) }} onEnter={() => at >= 0 && !shown[at]?.off && onPick(shown[at].value)} focus={!screen.phone} label="Search" placeholder="Search" />
         </Row>
       )}
       {shown.length > MANY && !shown.some(o => o.about)
