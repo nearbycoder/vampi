@@ -22,6 +22,15 @@ priv fn same(a: coven.Who, client: str, device: str) -> bool { a.client == clien
 /// whatever happens.
 priv fn take_room(h: Hall) -> coven.Room { std.sync.Mutex.with(h.den) { mut d => std.mem.replace(mut d.room, coven.Room.new(0)) } }
 
+/// Takes the room and snapshots connected client lines in a single lock acquisition so SSE flushing never re-locks `h.den` per event.
+priv fn take_room_and_lines(h: Hall) -> (coven.Room, Vec<Line>) {
+    std.sync.Mutex.with(h.den) { mut d =>
+        let r = std.mem.replace(mut d.room, coven.Room.new(0))
+        let lines = if d.lines.len() == 0 { [] } else { d.lines.clone() }
+        (move r, move lines)
+    }
+}
+
 priv fn put_room(h: Hall, move r: coven.Room) {
     let back = move r
     std.sync.Mutex.with(h.den) { mut d => std.mem.swap(mut back, mut d.room) }
@@ -29,11 +38,54 @@ priv fn put_room(h: Hall, move r: coven.Room) {
 
 priv fn connected(h: Hall) -> Vec<str> { std.sync.Mutex.with(h.den) { mut d => d.room.devices() } }
 
-/// Hands an event to the connection of its client. `false` when that is gone or takes no more.
-priv fn carry(o: coven.Out, h: Hall) -> bool needs { http.SseHub } {
-    let lines = std.sync.Mutex.with(h.den) { mut d => [l.conn for l in d.lines if same(l.who, o.client, o.device)] }
-    if lines.len() == 0 { return false }
-    http.SseHub.push_to(lines[0], http.SseFrame { event: o.event.clone(), id: "${o.id}", data: o.data.clone() })
+/// Finds the active SSE connection for `(client, device)` in a pre-snapshotted lines list with zero allocations and zero locks.
+priv fn find_conn(lines: Vec<Line>, client: str, device: str) -> Option<http.ConnId> {
+    for l in lines { if same(l.who, client, device) { return .Some(l.conn) } }
+    .None
+}
+
+/// Formats an SSE event id into a pre-sized buffer (max signed 64-bit decimal is 20 bytes).
+priv fn sse_id_str(id: i64) -> str {
+    let b = std.text.Builder.with_capacity(20)
+    b.push_i64(id)
+    b.finish()
+}
+
+/// Formats a complete SSE wire frame (`event:`, `id:`, `data:`) into a single pre-sized buffer.
+pub fn format_sse_payload(event: str, id: i64, data: str) -> str {
+    let cap = event.len() + data.len() + 48
+    let b = std.text.Builder.with_capacity(cap)
+    if event.len() > 0 {
+        b.push_str("event: ")
+        b.push_str(event)
+        b.push_byte('\n')
+    }
+    if id > 0 {
+        b.push_str("id: ")
+        b.push_i64(id)
+        b.push_byte('\n')
+    }
+    if !data.contains("\n") {
+        b.push_str("data: ")
+        b.push_str(data)
+        b.push_str("\n\n")
+    } else {
+        for line in data.split("\n") {
+            b.push_str("data: ")
+            b.push_str(line)
+            b.push_byte('\n')
+        }
+        b.push_byte('\n')
+    }
+    b.finish()
+}
+
+/// Builds an `http.SseFrame` from a `coven.Out` without cloning its `event` or `data` buffers.
+priv fn build_sse_frame(mut o: coven.Out) -> http.SseFrame {
+    let event = std.mem.take(mut o.event)
+    let data = std.mem.take(mut o.data)
+    let id = sse_id_str(o.id)
+    http.SseFrame { event, id, data }
 }
 
 priv fn tell(who: coven.Who, words: std.json.Value, h: Hall) { std.sync.Mutex.with(h.den) { mut d => d.room.tell(who, words); d.dirty = true } }
@@ -42,28 +94,42 @@ priv fn tell(who: coven.Who, words: std.json.Value, h: Hall) { std.sync.Mutex.wi
 priv fn send(h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } { send_to(.None, h)? }
 
 /// Sends what changed to `who` alone, or to everyone. The others get it when the server's thread comes by again, see [[Bell]].
+/// Coalesces all pending events for the round under a single pair of `h.den` lock acquisitions (take + return/update),
+/// avoiding per-event mutex locking and per-event connection-list allocations.
 priv fn send_to(who: Option<coven.Who>, h: Hall) needs { crypt.Crypt, coven.Shelf, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
     let from = now_ms()
-    let r = take_room(h)
+    let (r, lines) = take_room_and_lines(h)
     let waits = false
-    let some = false
+    let sent_count: u64 = 0
     let broken = ""
     try {
         waits = r.settle()?
         loop {
             let next = match who { .Some(w) => r.next_for(w)?, .None => r.next()? }
-            let o = match next { .Some(o) => o, .None => break }
-            some = true
+            let o = match next { .Some(o) => move o, .None => break }
+            sent_count += 1
             // It is still in the room's hands, and goes again when the client is back.
-            if !carry(o, h) { r.leave(coven.Who { device: o.device.clone(), client: o.client.clone() }) }
+            let ok = match find_conn(lines, o.client, o.device) {
+                .Some(conn) => http.SseHub.push_to(conn, build_sse_frame(mut o)),
+                .None => false,
+            }
+            if !ok { r.leave(coven.Who { device: o.device.clone(), client: o.client.clone() }) }
         }
     } catch { crypt.Broken { why } => broken = "${why} " }
-    put_room(h, move r)
+    let end = now_ms()
+    let elapsed = if end > from { end - from } else { 0 }
+    let next_due = end + std.num.clamp<u64>(elapsed * REST, ROUND_MS, REST_MS)
+    let back = move r
     std.sync.Mutex.with(h.den) { mut d =>
+        std.mem.swap(mut back, mut d.room)
         d.dirty = waits || (who is .Some(_) && d.dirty)
         d.rest = who is .Some(_)
-        if some { d.sent = now_ms() }
-        d.due = now_ms() + std.num.clamp<u64>((now_ms() - from) * REST, ROUND_MS, REST_MS)
+        if sent_count > 0 {
+            d.sent = end
+            d.flush_rounds += 1
+            d.flush_frames += sent_count
+        }
+        d.due = next_due
     }
     if broken.len() > 0 { fail crypt.Broken { why: broken } }
 }
@@ -76,11 +142,11 @@ priv fn is_due(h: Hall) -> bool needs { std.sys.Clock } {
 
 /// Seats a client that connected. It has one connection: a line may have dropped without anyone telling us yet.
 priv fn join(conn: http.ConnId, who: coven.Who, have: Vec<str>, last: i64, h: Hall) needs { crypt.Crypt, coven.Shelf, std.sys.Clock } fails { crypt.Broken } {
-    std.sync.Mutex.with(h.den) { mut d =>
+    let r = std.sync.Mutex.with(h.den) { mut d =>
         d.lines.retain { l => !same(l.who, who.client, who.device) }
         d.lines.push(Line { conn, who: who.clone() })
+        std.mem.replace(mut d.room, coven.Room.new(0))
     }
-    let r = take_room(h)
     let broken = ""
     try { r.join(who, have, last)? } catch { crypt.Broken { why } => broken = "${why} " }
     put_room(h, move r)
@@ -89,27 +155,35 @@ priv fn join(conn: http.ConnId, who: coven.Who, have: Vec<str>, last: i64, h: Ha
 
 /// A connection closed. When the client has another by now, that one stays.
 priv fn leave(conn: http.ConnId, h: Hall) needs { std.sys.Clock } {
-    let gone = std.sync.Mutex.with(h.den) { mut d =>
-        let out = [l.who.clone() for l in d.lines if l.conn == conn]
-        d.lines.retain { l => l.conn != conn }
-        out
+    std.sync.Mutex.with(h.den) { mut d =>
+        let any = false
+        for l in d.lines {
+            if l.conn == conn {
+                d.room.leave(coven.Who { device: l.who.device.clone(), client: l.who.client.clone() })
+                any = true
+            }
+        }
+        if any { d.lines.retain { l => l.conn != conn } }
     }
-    if gone.len() == 0 { return }
-    let r = take_room(h)
-    for who in gone { r.leave(who) }
-    put_room(h, move r)
 }
 
 /// Tells the clients of removed devices so, and sends them nothing more. They close their connections.
 priv fn dismiss_removed(h: Hall) needs { crypt.Crypt, http.SseHub, std.sys.Clock } fails { crypt.Broken } {
-    let r = take_room(h)
+    let (r, lines) = take_room_and_lines(h)
     let out: Vec<coven.Out> = []
     let broken = ""
     try { out = r.removed()? } catch { crypt.Broken { why } => broken = "${why} " }
-    put_room(h, move r)
-    for o in out {
-        let _ = carry(o, h)
-        std.sync.Mutex.with(h.den) { mut d => d.lines.retain { l => !same(l.who, o.client, o.device) } }
+    for o in mut out {
+        if find_conn(lines, o.client, o.device) is .Some(conn) {
+            let _ = http.SseHub.push_to(conn, build_sse_frame(mut o))
+        }
+    }
+    let back = move r
+    std.sync.Mutex.with(h.den) { mut d =>
+        std.mem.swap(mut back, mut d.room)
+        if out.len() > 0 {
+            d.lines.retain { l => !out.any({ o => same(l.who, o.client, o.device) }) }
+        }
     }
     if broken.len() > 0 { fail crypt.Broken { why: broken } }
 }
@@ -119,10 +193,14 @@ priv fn dismiss_removed(h: Hall) needs { crypt.Crypt, http.SseHub, std.sys.Clock
 /// there is a new kind to read.
 priv fn learn(beat: u64, h: Hall) needs { crypt.Crypt, std.sys.Clock } fails { crypt.Broken } {
     let now = now_ms()
-    let (on, busy) = std.sync.Mutex.with(h.den) { mut d => (d.learning, d.dirty || now < d.sent + QUIET_MS || now < d.learn_due) }
-    if busy { return }
-    if !on && beat % (1000 / TICK_MS) != 0 { return }
+    let should = std.sync.Mutex.with(h.den) { mut d =>
+        if d.dirty || now < d.sent + QUIET_MS || now < d.learn_due { false }
+        else { d.learning || beat % (1000 / TICK_MS) == 0 }
+    }
+    if !should { return }
     let more = coven.learn_ahead()?
+    let done = now_ms()
+    let elapsed = if done > now { done - now } else { 0 }
     // Most of the time is left to requests, which wait for the same thread.
-    std.sync.Mutex.with(h.den) { mut d => d.learning = more; d.learn_due = now_ms() + (now_ms() - now) * 4 + TICK_MS }
+    std.sync.Mutex.with(h.den) { mut d => d.learning = more; d.learn_due = done + elapsed * 4 + TICK_MS }
 }

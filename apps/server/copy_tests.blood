@@ -99,3 +99,117 @@ test "a damaged copy is no copy, and changes nothing" {
         assert (std.sys.Fs.list(dir)?).any({ e => e.name.starts_with("damaged-") })
     }
 }
+
+test "orphan .part cleanup runs during copy creation and copy rotation while protecting fresh .part and valid .db backups" {
+    provide { std.sys.Host } {
+        let dir = folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        lived(dir, "keep", ["laptop"])?
+        let db = std.path.join(dir, "crypt.db")
+        let copies = copies_dir(dir)
+
+        // Create an initial valid backup.
+        assert copy_file(db, dir, "vampi-1700000000-auto.db") == ""
+        let first_db = std.path.join(copies, "vampi-1700000000-auto.db")
+        assert std.sys.Fs.exists(first_db)?
+
+        // Seed orphaned .part files left by interrupted copies.
+        let part_a = std.path.join(copies, "vampi-1699990000-auto.db.part")
+        let part_b = std.path.join(copies, "vampi-1699995000.db.part")
+        std.sys.Fs.write_durable(part_a, std.bytes.of_str("partial-a"), .Stable)?
+        std.sys.Fs.write_durable(part_b, std.bytes.of_str("partial-b"), .Stable)?
+        let mtime_ms = std.sys.Fs.lstat(part_a)?.modified.ns / 1_000_000
+
+        // 1. Fresh .part files (<= 1 hour old) MUST be protected during copy creation and exact boundary checks.
+        assert copy_file_at(db, dir, "vampi-1700001000-auto.db", mtime_ms + 30 * 60_000) == ""
+        let at_limit = cleanup_copy_parts(dir, mtime_ms + coven.ORPHAN_PART_MAX_AGE_MS)
+        assert at_limit.scanned == 2 && at_limit.removed == 0
+        assert std.sys.Fs.exists(part_a)? && std.sys.Fs.exists(part_b)?
+        assert std.sys.Fs.exists(first_db)? && std.sys.Fs.exists(std.path.join(copies, "vampi-1700001000-auto.db"))?
+
+        // 2. Stale (> 1 hour old) orphaned .part files are cleaned up automatically during copy creation,
+        // while all valid .db backups stay untouched.
+        assert copy_file_at(db, dir, "vampi-1700002000-auto.db", mtime_ms + coven.ORPHAN_PART_MAX_AGE_MS + 60_000) == ""
+        assert !std.sys.Fs.exists(part_a)? && !std.sys.Fs.exists(part_b)?
+        assert copy_files(dir).len() == 3
+
+        // 3. Copy rotation (`drop <path>`) protects fresh .part files and sweeps stale (> 1h) orphan .part files.
+        let rot_part = std.path.join(copies, "vampi-1700003000-auto.db.part")
+        std.sys.Fs.write_durable(rot_part, std.bytes.of_str("in-flight-partial"), .Stable)?
+        let rot_mtime_ms = std.sys.Fs.lstat(rot_part)?.modified.ns / 1_000_000
+
+        let copied: std.sync.Channel<Copied> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move copied)
+        provide { sql.sqlite.Open(db, .{ trusted: true }) } {
+            // Rotation while rot_part is fresh (15 min old): drops target .db, preserves fresh .part and other .db backups.
+            do_other_at(dir, "drop vampi-1700000000-auto.db", copied, rot_mtime_ms + 15 * 60_000)
+            assert !std.sys.Fs.exists(first_db)?
+            assert std.sys.Fs.exists(rot_part)?
+            assert std.sys.Fs.exists(std.path.join(copies, "vampi-1700001000-auto.db"))?
+            assert std.sys.Fs.exists(std.path.join(copies, "vampi-1700002000-auto.db"))?
+
+            // Rotation once rot_part is stale (> 1h old): drops target .db AND removes stale .part, keeping remaining valid .db.
+            do_other_at(dir, "drop vampi-1700001000-auto.db", copied, rot_mtime_ms + coven.ORPHAN_PART_MAX_AGE_MS + 1)
+            assert !std.sys.Fs.exists(std.path.join(copies, "vampi-1700001000-auto.db"))?
+            assert !std.sys.Fs.exists(rot_part)?
+            assert std.sys.Fs.exists(std.path.join(copies, "vampi-1700002000-auto.db"))?
+            assert verify_backup(std.path.join(copies, "vampi-1700002000-auto.db")).issue == .Ok
+        }
+    }
+}
+
+test "verify_backup produces clear structured diagnostics for disk space, permission, corruption, missing, and non-Vampi files" {
+    provide { std.sys.Host } {
+        let dir = folder()?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        lived(dir, "diag", ["laptop"])?
+        let db = std.path.join(dir, "crypt.db")
+
+        // Valid Vampi database passes cleanly.
+        let ok = verify_backup(db)
+        assert ok.issue == .Ok && ok.message == ""
+
+        // Missing file -> Missing.
+        let missing = verify_backup(std.path.join(dir, "does-not-exist.db"))
+        assert missing.issue == .Missing && missing.message.contains("[missing]")
+
+        // Truncated file (< 100 bytes) -> fast Corruption without opening SQLite.
+        let tiny = std.path.join(dir, "tiny.db")
+        std.sys.Fs.write(tiny, [b for b in std.bytes.of_str("short")])?
+        let c_tiny = verify_backup(tiny)
+        assert c_tiny.issue == .Corruption && c_tiny.message.contains("[corruption]") && c_tiny.detail.contains("too small")
+
+        // Non-SQLite file (>= 100 bytes) -> fast header Corruption with no -wal/-shm sidecars left behind.
+        let junk = std.path.join(dir, "junk.db")
+        std.sys.Fs.write(junk, [0x41u8 for _i in 0..256])?
+        let c_junk = verify_backup(junk)
+        assert c_junk.issue == .Corruption && c_junk.message.contains("[corruption]") && c_junk.detail.contains("SQLite header")
+        assert !std.sys.Fs.exists("$junk-wal")? && !std.sys.Fs.exists("$junk-shm")?
+
+        // Valid SQLite database with no Vampi metadata -> NotVampi.
+        let empty_sql = std.path.join(dir, "empty.db")
+        provide { sql.sqlite.Open(empty_sql, .{}) } { sql.sqlite.Sqlite.pragma_exec("user_version = 1")? }
+        let c_not_vampi = verify_backup(empty_sql)
+        assert c_not_vampi.issue == .NotVampi && c_not_vampi.message.contains("[not_vampi]")
+
+        // Corrupted SQLite pages past header -> Corruption.
+        let damaged = std.path.join(dir, "damaged.db")
+        assert std.sys.Fs.copy_file(db, damaged)? > 0
+        spoil(damaged)?
+        let c_damaged = verify_backup(damaged)
+        assert c_damaged.issue == .Corruption && c_damaged.message.contains("[corruption]")
+
+        // Structured OS I/O error classification covers disk space, permission, missing, and busy.
+        assert classify_io_issue(.Other { code: std.os.ENOSPC }) == .DiskSpace
+        assert classify_io_issue(.Other { code: std.os.EFBIG }) == .DiskSpace
+        assert classify_io_issue(.Denied) == .Permission
+        assert classify_io_issue(.Other { code: std.os.EROFS }) == .Permission
+        assert classify_io_issue(.Other { code: std.os.EACCES }) == .Permission
+        assert classify_io_issue(.NotFound) == .Missing
+        assert classify_io_issue(.Other { code: std.os.EBUSY }) == .Busy
+        assert format_backup_diagnostic(.DiskSpace, "/data/copies/a.db", "no space left on device").contains("[disk_space]")
+        assert format_backup_diagnostic(.Permission, "/data/copies/a.db", "permission denied").contains("[permission]")
+        assert format_backup_diagnostic(.Corruption, "/data/copies/a.db", "malformed page").contains("[corruption]")
+        assert backup_issue_tag(.DiskSpace) == "disk_space" && backup_issue_tag(.Permission) == "permission" && backup_issue_tag(.Corruption) == "corruption"
+    }
+}
