@@ -68,9 +68,9 @@ priv fn after(prefix: str) -> str { "${prefix[0..prefix.len() - 1]}\n" }
 /// `n` in twelve digits, so that numbers in names are in order.
 pub fn padded(n: i64) -> str {
     let digits = "$n"
-    let out = ""
-    for _i in digits.len()..12 { out.push("0") }
-    "$out$digits"
+    if digits.len() >= 12 { return digits }
+    let zeros = "000000000000"
+    "${zeros[0..12 - digits.len()]}$digits"
 }
 
 /// The stored setting `name`, if any.
@@ -83,7 +83,10 @@ pub fn drop_meta(name: str) needs { Store } fails { Broken } { Store.write([.Dro
 /// Every setting whose name starts with `prefix`, by the rest of its name.
 pub fn metas(prefix: str) -> Vec<(str, str)> needs { Store } fails { Broken } {
     let at = "m\t$prefix"
-    [(p.key[at.len()..p.key.len()].clone(), p.value.clone()) for p in Store.scan(at, "$at\u{7f}", ALL, false, "")?]
+    let pairs = Store.scan(at, "$at\u{7f}", ALL, false, "")?
+    let out: Vec<(str, str)> = Vec.with_capacity(pairs.len())
+    for p in move pairs { out.push((p.key[at.len()..p.key.len()].clone(), move p.value)) }
+    out
 }
 
 /// A number no earlier call returned, even across restarts and deletes.
@@ -147,7 +150,12 @@ priv fn records(pairs: Vec<Pair>, prefix: str) -> Vec<Rec> {
 }
 
 /// Every record of `kind` in the order they were first added.
-pub fn all(kind: str) -> Vec<std.json.Value> needs { Store } fails { Broken } { [r.body.clone() for r in rows(kind)?] }
+pub fn all(kind: str) -> Vec<std.json.Value> needs { Store } fails { Broken } {
+    let rs = rows(kind)?
+    let out: Vec<std.json.Value> = Vec.with_capacity(rs.len())
+    for r in move rs { out.push(move r.body) }
+    out
+}
 
 /// The same with their numbers.
 pub fn rows(kind: str) -> Vec<Rec> needs { Store } fails { Broken } {
@@ -167,7 +175,9 @@ pub fn some(kind: str, last: str, limit: u64) -> Vec<Rec> needs { Store } fails 
 /// under a parent end in a padded number, so their order is the order they were added.
 pub fn under(kind: str, parent: str, limit: u64) -> Vec<std.json.Value> needs { Store } fails { Broken } {
     let prefix = "d\t$kind\t"
-    let out = [r.body.clone() for r in records(Store.scan("$prefix$parent.", "$prefix$parent/", limit, true, "")?, prefix)]
+    let rs = records(Store.scan("$prefix$parent.", "$prefix$parent/", limit, true, "")?, prefix)
+    let out: Vec<std.json.Value> = Vec.with_capacity(rs.len())
+    for r in move rs { out.push(move r.body) }
     out.reverse()
     out
 }
@@ -177,7 +187,10 @@ pub fn under(kind: str, parent: str, limit: u64) -> Vec<std.json.Value> needs { 
 pub fn holding(kind: str, words: str, limit: u64) -> Vec<std.json.Value> needs { Store } fails { Broken } {
     let raw = std.json.Value.Str { value: words.clone() }.encode()
     let prefix = "d\t$kind\t"
-    [r.body.clone() for r in records(Store.scan(prefix, after(prefix), limit, true, raw[1..raw.len() - 1].clone())?, prefix)]
+    let rs = records(Store.scan(prefix, after(prefix), limit, true, raw[1..raw.len() - 1].clone())?, prefix)
+    let out: Vec<std.json.Value> = Vec.with_capacity(rs.len())
+    for r in move rs { out.push(move r.body) }
+    out
 }
 
 /// An id for [[under]].
@@ -198,8 +211,12 @@ pub fn has(kind: str, id: str) -> bool needs { Store } fails { Broken } { Store.
 
 /// How many records each kind has, most first.
 pub fn counts() -> Vec<(str, u64)> needs { Store } fails { Broken } {
-    let out = [(p.key[2..p.key.len()].clone(), std.num.parse_u64(p.value) ?? 0) for p in Store.scan("c\t", "c\n", ALL, false, "")?]
-    out.retain { x => x.1 > 0 }
+    let pairs = Store.scan("c\t", "c\n", ALL, false, "")?
+    let out: Vec<(str, u64)> = Vec.with_capacity(pairs.len())
+    for p in move pairs {
+        let n = std.num.parse_u64(p.value) ?? 0
+        if n > 0 { out.push((p.key[2..p.key.len()].clone(), n)) }
+    }
     out.sort_by({ (a: (str, u64), b: (str, u64)) -> std.Ordering => b.1.cmp(a.1) })
     out
 }
@@ -287,30 +304,43 @@ pub fn forget(most: u64, kept: Vec<str>) -> bool needs { Store } fails { Broken 
 priv fn write(kind: str, id: str, before: Option<str>, now: Option<str>, move with: Vec<Edit>) needs { Crypt } fails { Broken } {
     let key = "d\t$kind\t$id"
     let n: i64 = 0
+    let changed = false
     match (before, now) {
         (.None, .None) => {}
-        (.Some(old), .Some(body)) => { n = std.num.parse_i64(old[0..12]) ?? 0; with.push(.Set { key, value: "${old[0..12]}$body" }) }
+        (.Some(old), .Some(body)) => {
+            n = std.num.parse_i64(old[0..12]) ?? 0
+            if old.len() < 12 || old[12..old.len()] != body {
+                with.push(.Set { key, value: "${old[0..12]}$body" })
+                changed = true
+            }
+        }
         (.None, .Some(body)) => {
             n = (std.num.parse_i64(meta("seq")? ?? "0") ?? 0) + 1
             with.push(.Set { key: "m\tseq", value: "$n" })
             with.push(.Set { key, value: "${padded(n)}$body" })
             with.push(.Set { key: "c\t$kind", value: "${count(kind)? + 1}" })
+            changed = true
         }
         (.Some(old), .None) => {
             n = std.num.parse_i64(old[0..12]) ?? 0
             with.push(.Drop { key })
             let left = count(kind)?
             with.push(.Set { key: "c\t$kind", value: "${if left > 0 { left - 1 } else { 0 }}" })
+            changed = true
         }
     }
     if with.len() == 0 { return }
-    let (gone, come) = (match before { .Some(old) => old.len() - 12, .None => 0u64 }, match now { .Some(body) => body.len(), .None => 0u64 })
-    if gone != come {
-        with.push(.Set { key: "b\t$kind", value: "${(bytes(kind)? + come).saturating_sub(gone)}" })
-        with.push(.Set { key: "m\trecords", value: "${(size("records")? + come).saturating_sub(gone)}" })
+    if changed {
+        let (gone, come) = (match before { .Some(old) => old.len() - 12, .None => 0u64 }, match now { .Some(body) => body.len(), .None => 0u64 })
+        if gone != come {
+            with.push(.Set { key: "b\t$kind", value: "${(bytes(kind)? + come).saturating_sub(gone)}" })
+            with.push(.Set { key: "m\trecords", value: "${(size("records")? + come).saturating_sub(gone)}" })
+        }
     }
     Store.write(with)?
-    Index.changed(kind, id, n, match before { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }, now.clone())
+    if changed {
+        Index.changed(kind, id, n, match before { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }, now.clone())
+    }
 }
 
 /// The next number of the journal, and the steps that add `e` to it.
@@ -350,17 +380,51 @@ priv fn entry_of(rev: i64, raw: str) -> Entry {
     }
 }
 
-priv fn commit(kind: str, id: str, now: Option<str>, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
-    let raw = Store.read("d\t$kind\t$id")?
+priv fn commit_raw(kind: str, id: str, raw: Option<str>, now: Option<str>, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
     let before: Option<str> = match raw { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }
     if before == now { return }
-    let with: Vec<Edit> = []
-    if is_journaled(kind) { journal(Entry { rev: 0, kind: kind.clone(), id: id.clone(), before, after: now.clone(), author: by.who.clone(), turn: by.turn.clone(), at_ms: now_ms() }, mut with)? }
+    let journaled = is_journaled(kind)
+    let with: Vec<Edit> = Vec.with_capacity(if journaled { 9 } else { 5 })
+    if journaled { journal(Entry { rev: 0, kind: kind.clone(), id: id.clone(), before, after: now.clone(), author: by.who.clone(), turn: by.turn.clone(), at_ms: now_ms() }, mut with)? }
     write(kind, id, raw, now, move with)?
 }
 
+priv fn commit(kind: str, id: str, now: Option<str>, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
+    commit_raw(kind, id, Store.read("d\t$kind\t$id")?, now, by)?
+}
+
 /// `v` without its `id`, which is the record's name and not part of it.
-priv fn bare(v: std.json.Value) -> str { if v.get_view("id") is .Some(_) { merge(v, std.json.Value.parse("{\"id\":null}") ?? .Null).encode() } else { v.encode() } }
+priv fn bare(v: std.json.Value) -> str {
+    if v.get_view("id") is .None { return v.encode() }
+    match v {
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() {
+                if keys.get(i) != "id" { out.push(keys.get(i), values.get(i)) }
+            }
+            out.finish().encode()
+        }
+        _ => v.encode(),
+    }
+}
+
+/// True when laying `fields` over `base` (and dropping `id`) would leave every field identical.
+priv fn patch_is_noop(base: std.json.Value, fields: std.json.Value) -> bool {
+    if !(base is .Object { .. }) || base.get_view("id") is .Some(_) { return false }
+    let .Object { keys, values } = fields else { return false }
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        if k == "id" { continue }
+        let v = values.get(i)
+        if v.is_null() {
+            if base.get_view(k) is .Some(_) { return false }
+        } else {
+            let .Some(cur) = base.get_view(k) else { return false }
+            if cur != v { return false }
+        }
+    }
+    true
+}
 
 /// Writes or deletes without a journal entry, for data that refreshes itself.
 pub fn pour(kind: str, id: str, now: Option<std.json.Value>) needs { Crypt } fails { Broken } {
@@ -369,17 +433,100 @@ pub fn pour(kind: str, id: str, now: Option<std.json.Value>) needs { Crypt } fai
 
 /// The same, and in the same breath sets or, with `.None`, drops notes: see [[set_meta]].
 pub fn pour_with(kind: str, id: str, now: Option<std.json.Value>, notes: Vec<(str, Option<str>)>) needs { Crypt } fails { Broken } {
-    let with: Vec<Edit> = [match n.1 { .Some(value) => .Set { key: "m\t${n.0}", value: value.clone() }, .None => .Drop { key: "m\t${n.0}" } } for n in notes]
+    let with: Vec<Edit> = Vec.with_capacity(notes.len() + 5)
+    for n in notes {
+        with.push(match n.1 { .Some(value) => .Set { key: "m\t${n.0}", value: value.clone() }, .None => .Drop { key: "m\t${n.0}" } })
+    }
     write(kind, id, Store.read("d\t$kind\t$id")?, match now { .Some(v) => .Some(bare(v)), .None => .None }, move with)?
 }
 
 /// Stores `body` whole, replacing any earlier record.
 pub fn put(kind: str, id: str, body: std.json.Value, by: By) needs { Crypt, std.sys.Clock } fails { Broken } { commit(kind, id, .Some(bare(body)), by)? }
 
+/// Stores many records of `kind` in a single [[Store.write]], skipping any whose body is unchanged.
+/// Preserves exact sequence, count, byte-size, journal, and [[Index]] semantics.
+pub fn put_many(kind: str, items: Vec<(str, std.json.Value)>, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
+    if items.len() == 0 { return }
+    let journaled = is_journaled(kind)
+    let seq = std.num.parse_i64(meta("seq")? ?? "0") ?? 0
+    let seq_dirty = false
+    let cnt = count(kind)?
+    let cnt_dirty = false
+    let kind_bytes = bytes(kind)?
+    let rec_bytes = size("records")?
+    let bytes_dirty = false
+    let rev = if journaled { std.num.parse_i64(meta("rev")? ?? "0") ?? 0 } else { 0 }
+    let j_bytes = if journaled { size("journal")? } else { 0 }
+    let j_dirty = false
+    let at = if journaled { now_ms() } else { 0 }
+    let with: Vec<Edit> = Vec.with_capacity(items.len() * (if journaled { 3 } else { 1 }) + 6)
+    let notified: Vec<(str, i64, Option<str>, str)> = Vec.with_capacity(items.len())
+    let local: Map<str, str> = Map.new()
+    for item in items {
+        let id = item.0
+        let body = bare(item.1)
+        let raw: Option<str> = match local.lookup(id) {
+            .Some(prev) => .Some(prev),
+            .None => Store.read("d\t$kind\t$id")?,
+        }
+        let before: Option<str> = match raw { .Some(old) => .Some(old[12..old.len()].clone()), .None => .None }
+        if before is .Some(prev_body) && prev_body == body { continue }
+        let n: i64 = 0
+        let next_raw = ""
+        let gone: u64 = 0
+        match raw {
+            .Some(old) => {
+                n = std.num.parse_i64(old[0..12]) ?? 0
+                gone = old.len() - 12
+                next_raw = "${old[0..12]}$body"
+            }
+            .None => {
+                seq += 1
+                seq_dirty = true
+                n = seq
+                cnt += 1
+                cnt_dirty = true
+                next_raw = "${padded(n)}$body"
+            }
+        }
+        if gone != body.len() {
+            kind_bytes = (kind_bytes + body.len()).saturating_sub(gone)
+            rec_bytes = (rec_bytes + body.len()).saturating_sub(gone)
+            bytes_dirty = true
+        }
+        if journaled {
+            rev += 1
+            j_dirty = true
+            let raw_e = Entry { rev: 0, kind: kind.clone(), id: id.clone(), before: before.clone(), after: .Some(body.clone()), author: by.who.clone(), turn: by.turn.clone(), at_ms: at }.encode()
+            j_bytes += raw_e.len()
+            with.push(.Set { key: "j\t${padded(rev)}", value: raw_e })
+            with.push(.Set { key: "v\t$kind\t$id\t${padded(rev)}", value: "" })
+        }
+        with.push(.Set { key: "d\t$kind\t$id", value: next_raw.clone() })
+        local.insert(id.clone(), move next_raw)
+        notified.push((id.clone(), n, before, body))
+    }
+    if with.len() == 0 { return }
+    if seq_dirty { with.push(.Set { key: "m\tseq", value: "$seq" }) }
+    if cnt_dirty { with.push(.Set { key: "c\t$kind", value: "$cnt" }) }
+    if bytes_dirty {
+        with.push(.Set { key: "b\t$kind", value: "$kind_bytes" })
+        with.push(.Set { key: "m\trecords", value: "$rec_bytes" })
+    }
+    if j_dirty {
+        with.push(.Set { key: "m\trev", value: "$rev" })
+        with.push(.Set { key: "m\tjournal", value: "$j_bytes" })
+    }
+    Store.write(with)?
+    for item in notified { Index.changed(kind, item.0, item.1, item.2, .Some(item.3.clone())) }
+}
+
 /// Lays `fields` over the record, creating it if needed.
 pub fn patch(kind: str, id: str, fields: std.json.Value, by: By) needs { Crypt, std.sys.Clock } fails { Broken } {
-    let base = match Store.read("d\t$kind\t$id")? { .Some(raw) => std.json.Value.parse(raw[12..raw.len()]) ?? std.json.Value.Null, .None => std.json.Value.Null }
-    put(kind, id, merge(base, fields), by)?
+    let raw = Store.read("d\t$kind\t$id")?
+    let base = match raw { .Some(old) => std.json.Value.parse(old[12..old.len()]) ?? std.json.Value.Null, .None => std.json.Value.Null }
+    if raw is .Some(_) && patch_is_noop(base, fields) { return }
+    commit_raw(kind, id, raw, .Some(bare(merge(base, fields))), by)?
 }
 
 pub fn delete(kind: str, id: str, by: By) needs { Crypt, std.sys.Clock } fails { Broken } { commit(kind, id, .None, by)? }

@@ -296,3 +296,139 @@ test "what there is is weighed as it changes, and the oldest changes go when the
         assert !forget(2_000, ["pages"])? && (std.num.parse_i64(meta("forgot")? ?? "0") ?? 0) > 100
     }
 }
+
+test "two-generation hot/warm cache retains hot keys across rollovers and invalidates both" {
+    let a = Ahead { fresh: std.BTreeMap.new<str, Fresh>(), last: Mark {}, apart: false }
+    for i in 0..KNOWN { ahead_learn(mut a, "k\t$i", .Some("v$i")) }
+    assert a.known.len() == KNOWN && a.warm.len() == 0
+    // One more key rolls `known` -> `warm` instead of wiping the cache.
+    ahead_learn(mut a, "roll\t0", .Some("r0"))
+    assert a.known.len() == 1 && a.warm.len() == KNOWN
+    // Reading a hot key from `warm` promotes it to `known`.
+    assert ahead_lookup(mut a, "k\t0") == .Some(.Some("v0"))
+    assert a.known.lookup("k\t0") == .Some(.Some("v0")) && a.warm.lookup("k\t0") is .None
+    // Fill `known` (currently 2 entries) past KNOWN to trigger a second rollover: `k\t0` moves to `warm` and survives, while cold `k\t1` is evicted.
+    for i in 0..KNOWN - 1 { ahead_learn(mut a, "gen2\t$i", .Some("g$i")) }
+    assert a.known.len() == 1 && a.warm.len() == KNOWN && a.warm.lookup("k\t0") == .Some(.Some("v0"))
+    assert ahead_lookup(mut a, "k\t1") is .None && ahead_lookup(mut a, "k\t0") == .Some(.Some("v0"))
+    // End-to-end invalidation: updating a key sitting in `warm` never serves a stale value.
+    let (out, back): (std.sync.Channel<Job>, std.sync.Channel<News>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+    defer { std.sync.Channel.release(move out); std.sync.Channel.release(move back) }
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Slate.None, Behind(out, back, false) } {
+        let left = Left {}
+        Store.write([.Set { key: "hot", value: "v1" }])?
+        keep_up(out, back, mut left)?
+        assert Store.read("hot")? == .Some("v1")
+        for i in 0..KNOWN + 2 { let _ = Store.read("cold\t$i")? }
+        // `hot` is now in `warm`; writing to it must invalidate `warm` as well as `known`.
+        Store.write([.Set { key: "hot", value: "v2" }])?
+        keep_up(out, back, mut left)?
+        assert Store.read("hot")? == .Some("v2")
+    }
+}
+
+test "sent queue cursor advances without churning and compacts at threshold" {
+    let a = Ahead { fresh: std.BTreeMap.new<str, Fresh>(), last: Mark {}, apart: false }
+    for i in 1u64..=70u64 {
+        let key = "s\t$i"
+        a.fresh.insert(key.clone(), Fresh { n: i, value: .Some("val$i") })
+        a.bytes += 100
+        a.sent.push((i, [key], 100))
+    }
+    ahead_seen(mut a, 30)
+    assert a.sent_head == 30 && a.sent.len() == 70 && a.bytes == 4_000
+    assert a.fresh.get_view("s\t30") is .None && a.fresh.get_view("s\t31") is .Some(_)
+    ahead_seen(mut a, 63)
+    assert a.sent_head == 63 && a.sent.len() == 70 && a.bytes == 700
+    // Crossing sent_head >= 64 && sent_head * 2 >= len triggers compaction.
+    ahead_seen(mut a, 64)
+    assert a.sent_head == 0 && a.sent.len() == 6 && a.bytes == 600 && a.sent[0].0 == 65
+    // Push more and drain all to confirm empty compaction resets cleanly.
+    for i in 71u64..=134u64 {
+        let key = "s\t$i"
+        a.fresh.insert(key.clone(), Fresh { n: i, value: .Some("val$i") })
+        a.bytes += 100
+        a.sent.push((i, [key], 100))
+    }
+    ahead_seen(mut a, 134)
+    assert a.sent_head == 0 && a.sent.len() == 0 && a.bytes == 0 && a.fresh.len() == 0
+}
+
+priv struct IoCount { reads: u64 = 0, writes: u64 = 0 }
+
+priv layer CountingStore(at: u64): Store needs { Store } {
+    fn read(key: str) -> Option<str> fails { Broken } {
+        std.hot.with_box_mut<IoCount, ()>(at) { mut c => c.reads += 1 }
+        Store.read(key)?
+    }
+    fn scan(from: str, to: str, limit: u64, back: bool, holding: str) -> Vec<Pair> fails { Broken } { Store.scan(from, to, limit, back, holding)? }
+    fn write(edits: Vec<Edit>) fails { Broken } {
+        std.hot.with_box_mut<IoCount, ()>(at) { mut c => c.writes += 1 }
+        Store.write(edits)?
+    }
+}
+
+priv fn io_reads(at: u64) -> u64 { std.hot.with_box_mut<IoCount, u64>(at) { mut c => c.reads } }
+priv fn io_writes(at: u64) -> u64 { std.hot.with_box_mut<IoCount, u64>(at) { mut c => c.writes } }
+
+test "unchanged writes short-circuit without store writes or journal noise" {
+    let counts = std.hot.box_new<IoCount>(IoCount {})
+    defer { let _ = std.hot.box_into_inner<IoCount>(counts) }
+    provide { std.sys.Clock.Fixed, InMemory } {
+        provide { CountingStore(counts), Indexed } {
+            put("cards", "a", obj(r#"{"title":"Feed","col":"todo","n":1}"#), ME)?
+            let rev1 = last_rev()?
+            let w0 = io_writes(counts)
+            // Identical put (even with id field present) writes nothing and keeps rev unchanged.
+            put("cards", "a", obj(r#"{"id":"a","title":"Feed","col":"todo","n":1}"#), ME)?
+            assert io_writes(counts) == w0 && last_rev()? == rev1
+            // Identical patch reads once, skips merge/encode, writes nothing, keeps rev unchanged.
+            let r0 = io_reads(counts)
+            patch("cards", "a", obj(r#"{"col":"todo","missing":null,"id":"ignored"}"#), ME)?
+            assert io_reads(counts) == r0 + 1 && io_writes(counts) == w0 && last_rev()? == rev1
+            // Identical pour writes nothing.
+            pour("cards", "a", .Some(obj(r#"{"title":"Feed","col":"todo","n":1}"#)))?
+            assert io_writes(counts) == w0
+            // pour_with on identical record still writes its meta note.
+            pour_with("cards", "a", .Some(obj(r#"{"title":"Feed","col":"todo","n":1}"#)), [("sync", .Some("ok"))])?
+            assert io_writes(counts) == w0 + 1 && meta("sync")? == .Some("ok") && last_rev()? == rev1
+            // Real patch still records journal entry and supports undo cleanly.
+            patch("cards", "a", obj(r#"{"col":"done"}"#), ME)?
+            assert last_rev()? == rev1 + 1
+            assert undo()? is .Some(c) && c.did == "changed"
+            assert (get("cards", "a")? ?? .Null).encode() == r#"{"title":"Feed","col":"todo","n":1,"id":"a"}"#
+        }
+    }
+}
+
+test "put_many matches sequential put on journal, undo, bytes, counts and batches writes" {
+    let items: Vec<(str, std.json.Value)> = Vec.with_capacity(85)
+    for i in 0..80i64 { items.push(("r$i", obj("{\"title\":\"Card $i\",\"n\":$i}"))) }
+    // Include an update to an earlier id in the same batch plus an identical no-op repeat.
+    items.push(("r5", obj(r#"{"title":"Card 5 updated","n":50}"#)))
+    items.push(("r5", obj(r#"{"title":"Card 5 updated","n":50}"#)))
+    items.push(("r10", obj(r#"{"title":"Card 10","n":10}"#)))
+    let seq_state = provide { std.sys.Clock.Fixed, InMemory, Indexed } {
+        for item in items { put("cards", item.0, item.1, ME)? }
+        everything()?
+    }
+    let io = std.hot.box_new<IoCount>(IoCount {})
+    defer { let _ = std.hot.box_into_inner<IoCount>(io) }
+    let bulk_state = provide { std.sys.Clock.Fixed, sql.sqlite.Memory, OnSql } {
+        provide { CountingStore(io), Indexed } {
+            put_many("cards", items, ME)?
+            assert io_writes(io) == 1
+            // Re-running put_many with all-unchanged records emits 0 store writes and 0 journal noise.
+            let rev_before = last_rev()?
+            put_many("cards", [("r0", obj(r#"{"title":"Card 0","n":0}"#)), ("r5", obj(r#"{"title":"Card 5 updated","n":50}"#))], ME)?
+            assert io_writes(io) == 1 && last_rev()? == rev_before
+            assert count("cards")? == 80 && counts()? == [("cards", 80u64)]
+            let snap = everything()?
+            // Undo reverts the last real change (r5 update) back to its prior value.
+            assert undo()? is .Some(c) && c.id == "r5" && c.did == "changed"
+            assert (get("cards", "r5")? ?? .Null).encode() == r#"{"title":"Card 5","n":5,"id":"r5"}"#
+            snap
+        }
+    }
+    assert bulk_state == seq_state
+}

@@ -86,3 +86,71 @@ test "a moment reads as a day and time where the person is" {
     assert moment(1_798_012_800_000, -6 * 3600) == "Wed 23 Dec, 02:00"
     assert moment(1_798_012_800_000, -9 * 3600) == "Tue 22 Dec, 23:00"
 }
+
+priv fn due_fixed(when: str, offset_secs: i32, after: str) -> str fails { std.Malformed } {
+    match next(when, { (_secs: i64) -> i32 => offset_secs }, ms(after)?) {
+        .Some(t) => std.time.format_rfc3339(std.time.Timestamp { ns: t * 1_000_000 }),
+        .None => "never",
+    }
+}
+
+/// Minute-by-minute reference oracle for fixed-offset schedules over bounded spans.
+priv fn brute_next_fixed(expr: str, offset_secs: i32, after_ms: i64, max_minutes: i64) -> Option<i64> fails { schedule.CronError } {
+    let cron = schedule.CronSchedule.parse(preset(expr))?
+    let start_min = (after_ms / 60_000) + 1
+    for step in 0..max_minutes {
+        let cand_ms = (start_min + step) * 60_000
+        if cron.matches_at_offset(cand_ms * 1_000_000, offset_secs.to_i64()) { return .Some(cand_ms) }
+    }
+    .None
+}
+
+test "sparse crons jump accurately across leap day, century rollover, year rollover and fractional offsets" {
+    // Year rollover
+    assert due_fixed("0 9 1 1 *", 0, "2026-01-01T09:00:00Z")? == "2027-01-01T09:00:00Z"
+    assert due_fixed("@yearly", 0, "2026-06-15T12:00:00Z")? == "2027-01-01T00:00:00Z"
+    // Leap day Feb 29 (including non-leap century year 2100 -> 2104)
+    assert due_fixed("30 14 29 2 *", 0, "2025-01-01T00:00:00Z")? == "2028-02-29T14:30:00Z"
+    assert due_fixed("30 14 29 2 *", 0, "2028-02-29T14:30:00Z")? == "2032-02-29T14:30:00Z"
+    assert due_fixed("0 0 29 2 *", 0, "2096-03-01T00:00:00Z")? == "2104-02-29T00:00:00Z"
+    // Weekly jump across year boundary (Mon Dec 28 2026 -> Mon Jan 4 2027)
+    assert due_fixed("0 8 * * 1", 0, "2026-12-28T08:00:00Z")? == "2027-01-04T08:00:00Z"
+    // Year rollover in Chicago CST (-06:00): 2026-12-31T23:00:00Z is 17:00 CST -> next Jan 1 00:00 CST is 06:00Z
+    assert due("0 0 1 1 *", "2026-12-31T23:00:00Z")? == "2027-01-01T06:00:00Z"
+    // Fractional timezone offsets: India (+05:30 = +19800s) and Newfoundland (-03:30 = -12600s)
+    assert due_fixed("0 9 1 1 *", 19_800, "2026-12-31T20:00:00Z")? == "2027-01-01T03:30:00Z"
+    assert due_fixed("30 14 29 2 *", -12_600, "2027-03-01T00:00:00Z")? == "2028-02-29T18:00:00Z"
+    // Exact parity against minute-by-minute reference across several offsets and month boundaries.
+    let base = ms("2028-02-27T23:45:00Z")?
+    for expr in ["0 8 * * 1", "30 14 29 2 *", "15 9 1 3 *", "45 23 * * 5", "0 0 1 * *"] {
+        for off in [0i32, 19_800i32, -21_600i32] {
+            let fast = next(expr, { (_s: i64) -> i32 => off }, base)
+            let ref_ans = brute_next_fixed(expr, off, base, 60 * 24 * 10)?
+            assert fast == ref_ans
+        }
+    }
+}
+
+test "50 sparse cron expressions execute rapidly with DST and UTC offsets" {
+    let zone = chicago()?
+    let exprs: Vec<str> = [
+        "0 9 1 1 *", "30 14 29 2 *", "0 8 * * 1", "15 6 31 12 *", "59 23 31 1 *",
+        "0 0 1 2 *", "5 12 15 3 *", "10 18 30 4 *", "20 7 1 5 *", "45 22 30 6 *",
+        "0 3 4 7 *", "30 9 15 8 *", "15 16 30 9 *", "0 20 31 10 *", "55 23 30 11 *",
+        "0 12 25 12 *", "0 0 29 2 1", "0 0 29 2 */7", "@yearly", "@annually",
+        "@monthly", "@weekly", "@daily", "@hourly", "0 8 * * 1-5",
+        "30 2 14 3 *", "30 1 7 11 *", "0 0 15 1,7 *", "0 6 1 3,6,9,12 *", "45 17 28 2 *",
+        "10 4 * * 0", "25 11 * * 3", "40 19 * * 6", "5 5 5 5 *", "11 11 11 11 *",
+        "0 0 31 3,5,8,10 *", "30 15 10-12 6 *", "0 9 1 4,10 *", "15 21 20 9 *", "50 2 1 11 *",
+        "0 7 * 1 1", "0 18 * 12 5", "30 8 1-7 * 1", "0 10 25-31 11 4", "0 0 13 * 5",
+        "12 13 14 2 *", "0 23 28-31 2 *", "30 0 1 6 *", "45 12 15 10 *", "5 9 29 2 *",
+    ]
+    assert exprs.len() == 50
+    let start = ms("2027-01-02T00:00:00Z")?
+    for e in exprs {
+        let u = next(e, { (_s: i64) -> i32 => 0i32 }, start)
+        let c = next(e, { (secs: i64) -> i32 => zone.offset_at(secs).offset_secs }, start)
+        assert u is .Some(tu) && tu > start
+        assert c is .Some(tc) && tc > start
+    }
+}

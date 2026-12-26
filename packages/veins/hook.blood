@@ -8,6 +8,9 @@ pub const HOOKS: [str; 5] = ["standard", "github", "stripe", "slack", "linear"]
 /// How far the time of a delivery may be from ours, in seconds.
 pub const HOOK_SECONDS: i64 = 300
 
+/// Maximum accepted webhook payload size (1 MiB) before computing HMACs.
+pub const MAX_HOOK_BYTES: u64 = 1_048_576
+
 /// What the host hands on of a request: headers by their small names.
 pub const HOOK_HEADERS: [str; 13] = [
     "webhook-id", "webhook-timestamp", "webhook-signature", "svix-id", "svix-timestamp", "svix-signature", "x-hub-signature-256", "x-github-delivery",
@@ -18,27 +21,132 @@ pub const HOOK_HEADERS: [str; 13] = [
 /// after [[HOOK_SECONDS]] anyway, so that they need not be kept for longer.
 pub struct Delivery { once: Vec<str>, timed: bool }
 
-priv fn header(headers: Vec<(str, str)>, name: str) -> str {
-    for h in headers { if h.0 == name { return h.1.trim().clone() } }
-    ""
+/// Indices into `headers` collected in a single pass (`none` sentinel = `headers.len()`).
+priv struct HookIdx {
+    none: u64
+    webhook_sig: u64
+    webhook_id: u64
+    webhook_ts: u64
+    svix_sig: u64
+    svix_id: u64
+    svix_ts: u64
+    stripe_sig: u64
+    slack_sig: u64
+    slack_ts: u64
+    linear_sig: u64
+    github_sig: u64
 }
 
-/// Whether one of `tags` is what `secret` makes of `signed`. The time that takes says nothing about how much of one was right.
-priv fn is_signed(secret: [u8], signed: [u8], tags: Vec<Vec<u8>>) -> bool {
+priv fn scan_headers(headers: Vec<(str, str)>) -> HookIdx {
+    let none = headers.len()
+    let idx = HookIdx {
+        none,
+        webhook_sig: none, webhook_id: none, webhook_ts: none,
+        svix_sig: none, svix_id: none, svix_ts: none,
+        stripe_sig: none, slack_sig: none, slack_ts: none,
+        linear_sig: none, github_sig: none,
+    }
+    for i in 0..none {
+        let name = headers[i].0
+        match name {
+            "webhook-signature" => if idx.webhook_sig == none { idx.webhook_sig = i },
+            "webhook-id" => if idx.webhook_id == none { idx.webhook_id = i },
+            "webhook-timestamp" => if idx.webhook_ts == none { idx.webhook_ts = i },
+            "svix-signature" => if idx.svix_sig == none { idx.svix_sig = i },
+            "svix-id" => if idx.svix_id == none { idx.svix_id = i },
+            "svix-timestamp" => if idx.svix_ts == none { idx.svix_ts = i },
+            "stripe-signature" => if idx.stripe_sig == none { idx.stripe_sig = i },
+            "x-slack-signature" => if idx.slack_sig == none { idx.slack_sig = i },
+            "x-slack-request-timestamp" => if idx.slack_ts == none { idx.slack_ts = i },
+            "linear-signature" => if idx.linear_sig == none { idx.linear_sig = i },
+            "x-hub-signature-256" => if idx.github_sig == none { idx.github_sig = i },
+            _ => {}
+        }
+    }
+    idx
+}
+
+priv fn at_idx(headers: Vec<(str, str)>, i: u64, none: u64) -> str {
+    if i < none { headers[i].1.trim().clone() } else { "" }
+}
+
+priv fn has_idx(headers: Vec<(str, str)>, i: u64, none: u64) -> bool {
+    i < none && headers[i].1.trim().len() > 0
+}
+
+/// Constant-time 32-byte tag comparison.
+priv fn ct_eq_32(a: [u8; 32], b: [u8; 32]) -> bool {
+    let diff: u8 = 0
+    for i in 0..32u64 { diff = diff | (a[i] ^ b[i]) }
+    diff == 0
+}
+
+/// Computes HMAC-SHA256 once and verifies against all candidate 32-byte tags in constant time.
+priv fn verify_tags(secret: [u8], signed: [u8], tags: Vec<[u8; 32]>) -> bool {
+    if tags.len() == 0 { return false }
+    let expected = std.crypto.hmac_sha256(secret, signed)
     let ok = false
-    for t in tags { if t.len() == 32 && std.crypto.hmac_sha256_verify(secret, signed, t) { ok = true } }
+    for t in tags { if ct_eq_32(expected, t) { ok = true } }
     ok
+}
+
+priv fn verify_one(secret: [u8], signed: [u8], tag: [u8; 32]) -> bool {
+    ct_eq_32(std.crypto.hmac_sha256(secret, signed), tag)
+}
+
+/// Strict unsigned ASCII decimal timestamp parser (seconds). Rejects empty, signed, or non-digit values.
+priv fn parse_timestamp(s: str) -> Option<i64> {
+    if s.len() == 0 || s.len() > 18 { return .None }
+    let acc: i64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        acc = acc * 10 + (b - '0').to_i64()
+    }
+    .Some(acc)
 }
 
 priv fn is_near(at: i64, now: i64) -> bool { at >= now - HOOK_SECONDS && at <= now + HOOK_SECONDS }
 
-priv fn from_base64(s: str) -> Option<Vec<u8>> {
-    let d = std.bytes.of_str(s)
-    if (try std.enc.base64_decode_vec(d, .Standard)).ok() is .Some(v) { return .Some(v) }
-    (try std.enc.base64_decode_vec(d, .StandardNoPad)).ok()
+priv fn hex_nibble(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { b - '0' }
+    else if b >= 'a' && b <= 'f' { b - 'a' + 10 }
+    else if b >= 'A' && b <= 'F' { b - 'A' + 10 }
+    else { 255 }
 }
 
-priv fn hex_tag(s: str) -> Vec<Vec<u8>> { match (try std.enc.hex_decode_vec(s)).ok() { .Some(t) if s.len() == 64 => [t], _ => [] } }
+/// Zero-allocation 64-char hex -> 32-byte tag decoder. Fails fast on wrong length or invalid nibble.
+priv fn decode_hex_32(s: str) -> Option<[u8; 32]> {
+    if s.len() != 64 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        let hi = hex_nibble(s.byte(i * 2))
+        let lo = hex_nibble(s.byte(i * 2 + 1))
+        if hi == 255 || lo == 255 { return .None }
+        out[i] = (hi << 4) | lo
+    }
+    .Some(out)
+}
+
+priv fn from_base64(s: str) -> Option<Vec<u8>> {
+    if s.len() == 0 { return .None }
+    let d = std.bytes.of_str(s)
+    if s.byte(s.len() - 1) == '=' {
+        (try std.enc.base64_decode_vec(d, .Standard)).ok()
+    } else {
+        (try std.enc.base64_decode_vec(d, .StandardNoPad)).ok()
+    }
+}
+
+/// Decodes a base64-encoded 32-byte HMAC tag, rejecting wrong lengths before decoding.
+priv fn decode_b64_32(s: str) -> Option<[u8; 32]> {
+    if s.len() != 43 && s.len() != 44 { return .None }
+    let .Some(v) = from_base64(s) else { return .None }
+    if v.len() != 32 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    .Some(out)
+}
 
 priv fn before_body(lead: str, body: [u8]) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(lead.len() + body.len())
@@ -47,65 +155,86 @@ priv fn before_body(lead: str, body: [u8]) -> std.bytes.Bytes {
     b
 }
 
-/// The way that these headers are signed in, or blank.
-priv fn hook_way(headers: Vec<(str, str)>) -> str {
-    if header(headers, "webhook-signature").len() > 0 || header(headers, "svix-signature").len() > 0 { "standard" }
-    else if header(headers, "stripe-signature").len() > 0 { "stripe" }
-    else if header(headers, "x-slack-signature").len() > 0 { "slack" }
-    else if header(headers, "linear-signature").len() > 0 { "linear" }
-    else if header(headers, "x-hub-signature-256").len() > 0 { "github" } else { "" }
-}
+/// Replay dedup key computed lazily only after signature and timestamp verification succeed.
+priv fn body_key(body: [u8]) -> str { "body:${std.enc.hex_32(std.crypto.sha256(body))}" }
 
 /// Checks a delivery for `source`, which may say how it has to be signed. `.None` is one that is not signed right, or is too old or too new.
 /// An empty secret never fits. The caller has to see that it did not come before.
 pub fn check_hook(source: std.json.Value, secret: str, body: [u8], headers: Vec<(str, str)>, now_ms: i64) -> Option<Delivery> {
-    let way = hook_way(headers)
-    let only = at(source, "hook").as_str() ?? ""
-    if secret.len() < 8 || way == "" || (only.len() > 0 && only != way) { return .None }
+    if secret.len() < 8 || body.len() > MAX_HOOK_BYTES || headers.len() == 0 { return .None }
+    let only = match source.get_view("hook") { .Some(v) => v.as_str() ?? "", .None => "" }
+    let h = scan_headers(headers)
+    let has_wh = has_idx(headers, h.webhook_sig, h.none)
+    let way = if has_wh || has_idx(headers, h.svix_sig, h.none) { "standard" }
+        else if has_idx(headers, h.stripe_sig, h.none) { "stripe" }
+        else if has_idx(headers, h.slack_sig, h.none) { "slack" }
+        else if has_idx(headers, h.linear_sig, h.none) { "linear" }
+        else if has_idx(headers, h.github_sig, h.none) { "github" } else { "" }
+    if way == "" || (only.len() > 0 && only != way) { return .None }
     let now = now_ms / 1000
     let key = std.bytes.of_str(secret)
-    // The body stands for itself, whatever name is put on it: only some of these ways sign that name.
-    let same = "body:${std.enc.hex_32(std.crypto.sha256(body))}"
     match way {
         "standard" => {
-            let lead = if header(headers, "webhook-signature").len() > 0 { "webhook" } else { "svix" }
-            let (id, at) = (header(headers, "$lead-id"), header(headers, "$lead-timestamp"))
-            if id == "" || id.len() > 200 || !is_near(std.num.parse_i64(at) ?? 0, now) { return .None }
-            if secret.starts_with("whsec_") { key = from_base64(secret[6..secret.len()].clone()) ?? return .None }
-            let tags: Vec<Vec<u8>> = []
-            for part in header(headers, "$lead-signature").split(" ") { if part.starts_with("v1,") && tags.len() < 8 { if from_base64(part[3..part.len()].clone()) is .Some(t) { tags.push(t) } } }
-            if !is_signed(key, before_body("$id.$at.", body).view_of(), tags) { return .None }
+            let (id, at, sig) = if has_wh {
+                (at_idx(headers, h.webhook_id, h.none), at_idx(headers, h.webhook_ts, h.none), at_idx(headers, h.webhook_sig, h.none))
+            } else {
+                (at_idx(headers, h.svix_id, h.none), at_idx(headers, h.svix_ts, h.none), at_idx(headers, h.svix_sig, h.none))
+            }
+            if id.len() == 0 || id.len() > 200 { return .None }
+            let .Some(ts) = parse_timestamp(at) else { return .None }
+            if !is_near(ts, now) { return .None }
+            let tags: Vec<[u8; 32]> = []
+            for part in sig.split(" ") {
+                if part.starts_with("v1,") && tags.len() < 8 {
+                    if decode_b64_32(part[3..part.len()]) is .Some(t) { tags.push(t) }
+                }
+            }
+            if tags.len() == 0 { return .None }
+            if secret.starts_with("whsec_") { key = from_base64(secret[6..secret.len()]) ?? return .None }
+            if !verify_tags(key, before_body("$id.$at.", body).view_of(), tags) { return .None }
             .Some(Delivery { once: ["id:$id"], timed: true })
         }
         "stripe" => {
-            let (at, tags): (str, Vec<Vec<u8>>) = ("", [])
-            for part in header(headers, "stripe-signature").split(",") {
+            let at = ""
+            let tags: Vec<[u8; 32]> = []
+            for part in at_idx(headers, h.stripe_sig, h.none).split(",") {
                 let p = part.trim()
                 if p.starts_with("t=") { at = p[2..p.len()].clone() }
-                if p.starts_with("v1=") && tags.len() < 8 { for t in hex_tag(p[3..p.len()].clone()) { tags.push(t.clone()) } }
+                else if p.starts_with("v1=") && tags.len() < 8 {
+                    if decode_hex_32(p[3..p.len()]) is .Some(t) { tags.push(t) }
+                }
             }
-            if !is_near(std.num.parse_i64(at) ?? 0, now) || !is_signed(key, before_body("$at.", body).view_of(), tags) { return .None }
+            let .Some(ts) = parse_timestamp(at) else { return .None }
+            if !is_near(ts, now) || tags.len() == 0 { return .None }
+            if !verify_tags(key, before_body("$at.", body).view_of(), tags) { return .None }
             // Stripe sends an event again under a new time, with the same id in it.
-            .Some(Delivery { once: [same], timed: false })
+            .Some(Delivery { once: [body_key(body)], timed: false })
         }
         "slack" => {
-            let (at, said) = (header(headers, "x-slack-request-timestamp"), header(headers, "x-slack-signature"))
-            if !is_near(std.num.parse_i64(at) ?? 0, now) || !said.starts_with("v0=") { return .None }
-            if !is_signed(key, before_body("v0:$at:", body).view_of(), hex_tag(said[3..said.len()].clone())) { return .None }
-            .Some(Delivery { once: ["$at $same"], timed: true })
+            let at = at_idx(headers, h.slack_ts, h.none)
+            let .Some(ts) = parse_timestamp(at) else { return .None }
+            if !is_near(ts, now) { return .None }
+            let said = at_idx(headers, h.slack_sig, h.none)
+            if !said.starts_with("v0=") { return .None }
+            let .Some(tag) = decode_hex_32(said[3..said.len()]) else { return .None }
+            if !verify_one(key, before_body("v0:$at:", body).view_of(), tag) { return .None }
+            .Some(Delivery { once: ["$at ${body_key(body)}"], timed: true })
         }
         "linear" => {
-            if !is_signed(key, body, hex_tag(header(headers, "linear-signature"))) { return .None }
+            let .Some(tag) = decode_hex_32(at_idx(headers, h.linear_sig, h.none)) else { return .None }
+            if !verify_one(key, body, tag) { return .None }
             // The time is in what is signed, in milliseconds.
-            let sent = at(std.json.Value.parse_bytes(body) ?? .Null, "webhookTimestamp").as_i64() ?? 0
-            if !is_near(sent / 1000, now) { return .None }
-            .Some(Delivery { once: [same], timed: true })
+            let .Some(sent) = at(std.json.Value.parse_bytes(body) ?? .Null, "webhookTimestamp").as_i64() else { return .None }
+            if sent <= 0 || !is_near(sent / 1000, now) { return .None }
+            .Some(Delivery { once: [body_key(body)], timed: true })
         }
         _ => {
-            let said = header(headers, "x-hub-signature-256")
-            if !said.starts_with("sha256=") || !is_signed(key, body, hex_tag(said[7..said.len()].clone())) { return .None }
+            let said = at_idx(headers, h.github_sig, h.none)
+            if !said.starts_with("sha256=") { return .None }
+            let .Some(tag) = decode_hex_32(said[7..said.len()]) else { return .None }
+            if !verify_one(key, body, tag) { return .None }
             // GitHub signs neither a time nor the number of the delivery, so what was sent once is known by itself, for long.
-            .Some(Delivery { once: [same], timed: false })
+            .Some(Delivery { once: [body_key(body)], timed: false })
         }
     }
 }
