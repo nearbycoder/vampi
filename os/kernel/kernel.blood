@@ -226,9 +226,14 @@ priv struct KernelState {
     blk_base: Option<u64>
     rng_base: Option<u64>
     net_base: Option<u64>
+    blk_dev_box: u64
+    diskfs_box: u64
     blk_sectors: u64
     fs_generation: u64
     fs_files: u64
+    cache_hits: u64
+    cache_misses: u64
+    cache_entries: u64
     rng_source: str
     pairing_code: str
     cards: u64
@@ -244,9 +249,14 @@ priv fn ensure_state() -> u64 needs { Cpu } {
         blk_base: .None,
         rng_base: .None,
         net_base: .None,
+        blk_dev_box: 0,
+        diskfs_box: 0,
         blk_sectors: 0,
         fs_generation: 0,
         fs_files: 0,
+        cache_hits: 0,
+        cache_misses: 0,
+        cache_entries: 0,
         rng_source: "none",
         pairing_code: "",
         cards: 0,
@@ -357,8 +367,9 @@ priv fn cmdline_u64(cmdline: str, key: str) -> Option<u64> {
     }
 }
 
-/// Mounts the crash-safe `DiskFs` over VirtIO-Blk and runs `packages/crypt` on `/crypt.db`.
-/// On boot 1 (fresh disk), writes a card and flushes; on boot 2+, reopens and verifies persistence!
+/// Mounts the crash-safe `DiskFs` (with 64-entry 4 KiB LRU block cache) over VirtIO-Blk and
+/// runs `packages/crypt` on `/crypt.db`. Keeps `VirtioBlk` and `DiskFs` mounted in `KernelState`
+/// so `step_net` can serve live persistent `/api/records/*` CRUD traffic over the same warm cache.
 @export("vampi_step_disk") pub fn step_disk() {
     provide { Cpu, KernelClock, HardwareMmio } {
         let state_box = ensure_state()
@@ -373,14 +384,23 @@ priv fn cmdline_u64(cmdline: str, key: str) -> Option<u64> {
         }
         let sectors = dev.sectors
         let dev_box = std.hot.box_new<kernel.blk.VirtioBlk>(move dev)
-        defer std.hot.box_drop<kernel.blk.VirtioBlk>(dev_box)
 
         provide { kernel.blk.VirtioBlock(dev_box) } {
             let fs_state = kernel.diskfs.DiskFsState.mount() catch {
-                e => { say("disk: mount failed (${e.path})"); return }
+                e => {
+                    std.hot.box_drop<kernel.blk.VirtioBlk>(dev_box)
+                    say("disk: mount failed (${e.path})")
+                    return
+                }
             }
             let fs_box = std.hot.box_new<kernel.diskfs.DiskFsState>(move fs_state)
-            defer std.hot.box_drop<kernel.diskfs.DiskFsState>(fs_box)
+
+            // Keep VirtioBlk + DiskFsState mounted for live HTTP CRUD in `step_net`.
+            std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+                st.blk_dev_box = dev_box
+                st.diskfs_box = fs_box
+                st.blk_sectors = sectors
+            }
 
             provide { kernel.diskfs.DiskFs(fs_box) } {
                 try {
@@ -394,26 +414,30 @@ priv fn cmdline_u64(cmdline: str, key: str) -> Option<u64> {
                             let hist = crypt.history(10)?.len()
                             let st_now = std.hot.with_box<kernel.diskfs.DiskFsState, kernel.diskfs.DiskFsStats>(fs_box) { s => s.stats() }
                             std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
-                                st.blk_sectors = sectors
                                 st.fs_generation = st_now.generation
                                 st.fs_files = st_now.file_count
+                                st.cache_hits = st_now.cache_hits
+                                st.cache_misses = st_now.cache_misses
+                                st.cache_entries = st_now.cache_entries
                                 st.cards = cards
                                 st.history = hist
                             }
-                            say("disk: boot 1 wrote /crypt.db: $cards card, $hist changes, fs_gen=${st_now.generation}, sectors=$sectors")
+                            say("disk: boot 1 wrote /crypt.db: $cards card, $hist changes, fs_gen=${st_now.generation}, cache_hits=${st_now.cache_hits}, cache_misses=${st_now.cache_misses}, sectors=$sectors")
                         } else {
                             let card_json = (crypt.get("cards", "persist-1")? ?? std.json.Value.Null).encode()
                             let cards = existing.len()
                             let hist = crypt.history(10)?.len()
                             let st_now = std.hot.with_box<kernel.diskfs.DiskFsState, kernel.diskfs.DiskFsStats>(fs_box) { s => s.stats() }
                             std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
-                                st.blk_sectors = sectors
                                 st.fs_generation = st_now.generation
                                 st.fs_files = st_now.file_count
+                                st.cache_hits = st_now.cache_hits
+                                st.cache_misses = st_now.cache_misses
+                                st.cache_entries = st_now.cache_entries
                                 st.cards = cards
                                 st.history = hist
                             }
-                            say("disk: boot 2 reopened /crypt.db: $cards card, $hist changes, card=$card_json, fs_gen=${st_now.generation}, sectors=$sectors")
+                            say("disk: reopened /crypt.db: $cards card(s), $hist changes, card=$card_json, fs_gen=${st_now.generation}, cache_hits=${st_now.cache_hits}, cache_misses=${st_now.cache_misses}, sectors=$sectors")
                         }
                     }
                 } catch {
@@ -425,8 +449,66 @@ priv fn cmdline_u64(cmdline: str, key: str) -> Option<u64> {
     }
 }
 
+priv fn sync_diskfs_and_counts(state_box: u64, diskfs_box: u64) needs { kernel.blk.BlockDevice, crypt.Crypt } {
+    if diskfs_box != 0 {
+        let fs = std.hot.box_take<kernel.diskfs.DiskFsState>(diskfs_box)
+        if fs.dirty {
+            let _ = try fs.commit()
+        }
+        let st_now = fs.stats()
+        std.hot.box_put<kernel.diskfs.DiskFsState>(diskfs_box, move fs)
+        let cards = (try crypt.all("cards")).unwrap_or([]).len()
+        let hist = (try crypt.history(100)).unwrap_or([]).len()
+        std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+            st.fs_generation = st_now.generation
+            st.fs_files = st_now.file_count
+            st.cache_hits = st_now.cache_hits
+            st.cache_misses = st_now.cache_misses
+            st.cache_entries = st_now.cache_entries
+            st.cards = cards
+            st.history = hist
+        }
+    }
+}
+
+/// Live `RecordBackend` that writes directly to persistent `/crypt.db`, flushes `DiskFs`
+/// write-through to VirtIO-Blk, and refreshes `KernelState` metrics for `/api/status`.
+priv layer KernelCryptRecords(state_box: u64, diskfs_box: u64): kernel.net.RecordBackend needs { kernel.blk.BlockDevice, crypt.Crypt, std.sys.Clock } {
+    fn list_records(kind: str) -> kernel.net.ApiResp {
+        kernel.net.crypt_list_records(kind)
+    }
+    fn get_record(kind: str, id: str) -> kernel.net.ApiResp {
+        kernel.net.crypt_get_record(kind, id)
+    }
+    fn create_record(kind: str, body: str) -> kernel.net.ApiResp {
+        let resp = kernel.net.crypt_create_record(kind, body)
+        if resp.code == 201 {
+            sync_diskfs_and_counts(state_box, diskfs_box)
+        }
+        resp
+    }
+    fn delete_record(kind: str, id: str) -> kernel.net.ApiResp {
+        let resp = kernel.net.crypt_delete_record(kind, id)
+        if resp.code == 200 {
+            sync_diskfs_and_counts(state_box, diskfs_box)
+        }
+        resp
+    }
+}
+
 priv fn current_status(state_box: u64) -> kernel.net.ApplianceStatus needs { Cpu } {
     let uptime_ms = Cpu.mono_ns() / 1_000_000
+    let diskfs_box = std.hot.with_box<KernelState, u64>(state_box) { st => st.diskfs_box }
+    if diskfs_box != 0 {
+        let fs_stats = std.hot.with_box<kernel.diskfs.DiskFsState, kernel.diskfs.DiskFsStats>(diskfs_box) { s => s.stats() }
+        std.hot.with_box_mut<KernelState, ()>(state_box) { mut st =>
+            st.fs_generation = fs_stats.generation
+            st.fs_files = fs_stats.file_count
+            st.cache_hits = fs_stats.cache_hits
+            st.cache_misses = fs_stats.cache_misses
+            st.cache_entries = fs_stats.cache_entries
+        }
+    }
     std.hot.with_box<KernelState, kernel.net.ApplianceStatus>(state_box) { st =>
         kernel.net.ApplianceStatus {
             uptime_ms,
@@ -434,6 +516,10 @@ priv fn current_status(state_box: u64) -> kernel.net.ApplianceStatus needs { Cpu
             blk_sectors: st.blk_sectors,
             fs_generation: st.fs_generation,
             fs_files: st.fs_files,
+            cache_hits: st.cache_hits,
+            cache_misses: st.cache_misses,
+            cache_entries: st.cache_entries,
+            cache_capacity: kernel.diskfs.BLOCK_CACHE_CAPACITY,
             rng_source: st.rng_source.clone(),
             pairing_code: st.pairing_code.clone(),
             cards: st.cards,
@@ -447,21 +533,23 @@ priv fn self_check_http(status: kernel.net.ApplianceStatus, mac: [u8; 6], ip: [u
     let cli_ip: [u8; 4] = [172, 16, 0, 1]
     let stack = kernel.net.NetStack.new(mac, ip, 8080)
 
-    // Craft SYN -> ACK -> GET /api/hello directly into NetStack to prove in-kernel HTTP stack.
-    let syn = make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 100, 0, kernel.net.TCP_SYN, b"")
-    let r1 = stack.on_frame(syn, status)
-    if r1.len() != 1 { return "syn failed" }
-    let srv_isn = ((r1[0][38].to_u32() << 24) | (r1[0][39].to_u32() << 16) | (r1[0][40].to_u32() << 8) | r1[0][41].to_u32())
-    let _ = stack.on_frame(make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 101, srv_isn + 1, kernel.net.TCP_ACK, b""), status)
-    let req = b"GET /api/hello HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
-    let r3 = stack.on_frame(make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 101, srv_isn + 1, kernel.net.TCP_PSH | kernel.net.TCP_ACK, req), status)
-    if r3.len() < 1 || r3[0].len() <= 54 { return "http failed" }
-    let b = std.bytes.Bytes.new()
-    b.push_bytes(r3[0][54..])
-    let full = b.to_str() ?? ""
-    // Extract JSON body after `\r\n\r\n`.
-    let parts = full.split("\r\n\r\n")
-    if parts.len() >= 2 { parts[1].clone() } else { full }
+    provide { kernel.net.NoRecords } {
+        // Craft SYN -> ACK -> GET /api/hello directly into NetStack to prove in-kernel HTTP stack.
+        let syn = make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 100, 0, kernel.net.TCP_SYN, b"")
+        let r1 = stack.on_frame(syn, status)
+        if r1.len() != 1 { return "syn failed" }
+        let srv_isn = ((r1[0][38].to_u32() << 24) | (r1[0][39].to_u32() << 16) | (r1[0][40].to_u32() << 8) | r1[0][41].to_u32())
+        let _ = stack.on_frame(make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 101, srv_isn + 1, kernel.net.TCP_ACK, b""), status)
+        let req = b"GET /api/hello HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
+        let r3 = stack.on_frame(make_tcp_pkt(cli_mac, mac, cli_ip, ip, 49152, 8080, 101, srv_isn + 1, kernel.net.TCP_PSH | kernel.net.TCP_ACK, req), status)
+        if r3.len() < 1 || r3[0].len() <= 54 { return "http failed" }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(r3[0][54..])
+        let full = b.to_str() ?? ""
+        // Extract JSON body after `\r\n\r\n`.
+        let parts = full.split("\r\n\r\n")
+        if parts.len() >= 2 { parts[1].clone() } else { full }
+    }
 }
 
 priv fn make_tcp_pkt(
@@ -505,13 +593,45 @@ priv fn make_tcp_pkt(
     out.into_vec()
 }
 
+priv fn run_serve_loop(
+    mut vnet: kernel.net.VirtioNet,
+    state_box: u64,
+    ip: [u8; 4],
+    serve_target: u64,
+) needs { Cpu, kernel.virtio.Mmio, kernel.net.RecordBackend } {
+    let stack = kernel.net.NetStack.new(vnet.mac, ip, 8080)
+    let garp = kernel.net.build_gratuitous_arp(vnet.mac, ip)
+    let _ = try vnet.send_frame(garp)
+    say("net: serving http://172.16.0.2:8080 (target=$serve_target, features=${format_hex(vnet.features)}, garp_tx=${vnet.tx_packets})")
+    let deadline = Cpu.mono_ns() + 10_000_000_000
+    let drain_until: u64 = 0
+    while Cpu.mono_ns() < deadline {
+        if drain_until != 0 && Cpu.mono_ns() >= drain_until { break }
+        if vnet.poll_rx() is .Some(frame) {
+            let replies = stack.on_frame(frame, current_status(state_box))
+            for rep in replies {
+                let _ = try vnet.send_frame(rep)
+            }
+            if stack.http_requests >= serve_target && drain_until == 0 {
+                drain_until = Cpu.mono_ns() + 200_000_000
+            }
+        } else {
+            Cpu.pause()
+        }
+    }
+    say("net: served ${stack.http_requests} http, ${stack.arp_replies} arp, ${stack.icmp_replies} icmp (rx=${vnet.rx_packets}, tx=${vnet.tx_packets})")
+}
+
 /// Initializes VirtIO-Net, verifies the ARP/IPv4/ICMP/TCP/HTTP stack in-kernel, and when
-/// `vampi.serve=N` is present on the PVH command line, serves live HTTP traffic on 172.16.0.2:8080.
+/// `vampi.serve=N` is present on the PVH command line, serves live HTTP traffic (including
+/// persistent `GET/POST/DELETE /api/records/{kind}` against `/crypt.db`) on 172.16.0.2:8080.
 @export("vampi_step_net") pub fn step_net() {
-    provide { Cpu, HardwareMmio } {
+    provide { Cpu, KernelClock, HardwareMmio } {
         let state_box = ensure_state()
         let net_opt = std.hot.with_box<KernelState, Option<u64>>(state_box) { st => st.net_base }
         let cmdline = std.hot.with_box<KernelState, str>(state_box) { st => st.cmdline.clone() }
+        let blk_dev_box = std.hot.with_box<KernelState, u64>(state_box) { st => st.blk_dev_box }
+        let diskfs_box = std.hot.with_box<KernelState, u64>(state_box) { st => st.diskfs_box }
         let ip: [u8; 4] = [172, 16, 0, 2]
         let default_mac: [u8; 6] = [0x02, 0x56, 0x41, 0x4D, 0x50, 0x49]
 
@@ -525,27 +645,31 @@ priv fn make_tcp_pkt(
 
             let serve_target = cmdline_u64(cmdline, "vampi.serve=") ?? 0
             if serve_target > 0 {
-                let stack = kernel.net.NetStack.new(vnet.mac, ip, 8080)
-                let garp = kernel.net.build_gratuitous_arp(vnet.mac, ip)
-                let _ = try vnet.send_frame(garp)
-                say("net: serving http://172.16.0.2:8080 (target=$serve_target, features=${format_hex(vnet.features)}, garp_tx=${vnet.tx_packets})")
-                let deadline = Cpu.mono_ns() + 8_000_000_000
-                let drain_until: u64 = 0
-                while Cpu.mono_ns() < deadline {
-                    if drain_until != 0 && Cpu.mono_ns() >= drain_until { break }
-                    if vnet.poll_rx() is .Some(frame) {
-                        let replies = stack.on_frame(frame, current_status(state_box))
-                        for rep in replies {
-                            let _ = try vnet.send_frame(rep)
+                if blk_dev_box != 0 && diskfs_box != 0 {
+                    provide { kernel.blk.VirtioBlock(blk_dev_box), kernel.diskfs.DiskFs(diskfs_box) } {
+                        try {
+                            let m = mind()
+                            provide {
+                                sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}),
+                                crypt.OnSql,
+                                crypt.IndexedIn(m),
+                                KernelCryptRecords(state_box, diskfs_box),
+                            } {
+                                run_serve_loop(mut vnet, state_box, ip, serve_target)
+                            }
+                        } catch {
+                            _ => {
+                                provide { kernel.net.NoRecords } {
+                                    run_serve_loop(mut vnet, state_box, ip, serve_target)
+                                }
+                            }
                         }
-                        if stack.http_requests >= serve_target && drain_until == 0 {
-                            drain_until = Cpu.mono_ns() + 200_000_000
-                        }
-                    } else {
-                        Cpu.pause()
+                    }
+                } else {
+                    provide { kernel.net.NoRecords } {
+                        run_serve_loop(mut vnet, state_box, ip, serve_target)
                     }
                 }
-                say("net: served ${stack.http_requests} http, ${stack.arp_replies} arp, ${stack.icmp_replies} icmp (rx=${vnet.rx_packets}, tx=${vnet.tx_packets})")
             }
         } else {
             let hello_json = self_check_http(current_status(state_box), default_mac, ip)

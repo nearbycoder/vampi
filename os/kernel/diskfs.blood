@@ -19,6 +19,7 @@ namespace kernel.diskfs
 
 pub const BLOCK_SIZE: u64 = 4096
 pub const SECTORS_PER_BLOCK: u64 = 8
+pub const BLOCK_CACHE_CAPACITY: u64 = 64
 pub const SUPER_MAGIC: u64 = 0x5641_4D50_4946_5331 // "VAMPIFS1"
 pub const SUPER_VERSION: u32 = 1
 pub const FIRST_DATA_BLOCK: u64 = 2
@@ -134,12 +135,135 @@ priv struct Superblock {
     meta_crc32: u32
 }
 
+priv struct BlockCacheEntry {
+    valid: bool
+    block_idx: u64
+    last_used: u64
+    data: Vec<u8>
+}
+
+/// 64-entry (256 KiB) in-memory 4 KiB LRU read/write-through block cache.
+pub struct BlockCache {
+    priv entries: Vec<BlockCacheEntry>
+    priv tick: u64
+    pub hits: u64
+    pub misses: u64
+    pub evictions: u64
+    pub write_throughs: u64
+}
+
+pub fn BlockCache.new() -> BlockCache {
+    BlockCache {
+        entries: [],
+        tick: 0,
+        hits: 0,
+        misses: 0,
+        evictions: 0,
+        write_throughs: 0,
+    }
+}
+
+pub fn BlockCache.len(c: BlockCache) -> u64 {
+    let n: u64 = 0
+    for e in c.entries {
+        if e.valid { n += 1 }
+    }
+    n
+}
+
+priv fn pad_block(data: [u8]) -> Vec<u8> {
+    if data.len() == BLOCK_SIZE {
+        let out = std.bytes.Bytes.with_capacity(BLOCK_SIZE)
+        out.push_bytes(data)
+        return out.into_vec()
+    }
+    let padded = std.bytes.Bytes.zeroed(BLOCK_SIZE)
+    let n = if data.len() > BLOCK_SIZE { BLOCK_SIZE } else { data.len() }
+    if n > 0 { padded.copy_from_slice(0, data, 0, n) }
+    padded.into_vec()
+}
+
+pub fn BlockCache.copy_hit(mut c: BlockCache, block_idx: u64, off: u64, len: u64, mut into: std.bytes.Bytes) -> bool {
+    for i in 0..c.entries.len() {
+        if c.entries[i].valid && c.entries[i].block_idx == block_idx {
+            c.tick += 1
+            c.entries[i].last_used = c.tick
+            c.hits += 1
+            into.push_bytes(c.entries[i].data[off..off + len])
+            return true
+        }
+    }
+    false
+}
+
+pub fn BlockCache.get(mut c: BlockCache, block_idx: u64) -> Option<Vec<u8>> {
+    for i in 0..c.entries.len() {
+        if c.entries[i].valid && c.entries[i].block_idx == block_idx {
+            c.tick += 1
+            c.entries[i].last_used = c.tick
+            c.hits += 1
+            return .Some(c.entries[i].data.clone())
+        }
+    }
+    .None
+}
+
+pub fn BlockCache.put(mut c: BlockCache, block_idx: u64, data: [u8]) {
+    let blk = pad_block(data)
+    c.tick += 1
+    let now = c.tick
+    let free_slot: Option<u64> = .None
+    for i in 0..c.entries.len() {
+        if c.entries[i].valid && c.entries[i].block_idx == block_idx {
+            c.entries[i].last_used = now
+            c.entries[i].data = blk
+            return
+        }
+        if !c.entries[i].valid && free_slot is .None {
+            free_slot = .Some(i)
+        }
+    }
+    if free_slot is .Some(slot) {
+        c.entries[slot] = BlockCacheEntry { valid: true, block_idx, last_used: now, data: blk }
+        return
+    }
+    if c.entries.len() < BLOCK_CACHE_CAPACITY {
+        c.entries.push(BlockCacheEntry { valid: true, block_idx, last_used: now, data: blk })
+        return
+    }
+    // Evict least-recently-used valid entry.
+    let victim: u64 = 0
+    let oldest = c.entries[0].last_used
+    for i in 1..c.entries.len() {
+        if c.entries[i].last_used < oldest {
+            oldest = c.entries[i].last_used
+            victim = i
+        }
+    }
+    c.entries[victim] = BlockCacheEntry { valid: true, block_idx, last_used: now, data: blk }
+    c.evictions += 1
+}
+
+pub fn BlockCache.invalidate(mut c: BlockCache, block_idx: u64) {
+    for i in 0..c.entries.len() {
+        if c.entries[i].valid && c.entries[i].block_idx == block_idx {
+            c.entries[i].valid = false
+            return
+        }
+    }
+}
+
 pub struct DiskFsStats {
     pub total_blocks: u64
     pub used_blocks: u64
     pub generation: u64
     pub file_count: u64
     pub commits: u64
+    pub cache_hits: u64
+    pub cache_misses: u64
+    pub cache_entries: u64
+    pub cache_capacity: u64
+    pub cache_evictions: u64
 }
 
 pub struct DiskFsState {
@@ -149,7 +273,8 @@ pub struct DiskFsState {
     pub meta_blocks: u64
     pub next_inode: u64
     priv entries: Map<str, FsNode>
-    priv cache: Map<u64, std.bytes.Bytes>
+    pub blk_cache: BlockCache
+    priv dirty_files: Map<u64, Map<u64, Vec<u8>>>
     priv dirty_inodes: Set<u64>
     priv committed_blocks: Set<u64>
     pub dirty: bool
@@ -338,11 +463,28 @@ priv fn alloc_contiguous(total_blocks: u64, count: u64, mut in_use: Set<u64>) ->
     .None
 }
 
+priv fn read_block_cached(mut st: DiskFsState, block_idx: u64, path: str) -> Vec<u8> needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    if st.blk_cache.get(block_idx) is .Some(hit) {
+        return hit
+    }
+    st.blk_cache.misses += 1
+    let raw = read_block(block_idx) catch { _ => fail blk_io_err(path) }
+    st.blk_cache.put(block_idx, raw)
+    raw
+}
+
+priv fn write_block_through(mut st: DiskFsState, block_idx: u64, data: [u8], path: str) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    write_block(block_idx, data) catch { _ => fail blk_io_err(path) }
+    st.blk_cache.put(block_idx, data)
+    st.blk_cache.write_throughs += 1
+}
+
 /// Commits all dirty files and metadata atomically to the inactive superblock slot.
 pub fn DiskFsState.commit(mut st: DiskFsState) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
     // Reserve every block referenced by the current committed generation so a crash before
     // superblock flip leaves the previous generation completely intact.
     let in_use: Set<u64> = st.committed_blocks.clone()
+    let staged_nodes: Vec<(str, FsNode)> = []
 
     let keys = st.entries.keys()
     for path in keys {
@@ -353,22 +495,42 @@ pub fn DiskFsState.commit(mut st: DiskFsState) needs { kernel.blk.BlockDevice } 
         }
         if !is_dirty { continue }
         let node = st.entries.get_cloned(path) ?? FsNode { inode: 0, kind: KIND_FILE, mode: 0o644, mtime_ns: 0, len: 0, link_target: "", blocks: [] }
-        let data = st.cache.get_cloned(node.inode) ?? std.bytes.Bytes.new()
-        let need_blks = blocks_for_bytes(data.len())
+        let dirty_map = st.dirty_files.get_cloned(node.inode) ?? Map.new()
+        let need_blks = blocks_for_bytes(node.len)
         let new_blocks: Vec<u64> = []
+        let zero_blk = std.bytes.Bytes.zeroed(BLOCK_SIZE).into_vec()
         for bi in 0..need_blks {
-            let blk_opt = alloc_single_block(st.total_blocks, mut in_use)
-            let .Some(blk_idx) = blk_opt else {
-                fail io_err(.Other { code: 28 }, path) // ENOSPC
+            if dirty_map.get_cloned(bi) is .Some(blk_bytes) {
+                let blk_opt = alloc_single_block(st.total_blocks, mut in_use)
+                let .Some(blk_idx) = blk_opt else {
+                    fail io_err(.Other { code: 28 }, path) // ENOSPC
+                }
+                write_block_through(mut st, blk_idx, blk_bytes, path)?
+                new_blocks.push(blk_idx)
+            } else if bi < node.blocks.len() {
+                // Unmodified committed block: keep existing CoW block pointer (still in `in_use`).
+                new_blocks.push(node.blocks[bi])
+            } else {
+                // Sparse hole extended within file length: materialize zeroed block.
+                let blk_opt = alloc_single_block(st.total_blocks, mut in_use)
+                let .Some(blk_idx) = blk_opt else {
+                    fail io_err(.Other { code: 28 }, path) // ENOSPC
+                }
+                write_block_through(mut st, blk_idx, zero_blk, path)?
+                new_blocks.push(blk_idx)
             }
-            let off = bi * BLOCK_SIZE
-            let end = if off + BLOCK_SIZE > data.len() { data.len() } else { off + BLOCK_SIZE }
-            write_block(blk_idx, data.view_range(off, end)) catch { _ => fail blk_io_err(path) }
-            new_blocks.push(blk_idx)
         }
-        node.len = data.len()
         node.blocks = new_blocks
-        st.entries.insert(path.clone(), node)
+        staged_nodes.push((path.clone(), node))
+    }
+
+    // Apply staged block maps temporarily to serialize metadata; restore on failure before barrier 2.
+    let prev_nodes: Vec<(str, FsNode)> = []
+    for item in staged_nodes {
+        if st.entries.get_cloned(item.0) is .Some(old_n) {
+            prev_nodes.push((item.0.clone(), old_n))
+        }
+        st.entries.insert(item.0.clone(), item.1.clone())
     }
 
     // Serialize metadata table and write to fresh contiguous blocks.
@@ -377,16 +539,28 @@ pub fn DiskFsState.commit(mut st: DiskFsState) needs { kernel.blk.BlockDevice } 
     let meta_blks = blocks_for_bytes(meta.len())
     let meta_start_opt = alloc_contiguous(st.total_blocks, meta_blks, mut in_use)
     let .Some(meta_start) = meta_start_opt else {
+        for prev in prev_nodes { st.entries.insert(prev.0.clone(), prev.1.clone()) }
         fail io_err(.Other { code: 28 }, "/") // ENOSPC
     }
     for i in 0..meta_blks {
         let off = i * BLOCK_SIZE
         let end = if off + BLOCK_SIZE > meta.len() { meta.len() } else { off + BLOCK_SIZE }
-        write_block(meta_start + i, meta.view_range(off, end)) catch { _ => fail blk_io_err("/") }
+        st.blk_cache.invalidate(meta_start + i)
+        write_block(meta_start + i, meta.view_range(off, end)) catch {
+            _ => {
+                for prev in prev_nodes { st.entries.insert(prev.0.clone(), prev.1.clone()) }
+                fail blk_io_err("/")
+            }
+        }
     }
 
     // Barrier 1: all new file data + metadata must reach stable storage before superblock update.
-    kernel.blk.BlockDevice.flush() catch { _ => fail blk_io_err("/") }
+    kernel.blk.BlockDevice.flush() catch {
+        _ => {
+            for prev in prev_nodes { st.entries.insert(prev.0.clone(), prev.1.clone()) }
+            fail blk_io_err("/")
+        }
+    }
 
     // Write new superblock to the inactive slot (gen % 2).
     let new_gen = st.generation + 1
@@ -399,7 +573,12 @@ pub fn DiskFsState.commit(mut st: DiskFsState) needs { kernel.blk.BlockDevice } 
     }
     let sb_bytes = encode_superblock(sb)
     let sb_slot = new_gen % 2
-    write_block(sb_slot, sb_bytes.view_of()) catch { _ => fail blk_io_err("/") }
+    write_block(sb_slot, sb_bytes.view_of()) catch {
+        _ => {
+            for prev in prev_nodes { st.entries.insert(prev.0.clone(), prev.1.clone()) }
+            fail blk_io_err("/")
+        }
+    }
 
     // Barrier 2: superblock is now durable; old generation's replaced blocks may be reused next.
     kernel.blk.BlockDevice.flush() catch { _ => fail blk_io_err("/") }
@@ -407,6 +586,7 @@ pub fn DiskFsState.commit(mut st: DiskFsState) needs { kernel.blk.BlockDevice } 
     st.generation = new_gen
     st.meta_start = meta_start
     st.meta_blocks = meta_blks
+    st.dirty_files = Map.new()
     st.dirty_inodes = Set.new()
     st.dirty = false
     st.commits += 1
@@ -453,7 +633,8 @@ pub fn DiskFsState.mount() -> DiskFsState needs { kernel.blk.BlockDevice, std.sy
                 meta_blocks: blocks_for_bytes(sb.meta_byte_len),
                 next_inode: loaded.0,
                 entries: loaded.1,
-                cache: Map.new(),
+                blk_cache: BlockCache.new(),
+                dirty_files: Map.new(),
                 dirty_inodes: Set.new(),
                 committed_blocks: Set.new(),
                 dirty: false,
@@ -485,7 +666,8 @@ pub fn DiskFsState.mount() -> DiskFsState needs { kernel.blk.BlockDevice, std.sy
         meta_blocks: 0,
         next_inode: 2,
         entries,
-        cache: Map.new(),
+        blk_cache: BlockCache.new(),
+        dirty_files: Map.new(),
         dirty_inodes: Set.new(),
         committed_blocks: Set.new(),
         dirty: true,
@@ -510,25 +692,61 @@ pub fn DiskFsState.stats(st: DiskFsState) -> DiskFsStats {
         generation: st.generation,
         file_count: files,
         commits: st.commits,
+        cache_hits: st.blk_cache.hits,
+        cache_misses: st.blk_cache.misses,
+        cache_entries: st.blk_cache.len(),
+        cache_capacity: BLOCK_CACHE_CAPACITY,
+        cache_evictions: st.blk_cache.evictions,
     }
+}
+
+/// Reads `[at .. at + len)` of `path` block-by-block through the 64-entry LRU block cache
+/// (checking uncommitted dirty blocks first, then `blk_cache`, falling back to `BlockDevice`).
+priv fn read_file_range(mut st: DiskFsState, path: str, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
+    let norm = normalize_path(path)
+    let node = st.entries.get_cloned(norm) ?? fail io_err(.NotFound, path)
+    if node.kind == KIND_DIR { fail io_err(.IsDir, path) }
+    if at >= node.len || len == 0 { return 0 }
+    let avail = node.len - at
+    let total = if avail > len { len } else { avail }
+    let end = at + total
+    let first_bi = at / BLOCK_SIZE
+    let last_bi = (end - 1) / BLOCK_SIZE
+
+    let has_dirty = st.dirty_files.contains(node.inode)
+    let dirty_map = if has_dirty { st.dirty_files.get_cloned(node.inode) ?? Map.new() } else { Map.new() }
+
+    for bi in first_bi..(last_bi + 1) {
+        let blk_start = bi * BLOCK_SIZE
+        let in_off = if at > blk_start { at - blk_start } else { 0 }
+        let in_end = if end < blk_start + BLOCK_SIZE { end - blk_start } else { BLOCK_SIZE }
+        let chunk = in_end - in_off
+        if has_dirty && dirty_map.get_view(bi) is .Some(dblk) {
+            st.blk_cache.hits += 1
+            into.push_bytes(dblk[in_off..in_end])
+        } else if bi < node.blocks.len() {
+            let phys = node.blocks[bi]
+            if !st.blk_cache.copy_hit(phys, in_off, chunk, mut into) {
+                st.blk_cache.misses += 1
+                let raw = read_block(phys) catch { _ => fail blk_io_err(path) }
+                st.blk_cache.put(phys, raw)
+                into.push_bytes(raw[in_off..in_end])
+            }
+        } else {
+            for _z in 0..chunk { into.push_byte(0) }
+        }
+    }
+    total
 }
 
 priv fn load_file_bytes(mut st: DiskFsState, path: str) -> std.bytes.Bytes needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
     let norm = normalize_path(path)
     let node = st.entries.get_cloned(norm) ?? fail io_err(.NotFound, path)
     if node.kind == KIND_DIR { fail io_err(.IsDir, path) }
-    if st.cache.get_cloned(node.inode) is .Some(cached) {
-        return cached
-    }
     let out = std.bytes.Bytes.with_capacity(node.len)
-    let rem = node.len
-    for b in node.blocks {
-        let blk = read_block(b) catch { _ => fail blk_io_err(path) }
-        let take = if rem > BLOCK_SIZE { BLOCK_SIZE } else { rem }
-        out.push_bytes(blk[0..take])
-        rem -= take
+    if node.len > 0 {
+        let _ = read_file_range(mut st, path, 0, node.len, mut out)?
     }
-    st.cache.insert(node.inode, out.clone())
     out
 }
 
@@ -629,10 +847,11 @@ priv fn fs_open_impl(mut st: DiskFsState, path: str, how: std.sys.OpenHow, mode:
             return alloc_fd(mut st, OpenFd { path: norm, inode: existing.inode, pos: 0, readable: true, writable: false, append: false })
         }
         if want_trunc {
-            st.cache.insert(existing.inode, std.bytes.Bytes.new())
+            let _ = st.dirty_files.remove(existing.inode)
             st.dirty_inodes.insert(existing.inode)
             st.dirty = true
             existing.len = 0
+            existing.blocks = []
             existing.mtime_ns = now_ns
             st.entries.insert(norm.clone(), existing.clone())
         }
@@ -656,7 +875,6 @@ priv fn fs_open_impl(mut st: DiskFsState, path: str, how: std.sys.OpenHow, mode:
         blocks: [],
     }
     st.entries.insert(norm.clone(), node)
-    st.cache.insert(ino, std.bytes.Bytes.new())
     st.dirty_inodes.insert(ino)
     st.dirty = true
     alloc_fd(mut st, OpenFd { path: norm, inode: ino, pos: 0, readable, writable, append })
@@ -665,19 +883,25 @@ priv fn fs_open_impl(mut st: DiskFsState, path: str, how: std.sys.OpenHow, mode:
 priv fn fs_write_file_impl(mut st: DiskFsState, path: str, bytes: [u8], now_ns: i64) needs { kernel.blk.BlockDevice } fails { std.sys.IoError } {
     let norm = normalize_path(path)
     ensure_parent_exists(st, norm, path)?
-    let buf = std.bytes.Bytes.with_capacity(bytes.len())
-    buf.push_bytes(bytes)
+    let dirty_map: Map<u64, Vec<u8>> = Map.new()
+    let n_blks = blocks_for_bytes(bytes.len())
+    for bi in 0..n_blks {
+        let off = bi * BLOCK_SIZE
+        let end = if off + BLOCK_SIZE > bytes.len() { bytes.len() } else { off + BLOCK_SIZE }
+        dirty_map.insert(bi, pad_block(bytes[off..end]))
+    }
     if st.entries.get_cloned(norm) is .Some(existing) {
         if existing.kind == KIND_DIR { fail io_err(.IsDir, path) }
         existing.len = bytes.len()
+        existing.blocks = []
         existing.mtime_ns = now_ns
-        st.cache.insert(existing.inode, move buf)
+        st.dirty_files.insert(existing.inode, move dirty_map)
         st.dirty_inodes.insert(existing.inode)
         st.entries.insert(norm, existing)
     } else {
         let ino = st.next_inode
         st.next_inode += 1
-        st.cache.insert(ino, move buf)
+        st.dirty_files.insert(ino, move dirty_map)
         st.dirty_inodes.insert(ino)
         st.entries.insert(norm, FsNode {
             inode: ino,
@@ -726,7 +950,7 @@ priv fn fs_remove_impl(mut st: DiskFsState, path: str) needs { kernel.blk.BlockD
         if kids.len() > 0 { fail io_err(.NotEmpty, path) }
     }
     let _ = st.entries.remove(norm)
-    let _ = st.cache.remove(node.inode)
+    let _ = st.dirty_files.remove(node.inode)
     let _ = st.dirty_inodes.remove(node.inode)
     st.dirty = true
     st.commit()?
@@ -810,17 +1034,41 @@ priv fn fs_write_at_impl(mut st: DiskFsState, fd: std.os.Fd, at: u64, bytes: [u8
     let path = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
     let node = st.entries.get_cloned(path) ?? fail io_err(.NotFound, path)
     if node.kind == KIND_DIR { fail io_err(.IsDir, path) }
-    let data = load_file_bytes(mut st, path)?
+    if bytes.len() == 0 { return 0 }
+
     let end = at + bytes.len()
-    if end > data.len() {
-        data.resize(end, 0)
+    let first_bi = at / BLOCK_SIZE
+    let last_bi = (end - 1) / BLOCK_SIZE
+    let dirty_map = st.dirty_files.get_cloned(node.inode) ?? Map.new()
+
+    for bi in first_bi..(last_bi + 1) {
+        let blk_start = bi * BLOCK_SIZE
+        let in_off = if at > blk_start { at - blk_start } else { 0 }
+        let in_end = if end < blk_start + BLOCK_SIZE { end - blk_start } else { BLOCK_SIZE }
+        let copy_len = in_end - in_off
+        let src_off = (blk_start + in_off) - at
+
+        let buf = if dirty_map.get_cloned(bi) is .Some(existing_blk) {
+            let b = std.bytes.Bytes.with_capacity(BLOCK_SIZE)
+            b.push_bytes(existing_blk)
+            b
+        } else if copy_len == BLOCK_SIZE {
+            std.bytes.Bytes.zeroed(BLOCK_SIZE)
+        } else if bi < node.blocks.len() {
+            let raw = read_block_cached(mut st, node.blocks[bi], path)?
+            let b = std.bytes.Bytes.with_capacity(BLOCK_SIZE)
+            b.push_bytes(raw)
+            b
+        } else {
+            std.bytes.Bytes.zeroed(BLOCK_SIZE)
+        }
+        buf.copy_from_slice(in_off, bytes, src_off, copy_len)
+        dirty_map.insert(bi, buf.into_vec())
     }
-    if bytes.len() > 0 {
-        data.copy_from_slice(at, bytes, 0, bytes.len())
-    }
-    node.len = data.len()
+
+    if end > node.len { node.len = end }
     node.mtime_ns = now_ns
-    st.cache.insert(node.inode, move data)
+    st.dirty_files.insert(node.inode, move dirty_map)
     st.dirty_inodes.insert(node.inode)
     st.entries.insert(path, node)
     st.dirty = true
@@ -977,7 +1225,7 @@ pub layer DiskFs(fs_box: u64): std.sys.Fs needs { kernel.blk.BlockDevice, std.sy
             }
             for k in to_del {
                 if st.entries.remove(k) is .Some(n) {
-                    let _ = st.cache.remove(n.inode)
+                    let _ = st.dirty_files.remove(n.inode)
                     let _ = st.dirty_inodes.remove(n.inode)
                 }
             }
@@ -1002,13 +1250,14 @@ pub layer DiskFs(fs_box: u64): std.sys.Fs needs { kernel.blk.BlockDevice, std.sy
             let entry = get_fd(st, fd)?
             if !entry.readable { fail io_err(.Invalid, entry.path) }
             let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
-            let data = load_file_bytes(mut st, p)?
+            let node = st.entries.get_cloned(p) ?? fail io_err(.NotFound, p)
             let out = std.bytes.Bytes.new()
-            if entry.pos < data.len() {
-                out.push_bytes(data.view_range(entry.pos, data.len()))
+            if entry.pos < node.len {
+                let take = node.len - entry.pos
+                let n = read_file_range(mut st, p, entry.pos, take, mut out)?
                 let raw = fd.borrow().raw_fd()
                 if fd_slot(raw) is .Some(slot) {
-                    st.fds[slot] = .Some(OpenFd { pos: data.len(), ..entry })
+                    st.fds[slot] = .Some(OpenFd { pos: entry.pos + n, ..entry })
                 }
             }
             out.into_vec()
@@ -1030,15 +1279,14 @@ pub layer DiskFs(fs_box: u64): std.sys.Fs needs { kernel.blk.BlockDevice, std.sy
             let entry = get_fd(st, fd)?
             if !entry.readable { fail io_err(.Invalid, entry.path) }
             let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
-            let data = load_file_bytes(mut st, p)?
             let out = std.bytes.Bytes.new()
-            if entry.pos < data.len() && max_bytes > 0 {
-                let avail = data.len() - entry.pos
-                let take = if avail > max_bytes { max_bytes } else { avail }
-                out.push_bytes(data.view_range(entry.pos, entry.pos + take))
-                let raw = fd.borrow().raw_fd()
-                if fd_slot(raw) is .Some(slot) {
-                    st.fds[slot] = .Some(OpenFd { pos: entry.pos + take, ..entry })
+            if max_bytes > 0 {
+                let n = read_file_range(mut st, p, entry.pos, max_bytes, mut out)?
+                if n > 0 {
+                    let raw = fd.borrow().raw_fd()
+                    if fd_slot(raw) is .Some(slot) {
+                        st.fds[slot] = .Some(OpenFd { pos: entry.pos + n, ..entry })
+                    }
                 }
             }
             out.into_vec()
@@ -1109,13 +1357,8 @@ pub layer DiskFs(fs_box: u64): std.sys.Fs needs { kernel.blk.BlockDevice, std.sy
             let entry = get_fd(st, fd)?
             if !entry.readable { fail io_err(.Invalid, entry.path) }
             let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
-            let data = load_file_bytes(mut st, p)?
             let out = std.bytes.Bytes.new()
-            if at < data.len() && len > 0 {
-                let avail = data.len() - at
-                let take = if avail > len { len } else { avail }
-                out.push_bytes(data.view_range(at, at + take))
-            }
+            let _ = read_file_range(mut st, p, at, len, mut out)?
             out.into_vec()
         }
         std.hot.box_put<DiskFsState>(fs_box, move st)
@@ -1146,15 +1389,35 @@ pub layer DiskFs(fs_box: u64): std.sys.Fs needs { kernel.blk.BlockDevice, std.sy
             let p = find_path_by_inode(st, entry.inode) ?? entry.path.clone()
             let node = st.entries.get_cloned(p) ?? fail io_err(.NotFound, p)
             if node.kind == KIND_DIR { fail io_err(.IsDir, p) }
-            let data = load_file_bytes(mut st, p)?
-            if len < data.len() {
-                data.truncate(len)
-            } else if len > data.len() {
-                data.resize(len, 0)
+            let dirty_map = st.dirty_files.get_cloned(node.inode) ?? Map.new()
+            if len < node.len {
+                let keep_blks = blocks_for_bytes(len)
+                if node.blocks.len() > keep_blks {
+                    let nb: Vec<u64> = []
+                    for i in 0..keep_blks { nb.push(node.blocks[i]) }
+                    node.blocks = nb
+                }
+                for dk in dirty_map.keys() {
+                    if dk >= keep_blks { let _ = dirty_map.remove(dk) }
+                }
+                let rem = len % BLOCK_SIZE
+                if rem != 0 && keep_blks > 0 {
+                    let last_bi = keep_blks - 1
+                    let blk_bytes = if dirty_map.get_cloned(last_bi) is .Some(eb) {
+                        eb
+                    } else if last_bi < node.blocks.len() {
+                        read_block_cached(mut st, node.blocks[last_bi], p)?
+                    } else {
+                        std.bytes.Bytes.zeroed(BLOCK_SIZE).into_vec()
+                    }
+                    let zeroed = std.bytes.Bytes.zeroed(BLOCK_SIZE)
+                    zeroed.copy_from_slice(0, blk_bytes, 0, rem)
+                    dirty_map.insert(last_bi, zeroed.into_vec())
+                }
             }
             node.len = len
             node.mtime_ns = now_ns
-            st.cache.insert(node.inode, move data)
+            st.dirty_files.insert(node.inode, move dirty_map)
             st.dirty_inodes.insert(node.inode)
             st.entries.insert(p, node)
             st.dirty = true
@@ -1441,5 +1704,108 @@ test "DiskFs runs packages/crypt on SQLite and persists crypt.db across two boot
             }
         }
         std.hot.box_drop<DiskFsState>(fs2_box)
+    }
+}
+
+test "DiskFs 64-entry LRU block cache achieves high hit rate, evicts LRU, and stays crash-safe across reboot" {
+    // 4 MiB in-memory block device (8192 sectors = 1024 blocks of 4 KiB).
+    let mem_box = std.hot.box_new<kernel.blk.MemBlockState>(kernel.blk.MemBlockState.new(8192))
+    defer std.hot.box_drop<kernel.blk.MemBlockState>(mem_box)
+
+    provide { kernel.blk.MemBlock(mem_box), std.sys.Clock.Fixed } {
+        // Boot 1: write a 70-block (280 KiB) file + populate `/crypt.db`, then unmount.
+        let fs1_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs1_box) } {
+            let big = std.bytes.Bytes.zeroed(70 * BLOCK_SIZE)
+            for bi in 0..70 {
+                big.put_u64_le(bi * BLOCK_SIZE, 0xCAFE_0000 + bi)
+            }
+            std.sys.Fs.write("/pages.bin", big.into_vec())?
+
+            let m1 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m1)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m1) } {
+                let _ = crypt.patch("cards", "lru-1", std.json.Value.parse(r#"{"title":"LRU cached","col":"todo"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
+                let _ = crypt.patch("cards", "lru-2", std.json.Value.parse(r#"{"title":"Write through","col":"done"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
+            }
+        }
+        let boot1_stats = std.hot.with_box<DiskFsState, DiskFsStats>(fs1_box) { s => s.stats() }
+        assert boot1_stats.cache_entries <= BLOCK_CACHE_CAPACITY
+        assert boot1_stats.cache_evictions > 0
+        std.hot.box_drop<DiskFsState>(fs1_box)
+
+        // Boot 2: fresh mount (cold cache) -> repeated SQLite reads must hit RAM with zero extra BlockDevice reads.
+        let fs2_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs2_box) } {
+            let m2 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m2)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m2) } {
+                // First query warms the LRU block cache from BlockDevice.
+                assert crypt.all("cards")?.len() == 2
+                let disk_reads_after_warm = std.hot.with_box<kernel.blk.MemBlockState, u64>(mem_box) { m => m.reads }
+                let stats_after_warm = std.hot.with_box<DiskFsState, DiskFsStats>(fs2_box) { s => s.stats() }
+                assert stats_after_warm.cache_misses > 0
+
+                // Repeat 10 SQLite reads: all must hit the LRU block cache with ZERO extra BlockDevice reads!
+                for _i in 0..10 {
+                    assert crypt.all("cards")?.len() == 2
+                    let got = (crypt.get("cards", "lru-1")? ?? std.json.Value.Null).encode()
+                    assert got.contains("LRU cached")
+                }
+                let disk_reads_after_hot = std.hot.with_box<kernel.blk.MemBlockState, u64>(mem_box) { m => m.reads }
+                let stats_after_hot = std.hot.with_box<DiskFsState, DiskFsStats>(fs2_box) { s => s.stats() }
+                assert disk_reads_after_hot == disk_reads_after_warm
+                assert stats_after_hot.cache_hits > stats_after_warm.cache_hits
+                assert stats_after_hot.cache_misses == stats_after_warm.cache_misses
+                // Hit rate over repeated queries should comfortably exceed 80%.
+                assert stats_after_hot.cache_hits * 5 > (stats_after_hot.cache_hits + stats_after_hot.cache_misses) * 4
+            }
+
+            // Now stream all 70 blocks (> 64 capacity) and verify LRU capacity & eviction + data integrity.
+            let fd = std.sys.Fs.open("/pages.bin", .Read)?
+            let read_ok = true
+            for bi in 0..70 {
+                let b = std.bytes.Bytes.new()
+                let r = try std.sys.Fs.read_at(fd, bi * BLOCK_SIZE, 8, mut b)
+                match r {
+                    .Ok(n) => {
+                        if n != 8 || read_u64_le(b.view_of(), 0) != 0xCAFE_0000 + bi { read_ok = false }
+                    }
+                    .Err(_) => read_ok = false,
+                }
+            }
+            std.sys.Fs.close(move fd)?
+            assert read_ok
+
+            let evict_stats = std.hot.with_box<DiskFsState, DiskFsStats>(fs2_box) { s => s.stats() }
+            assert evict_stats.cache_entries == BLOCK_CACHE_CAPACITY
+            assert evict_stats.cache_evictions >= 6
+
+            // Write a new record (write-through + fsync) and verify reboot persistence.
+            let m3 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m3)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m3) } {
+                let _ = crypt.patch("cards", "lru-3", std.json.Value.parse(r#"{"title":"Post eviction","col":"doing"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
+            }
+        }
+        std.hot.box_drop<DiskFsState>(fs2_box)
+
+        // Boot 3: fresh mount verifies all 3 records and 70-block file survived intact.
+        let fs3_box = std.hot.box_new<DiskFsState>(DiskFsState.mount()?)
+        provide { DiskFs(fs3_box) } {
+            let m4 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m4)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m4) } {
+                assert crypt.all("cards")?.len() == 3
+                assert (crypt.get("cards", "lru-3")? ?? std.json.Value.Null).encode().contains("Post eviction")
+            }
+            let fd3 = std.sys.Fs.open("/pages.bin", .Read)?
+            let tail = std.bytes.Bytes.new()
+            let tail_res = try std.sys.Fs.read_at(fd3, 69 * BLOCK_SIZE, 8, mut tail)
+            std.sys.Fs.close(move fd3)?
+            assert tail_res? == 8
+            assert read_u64_le(tail.view_of(), 0) == 0xCAFE_0000 + 69
+        }
+        std.hot.box_drop<DiskFsState>(fs3_box)
     }
 }
