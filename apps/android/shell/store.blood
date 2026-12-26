@@ -3,6 +3,33 @@ namespace vampi_mobile
 
 /// What only the system keeps.
 const SECRETS: str = "homes"
+/// Owner-only permissions (0600) for atomic temp files written in the app's sandbox folder.
+priv const OWNER_ONLY: u32 = 384u32
+
+/// Collision-resistant content stamp for flash-friendly dirty checking. Empty text maps to `""`.
+fn content_stamp(text: str) -> str {
+    if text.len() == 0 { return "" }
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(text).view_of()))
+}
+
+/// Caches the last written content stamp per key so identical saves skip redundant flash writes.
+struct StoreCache {
+    stamps: Map<str, str> = Map.new<str, str>()
+}
+
+fn StoreCache.matches(c: StoreCache, name: str, stamp: str) -> bool {
+    c.stamps.lookup(name) == .Some(stamp.clone())
+}
+
+fn StoreCache.record(mut c: StoreCache, name: str, stamp: str) {
+    c.stamps.insert(name.clone(), stamp.clone())
+}
+
+fn StoreCache.seed(mut c: StoreCache, kept: Vec<(str, str)>) {
+    for (name, text) in kept {
+        c.record(name, content_stamp(text))
+    }
+}
 
 /// Letters, digits, `.` and `-`, and no way out of the folder.
 fn plain_name(name: str) -> bool {
@@ -21,6 +48,16 @@ fn read_secret(name: str) -> str needs { Host } {
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
+fn read_files(dir: str, names: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for name in names {
+        if !plain_name(name) || name == SECRETS { continue }
+        let text = try { std.sys.Fs.read_text("$dir/$name")? } catch { _ => "" }
+        if text.len() > 0 { out.push((name.clone(), text)) }
+    }
+    out
+}
+
 fn read_all(dir: str, names: Vec<str>) -> Vec<(str, str)> needs { Host, std.sys.Fs } {
     let out: Vec<(str, str)> = []
     for name in names {
@@ -31,26 +68,139 @@ fn read_all(dir: str, names: Vec<str>) -> Vec<(str, str)> needs { Host, std.sys.
     out
 }
 
-/// Writes one file so that it is whole or as it was. It does not wait for the disk, which may take seconds: the system can end the app
-/// in that time, and the files behind this one would be lost. Only when the power fails may the last ones be.
-fn write_one(dir: str, l: Letter) needs { Host, std.sys.Fs } {
-    if !plain_name(l.name) { return }
-    if l.name == SECRETS { Host.secret_save(l.name, l.text); return }
+/// Seeds the shared store cache with keys just loaded from disk/keychain so unchanged saves skip writes.
+fn seed_cache(mail: std.sync.Shared<std.sync.Mutex<Mail>>, kept: Vec<(str, str)>) {
+    if kept.len() == 0 { return }
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.store_cache.seed(kept.clone()) })
+}
+
+/// Returns `true` when `path` already holds exact matching bytes (checked via size first to avoid unnecessary reads).
+priv fn same_file_contents(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let sz = try { std.sys.Fs.stat(path)?.len } catch { _ => return false }
+    if sz != text.len() { return false }
+    let existing = try { std.sys.Fs.read_text(path)? } catch { _ => return false }
+    existing == text
+}
+
+/// Writes `text` atomically via `$path.tmp` + rename where supported, falling back to `std.sys.Fs.write_atomic`.
+/// Deliberately skips blocking `fsync` on mobile so background suspension cannot stall queued files behind this one.
+priv fn write_atomic_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let draft = "$path.tmp"
+    let renamed = try {
+        if std.sys.Fs.exists(draft)? { std.sys.Fs.remove(draft)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(draft), .CreateNew, OWNER_ONLY)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+        true
+    } catch {
+        _ => {
+            let _ = try std.sys.Fs.remove(draft)
+            false
+        }
+    }
+    if renamed {
+        let swapped = try { std.sys.Fs.rename(draft, path)?; true } catch {
+            _ => {
+                let _ = try std.sys.Fs.remove(draft)
+                false
+            }
+        }
+        if swapped { return }
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text).view_of())?
+}
+
+/// Writes one non-secret file if its content changed relative to `cache` or on-disk bytes.
+/// Returns `true` when flash was actually written or removed, `false` when skipped as unchanged or invalid.
+fn write_file_cached(dir: str, l: Letter, mut cache: StoreCache) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !plain_name(l.name) || l.name == SECRETS { return false }
+    let stamp = content_stamp(l.text)
+    if cache.matches(l.name, stamp) { return false }
     let path = "$dir/${l.name}"
+    if l.text.len() == 0 {
+        if !std.sys.Fs.exists(path)? {
+            cache.record(l.name, stamp)
+            return false
+        }
+        std.sys.Fs.remove(path)?
+        cache.record(l.name, stamp)
+        return true
+    }
+    if same_file_contents(path, l.text) {
+        cache.record(l.name, stamp)
+        return false
+    }
+    write_atomic_file(path, l.text)?
+    cache.record(l.name, stamp)
+    true
+}
+
+/// Persists one non-secret file on disk if needed. Returns `true` when persisted (written, removed, or already identical).
+priv fn persist_file(dir: str, l: Letter) -> bool needs { std.sys.Fs } {
+    if !plain_name(l.name) || l.name == SECRETS { return false }
+    let path = "$dir/${l.name}"
+    if l.text.len() == 0 {
+        let had = try { std.sys.Fs.exists(path)? } catch { _ => false }
+        if !had { return true }
+        return try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+    }
+    if same_file_contents(path, l.text) { return true }
     try {
-        if l.text.len() == 0 { std.sys.Fs.remove(path)?; return }
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(l.text).view_of())?
-    } catch { _ => if l.text.len() > 0 { Host.log("cannot keep ${l.name}") } }
+        write_atomic_file(path, l.text)?
+        true
+    } catch { _ => false }
+}
+
+/// Writes one file (or secret) so that it is whole or as it was. Returns `true` when persisted.
+priv fn write_one_disk(dir: str, l: Letter) -> bool needs { Host, std.sys.Fs } {
+    if !plain_name(l.name) { return false }
+    if l.name == SECRETS { Host.secret_save(l.name, l.text); return true }
+    let ok = persist_file(dir, l.clone())
+    if !ok && l.text.len() > 0 { Host.log("cannot keep ${l.name}") }
+    ok
 }
 
 /// The next file to write, or none, and then this job is not the one that writes any more.
 fn next_letter(mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> Option<Letter> {
     std.sync.Shared.with_mutex(mail, |mut m: Mail| -> Option<Letter> {
-        if m.letters.len() == 0 { m.writes = false; return .None }
-        .Some(m.letters.remove(0) ?? return .None)
+        if m.letters.len() == 0 {
+            m.writes = false
+            m.writing_name = ""
+            return .None
+        }
+        let next = m.letters.remove(0) ?? return .None
+        m.writing_name = next.name.clone()
+        .Some(next)
     })
 }
+
+/// Drains queued non-secret letters using `Mail.store_cache` (callable in headless tests without a native `Host`).
+fn write_all_files(mail: std.sync.Shared<std.sync.Mutex<Mail>>, dir: str) needs { std.sys.Fs } {
+    let has_dir = try { std.sys.Fs.exists(dir)? } catch { _ => false }
+    if !has_dir {
+        let _ = try std.sys.Fs.make_dir_all(dir)
+    }
+    while next_letter(mail) is .Some(l) {
+        let stamp = content_stamp(l.text)
+        let unchanged = std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool { m.store_cache.matches(l.name, stamp) })
+        if unchanged { continue }
+        if persist_file(dir, l.clone()) {
+            std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.store_cache.record(l.name, stamp) })
+        }
+    }
+}
+
 fn write_all(mail: std.sync.Shared<std.sync.Mutex<Mail>>, dir: str) needs { Host, std.sys.Fs } {
-    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => Host.log("no folder for what is kept") }
-    while next_letter(mail) is .Some(l) { write_one(dir, l) }
+    let has_dir = try { std.sys.Fs.exists(dir)? } catch { _ => false }
+    if !has_dir {
+        try { std.sys.Fs.make_dir_all(dir)? } catch { _ => Host.log("no folder for what is kept") }
+    }
+    while next_letter(mail) is .Some(l) {
+        let stamp = content_stamp(l.text)
+        let unchanged = std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool { m.store_cache.matches(l.name, stamp) })
+        if unchanged { continue }
+        if write_one_disk(dir, l.clone()) {
+            std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.store_cache.record(l.name, stamp) })
+        }
+    }
 }

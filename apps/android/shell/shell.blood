@@ -232,10 +232,13 @@ fn send_off(s: Shell, p: Post) needs { Host } {
     if more { begin(s, .Send { posts: s.posts.share() }) }
 }
 
-/// Puts a letter for what is to be kept under `name` with those that wait. True when nobody writes them yet.
+/// Puts a letter for what is to be kept under `name` with those that wait, skipping unchanged values already
+/// cached as persisted (unless an in-flight write for the same key is still running). True when nobody writes yet.
 fn post(mail: std.sync.Shared<std.sync.Mutex<Mail>>, move l: Letter) -> bool {
+    let stamp = content_stamp(l.text)
     std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool {
         m.letters.retain(|o| o.name != l.name)
+        if m.writing_name != l.name && m.store_cache.matches(l.name, stamp) { return false }
         m.letters.push(move l)
         let idle = !m.writes
         m.writes = true
@@ -275,7 +278,7 @@ fn carry(mut s: Shell, now: f64) needs { Host } {
 
 /// Hands the core all that came since the last time. True when there was something.
 fn read_mail(mut s: Shell, now: f64) -> bool {
-    let news: Vec<News> = std.sync.Shared.with_mutex(s.mail, |mut m: Mail| -> Vec<News> { std.mem.take(mut m.inbox) })
+    let news: Vec<News> = take_inbox(s.mail)
     let any = news.len() > 0
     for n in news {
         match n {
@@ -367,7 +370,8 @@ pub fn wheel(handle: u64, x: f32, y: f32, dx: f32, dy: f32, now: f64) -> bool {
 pub fn zoom(handle: u64, x: f32, y: f32, by: f32, now: f64) -> bool {
     let .Some(s) = std.hot.try_box_take<Shell>(handle) else { return false }
     defer { std.hot.box_put<Shell>(handle, move s) }
-    s.core.zoom(x, y, by, now)
+    if !(by > 0.0) || (by - 1.0).abs() < ZOOM_EPS { return false }
+    s.core.zoom(x, y, std.num.clamp<f32>(by, ZOOM_MIN_STEP, ZOOM_MAX_STEP), now)
 }
 /// A key of a keyboard that is plugged in, by its name or by what it writes. True when it was taken.
 pub fn key(handle: u64, name: str, shift: bool, far: bool, mod: bool, now: f64) -> bool needs { Host } {
@@ -411,7 +415,8 @@ pub fn tell(handle: u64, what: u32, text: str, now: f64) -> u32 needs { Host, st
         }
         TELL_ASLEEP => {
             s.asleep_at = std.num.max<f64>(now, 1.0)
-            let _ = s.fingers.feel(.Cancel, 0, 0.0, 0.0, now)
+            let _ = s.fingers.cancel()
+            if s.menu { s.menu = false; Host.menu(-1.0, -1.0) }
             let _ = s.core.point(.Leave, 0.0, 0.0, true, true, now)
             let _ = s.core.released("", now)
             s.core.asleep(true, now)
@@ -434,7 +439,14 @@ pub fn tell(handle: u64, what: u32, text: str, now: f64) -> u32 needs { Host, st
             if s.core.sheet.find(s.picking) is .Some(i) { let _ = s.core.typed(i.to_u32(), text, false, now) }
             s.picking = 0
         }
-        TELL_AWAY => s.core.away(text.len() > 0)
+        TELL_AWAY => {
+            if text.len() > 0 {
+                if s.fingers.cancel() is .Leave { let _ = s.core.point(.Leave, 0.0, 0.0, true, true, now) }
+                if s.menu { s.menu = false; Host.menu(-1.0, -1.0) }
+                let _ = s.core.released("", now)
+            }
+            s.core.away(text.len() > 0)
+        }
         TELL_UP => did = s.core.released(text, now)
         TELL_ONLINE => {
             // What went over the network that is gone is dead, though nothing may ever say so.
@@ -445,7 +457,13 @@ pub fn tell(handle: u64, what: u32, text: str, now: f64) -> u32 needs { Host, st
         TELL_PLACE => place(mut s, text)
         TELL_READER => { s.reads = text.len() > 0; s.names = ""; s.drawn = 0 }
         TELL_PRESS => { let _ = s.core.act_on(std.num.parse_u64(text) ?? 0, now); s.acts(now) }
-        TELL_SURFACE => { s.photos = []; s.core.sheet.native.photos = []; s.core.sheet.stale = true; s.drawn = 0 }
+        TELL_SURFACE => {
+            if s.fingers.cancel() is .Leave { let _ = s.core.point(.Leave, 0.0, 0.0, true, true, now) }
+            s.photos = []
+            s.core.sheet.native.photos = []
+            s.core.sheet.stale = true
+            s.drawn = 0
+        }
         TELL_HELP => s.core.help()
         TELL_AGAIN => s.drawn = 0
         TELL_KEEP => s.core.save()
@@ -557,6 +575,21 @@ priv fn looks(s: vampi_client.sheet.Sheet) -> u64 {
 
 fn draw(mut s: Shell, handle: u64, now: f64) -> f64 needs { ui.WindowHost } { s.core.paint(now, |words: str| -> f32 { ui.WindowHost.measure_text(handle, words, 100.0, 0, "") / 100.0 }) }
 
+/// Coalesces the next wake delay in milliseconds across core timers, finger hold timers, and background linger deadlines.
+fn coalesce_wake(wake: f64, finger_at: f64, asleep_at: f64, now: f64, shown: bool) -> f64 {
+    if !shown {
+        let clamped = if wake < 0.0 { -1.0 } else { std.num.max<f64>(wake, HIDDEN_MS) }
+        if asleep_at <= 0.0 { return clamped }
+        let linger = std.num.max<f64>(asleep_at + LINGER_MS - now + 1.0, 0.0)
+        return if clamped < 0.0 || linger < clamped { linger } else { clamped }
+    }
+    if finger_at > 0.0 {
+        let finger_in = std.num.max<f64>(finger_at - now, 0.0)
+        if wake < 0.0 || finger_in < wake { return finger_in }
+    }
+    wake
+}
+
 /// A turn of everything, and with `shown` a picture when there is a new one. In how many milliseconds to come again, 0 with the
 /// next picture of the screen, or -1 when something happens.
 pub fn frame(handle: u64, now: f64, shown: bool) -> f64 needs { Host, ui.WindowHost, std.sys.Clock } {
@@ -571,7 +604,7 @@ pub fn frame(handle: u64, now: f64, shown: bool) -> f64 needs { Host, ui.WindowH
         let wake = s.core.frame(now)
         carry(mut s, now)
         if s.asleep_at > 0.0 && now - s.asleep_at > LINGER_MS { for h in mut s.held { hang_up(mut h) }; return -1.0 }
-        return if wake < 0.0 { if s.asleep_at > 0.0 { s.asleep_at + LINGER_MS - now + 1.0 } else { -1.0 } } else { std.num.max<f64>(wake, HIDDEN_MS) }
+        return coalesce_wake(wake, 0.0, s.asleep_at, now, false)
     }
     let wake = draw(mut s, handle, now)
     carry(mut s, now)
@@ -598,8 +631,7 @@ pub fn frame(handle: u64, now: f64, shown: bool) -> f64 needs { Host, ui.WindowH
     }
     s.moves = wake == 0.0
     sync_field(mut s, false)
-    let next = s.fingers.next()
-    if next > 0.0 && (wake < 0.0 || next - now < wake) { std.num.max<f64>(next - now, 0.0) } else { wake }
+    coalesce_wake(wake, s.fingers.next(), s.asleep_at, now, true)
 }
 
 /// Reads the files of fonts whose letters are drawn as shapes. True when one came.

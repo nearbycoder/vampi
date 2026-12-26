@@ -20,9 +20,14 @@ struct Post { n: u64, url: str, token: str, body: str }
 /// State shared by the main thread and the jobs.
 pub struct Mail {
     inbox: Vec<News> = []
-    /// Files that wait for the one job that writes, and whether it runs.
+    /// Whether a wake has already been posted for pending inbox news.
+    woken: bool = false
+    /// Files that wait for the one job that writes, whether it runs, and the key currently being written.
     letters: Vec<Letter> = []
     writes: bool = false
+    writing_name: str = ""
+    /// Last written content stamps per key so unchanged saves skip redundant flash writes.
+    store_cache: StoreCache = StoreCache {}
     /// Jobs that send, those of them that wait for something to send, and what waits for one of them.
     senders: u64 = 0
     idle: u64 = 0
@@ -41,26 +46,147 @@ pub linear struct Job { mail: std.sync.Shared<std.sync.Mutex<Mail>>, work: Work 
 
 bundle Wire = { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
 
+/// Maximum buffered partial SSE bytes before forcing an incremental flush to keep mobile RAM bounded.
+const SSE_FLUSH_BYTES: u64 = 32_768
+/// Maximum merged byte size when coalescing adjacent `.Heard` items for the same line in `Mail.inbox`.
+const SSE_COALESCE_MAX: u64 = 262_144
+/// Maximum JSON/HTTP API response bytes accepted by `send`.
+const MAX_RESPONSE_BYTES: u64 = 8_000_000
+
+priv const LIVE_TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 0, idle_ms: 60_000 }
+priv const POST_TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 15_000, idle_ms: 15_000 }
+
+/// Accumulates partial SSE chunks so the UI thread is woken only on complete event boundaries (`\n\n` or `\r\n\r\n`)
+/// or once `SSE_FLUSH_BYTES` is reached.
+struct SseBuffer {
+    buf: Vec<u8> = []
+}
+
+/// Finds the byte offset immediately after the last SSE event boundary (`\n\n` or `\r\n\r\n`) in `buf`,
+/// scanning incrementally from `scan_from`. Returns 0 when no complete boundary is present.
+priv fn last_sse_boundary(buf: [u8], scan_from: u64) -> u64 {
+    let n = buf.len()
+    if n < 2 { return 0 }
+    let i = if scan_from > 3 { scan_from - 3 } else { 0 }
+    let end: u64 = 0
+    while i + 1 < n {
+        if buf[i] == '\n' && buf[i + 1] == '\n' {
+            end = i + 2
+            i += 2
+        } else if i + 3 < n && buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            end = i + 4
+            i += 4
+        } else {
+            i += 1
+        }
+    }
+    end
+}
+
+fn SseBuffer.push(mut b: SseBuffer, chunk: [u8]) -> Option<Vec<u8>> {
+    if chunk.len() == 0 { return .None }
+    let prev = b.buf.len()
+    b.buf.push_bytes(chunk)
+    let end = last_sse_boundary(b.buf.view_of(), prev)
+    if end > 0 {
+        if end == b.buf.len() {
+            return .Some(std.mem.take(mut b.buf))
+        }
+        let ready = b.buf.view_of()[0..end].to_vec()
+        b.buf = b.buf.view_of()[end..b.buf.len()].to_vec()
+        return .Some(ready)
+    }
+    if b.buf.len() >= SSE_FLUSH_BYTES {
+        return .Some(std.mem.take(mut b.buf))
+    }
+    .None
+}
+
+fn SseBuffer.flush(mut b: SseBuffer) -> Option<Vec<u8>> {
+    if b.buf.len() == 0 { return .None }
+    .Some(std.mem.take(mut b.buf))
+}
+
+/// Pushes `news` onto `inbox`, dropping empty `.Heard` chunks and coalescing consecutive `.Heard` chunks
+/// for the same `line` up to [[SSE_COALESCE_MAX]]. Returns `false` when nothing was added.
+fn push_news(mut inbox: Vec<News>, move news: News) -> bool {
+    match move news {
+        .Heard { line, bytes } => {
+            if bytes.len() == 0 { return false }
+            if inbox.len() > 0 {
+                if (try inbox.remove(inbox.len() - 1)).ok() is .Some(last) {
+                    match move last {
+                        .Heard { line: prev_line, bytes: prev_bytes } => {
+                            if prev_line == line && prev_bytes.len() + bytes.len() <= SSE_COALESCE_MAX {
+                                prev_bytes.push_bytes(bytes.view_of())
+                                inbox.push(.Heard { line: prev_line, bytes: move prev_bytes })
+                                return true
+                            }
+                            inbox.push(.Heard { line: prev_line, bytes: move prev_bytes })
+                        }
+                        other => inbox.push(move other)
+                    }
+                }
+            }
+            inbox.push(.Heard { line, bytes: move bytes })
+            true
+        }
+        other => {
+            inbox.push(move other)
+            true
+        }
+    }
+}
+
+/// Enqueues `news` and returns `true` only when a fresh main-thread wake should be signalled.
+fn enqueue_news(mail: std.sync.Shared<std.sync.Mutex<Mail>>, move news: News) -> bool {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| -> bool {
+        if !push_news(mut m.inbox, move news) { return false }
+        if m.woken { return false }
+        m.woken = true
+        true
+    })
+}
+
+/// Drains all pending news for the main thread and re-arms wake coalescing atomically.
+fn take_inbox(mail: std.sync.Shared<std.sync.Mutex<Mail>>) -> Vec<News> {
+    std.sync.Shared.with_mutex(mail, |mut m: Mail| -> Vec<News> {
+        m.woken = false
+        std.mem.take(mut m.inbox)
+    })
+}
+
 fn say(mail: std.sync.Shared<std.sync.Mutex<Mail>>, move news: News) needs { Host } {
-    std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.inbox.push(move news) })
-    Host.wake()
+    if enqueue_news(mail, move news) { Host.wake() }
 }
 
 /// Holds one live connection until it ends. Returns the status of an answer that was not 200, else 0.
 fn listen(mail: std.sync.Shared<std.sync.Mutex<Mail>>, line: u64, url: str, token: str, stop: std.tasks.CancelToken) -> u32 needs { Wire, Host } {
     try {
-        let r = try { http.ClientRequest.with_bearer(http.ClientRequest.new(.Get, url), token)? } catch { _ => return 0 }
+        let r = http.ClientRequest.new(.Get, url)
+        if token.len() > 0 { r = try { http.ClientRequest.with_bearer(move r, token)? } catch { _ => return 0 } }
         r = try { http.ClientRequest.with_header(move r, "Accept", "text/event-stream")? } catch { _ => return 0 }
+        r = try { http.ClientRequest.with_header(move r, "Cache-Control", "no-cache")? } catch { _ => return 0 }
         // The server says something every few seconds, so silence means that it is gone.
-        r.timeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 0, idle_ms: 60_000 }
+        r.timeout = LIVE_TIMEOUT
         // A server at home answers by plain http, at an address of its own network.
         let s = http.HttpStream.open_with_cancel(r, http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .None }, stop)?
         defer http.HttpStream.close(move s)
         if s.status() != 200 { return s.status().to_u32() }
+        if stop.is_cancelled() { return 0 }
         say(mail, .Opened { line })
+        let sse = SseBuffer {}
         loop {
             let .Some(bytes) = s.next_chunk_with_cancel(stop)? else { break }
-            say(mail, .Heard { line, bytes: move bytes })
+            if stop.is_cancelled() { return 0 }
+            if sse.push(bytes.view_of()) is .Some(ready) {
+                say(mail, .Heard { line, bytes: move ready })
+            }
+        }
+        if !stop.is_cancelled() {
+            if sse.flush() is .Some(tail) {
+                say(mail, .Heard { line, bytes: move tail })
+            }
         }
         0
     } catch { _ => 0 }
@@ -73,13 +199,16 @@ const SENDERS: u64 = 4
 fn send(p: Post) -> (u32, str) needs { http.Client } {
     try {
         let r = http.ClientRequest.new(if p.body.len() > 0 { .Post } else { .Get }, p.url)
+        r = try { http.ClientRequest.with_header(move r, "Accept", "application/json")? } catch { _ => return (0, "") }
         if p.token.len() > 0 { r = try { http.ClientRequest.with_bearer(move r, p.token)? } catch { _ => return (0, "") } }
         if p.body.len() > 0 { r = http.ClientRequest.with_json_body(move r, p.body) }
-        r.timeout = http.ClientTimeout { connect_ms: 8_000, headers_ms: 15_000, total_ms: 15_000, idle_ms: 15_000 }
-        r.max_response_bytes = 8_000_000
+        r.timeout = POST_TIMEOUT
+        r.max_response_bytes = MAX_RESPONSE_BYTES
         // No redirect is followed: a token goes nowhere but where it was sent.
         let a = http.Client.execute(r)?
-        (a.status.to_u32(), std.text.from_utf8_lossy(a.bytes()))
+        let raw = a.bytes()
+        let text = if raw.len() == 0 { "" } else { std.text.from_utf8_lossy(raw) }
+        (a.status.to_u32(), text)
     } catch { _ => (0u32, "") }
 }
 /// One more request waits. True when it takes a new job: those that are idle may be meant for the ones before it.
@@ -95,7 +224,14 @@ fn send_all(mail: std.sync.Shared<std.sync.Mutex<Mail>>, posts: std.sync.Shared<
     loop {
         std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.idle += 1 })
         let next: Option<Post> = std.sync.Shared.with(posts, |c: std.sync.Channel<Post>| -> Option<Post> { try { .Some(c.recv()?) } catch { _ => .None } })
-        std.sync.Shared.with_mutex(mail, |mut m: Mail| { m.idle -= 1; if next is .Some(_) { m.unsent -= 1 } })
+        std.sync.Shared.with_mutex(mail, |mut m: Mail| {
+            m.idle -= 1
+            if next is .Some(_) {
+                if m.unsent > 0 { m.unsent -= 1 }
+            } else if m.senders > 0 {
+                m.senders -= 1
+            }
+        })
         let .Some(p) = next else { return }
         let (status, body) = send(p)
         say(mail, .Answered { n: p.n, status, body })
@@ -120,7 +256,11 @@ pub fn run(handle: u64) needs { Wire, Host, std.sys.Fs } {
             provide { http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true, idle_pool_timeout_ms: 25_000 }) } { send_all(mail, posts) }
             drop_posts(move posts)
         }
-        .Read { dir, names } => say(mail, .Came { kept: read_all(dir, names) })
+        .Read { dir, names } => {
+            let kept = read_all(dir, names)
+            seed_cache(mail, kept.clone())
+            say(mail, .Came { kept })
+        }
         .Write { dir } => write_all(mail, dir)
     }
     std.sync.Shared.release_mutex(move mail)
