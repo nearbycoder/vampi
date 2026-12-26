@@ -245,7 +245,9 @@ priv fn read_mac(b: [u8], at: u64) -> [u8; 6] {
     [b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5]]
 }
 
-// ---- Appliance status + HTTP responder ---------------------------------------------------------
+// ---- Appliance status + RecordBackend + HTTP responder -----------------------------------------
+
+pub const MAX_HTTP_BODY_BYTES: u64 = 65536
 
 pub struct ApplianceStatus {
     pub uptime_ms: u64
@@ -253,21 +255,281 @@ pub struct ApplianceStatus {
     pub blk_sectors: u64
     pub fs_generation: u64
     pub fs_files: u64
+    pub cache_hits: u64
+    pub cache_misses: u64
+    pub cache_entries: u64
+    pub cache_capacity: u64
     pub rng_source: str
     pub pairing_code: str
     pub cards: u64
     pub history: u64
 }
 
+pub struct ApiResp {
+    pub code: u32
+    pub reason: str
+    pub body: str
+}
+
+/// Persistent record CRUD backend for `/api/records/{kind}` and `/api/records/{kind}/{id}`.
+pub service RecordBackend {
+    fn list_records(kind: str) -> ApiResp
+    fn get_record(kind: str, id: str) -> ApiResp
+    fn create_record(kind: str, body: str) -> ApiResp
+    fn delete_record(kind: str, id: str) -> ApiResp
+}
+
+/// Stub backend when no persistent `/crypt.db` is mounted.
+pub layer NoRecords: RecordBackend {
+    fn list_records(_kind: str) -> ApiResp {
+        ApiResp { code: 503, reason: "Service Unavailable", body: r#"{"ok":false,"error":"crypt store not mounted"}"# }
+    }
+    fn get_record(_kind: str, _id: str) -> ApiResp {
+        ApiResp { code: 503, reason: "Service Unavailable", body: r#"{"ok":false,"error":"crypt store not mounted"}"# }
+    }
+    fn create_record(_kind: str, _body: str) -> ApiResp {
+        ApiResp { code: 503, reason: "Service Unavailable", body: r#"{"ok":false,"error":"crypt store not mounted"}"# }
+    }
+    fn delete_record(_kind: str, _id: str) -> ApiResp {
+        ApiResp { code: 503, reason: "Service Unavailable", body: r#"{"ok":false,"error":"crypt store not mounted"}"# }
+    }
+}
+
+priv fn json_err_body(msg: str) -> str {
+    let o = std.json.object()
+    o.push("ok", .Bool { value: false })
+    o.push("error", .Str { value: msg.clone() })
+    o.finish().encode()
+}
+
+/// Lists all records of `kind` from `crypt`.
+pub fn crypt_list_records(kind: str) -> ApiResp needs { crypt.Crypt } {
+    if !crypt.is_kind(kind) {
+        return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("invalid record kind") }
+    }
+    let recs = crypt.all(kind) catch {
+        crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+    }
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for r in move recs { items.push(move r) }
+    let count = items.len()
+    let o = std.json.object()
+    o.push("ok", .Bool { value: true })
+    o.push("kind", .Str { value: kind.clone() })
+    o.push("count", std.json.Value.from_u64(count))
+    o.push("records", std.json.Value.List { items: move items })
+    ApiResp { code: 200, reason: "OK", body: o.finish().encode() }
+}
+
+/// Reads one record `(kind, id)` from `crypt`.
+pub fn crypt_get_record(kind: str, id: str) -> ApiResp needs { crypt.Crypt } {
+    if !crypt.is_kind(kind) || !crypt.is_id(id) {
+        return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("invalid kind or id") }
+    }
+    let rec_opt = crypt.get(kind, id) catch {
+        crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+    }
+    let .Some(rec) = rec_opt else {
+        return ApiResp { code: 404, reason: "Not Found", body: json_err_body("record not found") }
+    }
+    let o = std.json.object()
+    o.push("ok", .Bool { value: true })
+    o.push("kind", .Str { value: kind.clone() })
+    o.push("id", .Str { value: id.clone() })
+    o.push("record", rec)
+    ApiResp { code: 200, reason: "OK", body: o.finish().encode() }
+}
+
+/// Creates or replaces a JSON record in `crypt` and returns `201 Created` with the saved record.
+pub fn crypt_create_record(kind: str, body: str) -> ApiResp needs { crypt.Crypt, std.sys.Clock } {
+    if !crypt.is_kind(kind) {
+        return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("invalid record kind") }
+    }
+    let parsed = std.json.Value.parse(body) catch {
+        _ => return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("invalid JSON body") }
+    }
+    if !(parsed is .Object { .. }) {
+        return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("request body must be a JSON object") }
+    }
+    let id = match parsed.get_view("id") {
+        .Some(v) => {
+            if v.is_null() {
+                let seq = crypt.next_seq() catch {
+                    crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+                }
+                "rec-$seq"
+            } else if v.as_str() is .Some(s) && s.len() > 0 {
+                if !crypt.is_id(s) {
+                    return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("invalid record id") }
+                }
+                s.clone()
+            } else {
+                return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("id must be a non-empty string") }
+            }
+        }
+        .None => {
+            let seq = crypt.next_seq() catch {
+                crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+            }
+            "rec-$seq"
+        }
+    }
+    crypt.put(kind, id, parsed.clone(), crypt.By { who: "http" }) catch {
+        crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+    }
+    let saved = (crypt.get(kind, id) catch {
+        crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+    }) ?? crypt.set_field(parsed, "id", .Str { value: id.clone() })
+    let o = std.json.object()
+    o.push("ok", .Bool { value: true })
+    o.push("kind", .Str { value: kind.clone() })
+    o.push("id", .Str { value: id.clone() })
+    o.push("record", saved)
+    ApiResp { code: 201, reason: "Created", body: o.finish().encode() }
+}
+
+/// Deletes record `(kind, id)` from `crypt`.
+pub fn crypt_delete_record(kind: str, id: str) -> ApiResp needs { crypt.Crypt, std.sys.Clock } {
+    if !crypt.is_kind(kind) || !crypt.is_id(id) {
+        return ApiResp { code: 400, reason: "Bad Request", body: json_err_body("invalid kind or id") }
+    }
+    let exists = crypt.has(kind, id) catch {
+        crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+    }
+    if !exists {
+        return ApiResp { code: 404, reason: "Not Found", body: json_err_body("record not found") }
+    }
+    crypt.delete(kind, id, crypt.By { who: "http" }) catch {
+        crypt.Broken { why } => return ApiResp { code: 500, reason: "Internal Server Error", body: json_err_body(why) }
+    }
+    let o = std.json.object()
+    o.push("ok", .Bool { value: true })
+    o.push("deleted", .Bool { value: true })
+    o.push("kind", .Str { value: kind.clone() })
+    o.push("id", .Str { value: id.clone() })
+    ApiResp { code: 200, reason: "OK", body: o.finish().encode() }
+}
+
+/// Live `RecordBackend` backed directly by `crypt.Crypt`.
+pub layer CryptRecords: RecordBackend needs { crypt.Crypt, std.sys.Clock } {
+    fn list_records(kind: str) -> ApiResp { crypt_list_records(kind) }
+    fn get_record(kind: str, id: str) -> ApiResp { crypt_get_record(kind, id) }
+    fn create_record(kind: str, body: str) -> ApiResp { crypt_create_record(kind, body) }
+    fn delete_record(kind: str, id: str) -> ApiResp { crypt_delete_record(kind, id) }
+}
+
 priv struct HttpReq {
     method: str
     path: str
+    content_length: u64
+    body: str
+}
+
+priv enum HttpReady {
+    Incomplete
+    NeedContinue
+    Ready
+    TooLarge
+    BadHeaders
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+priv fn trim_ascii_ws(s: str) -> str {
+    let lo: u64 = 0
+    let hi: u64 = s.len()
+    while lo < hi && (s.byte(lo) == ' ' || s.byte(lo) == '\t' || s.byte(lo) == '\r' || s.byte(lo) == '\n') {
+        lo += 1
+    }
+    while hi > lo && (s.byte(hi - 1) == ' ' || s.byte(hi - 1) == '\t' || s.byte(hi - 1) == '\r' || s.byte(hi - 1) == '\n') {
+        hi -= 1
+    }
+    s[lo..hi].clone()
+}
+
+priv fn find_http_header_end(buf: [u8]) -> Option<u64> {
+    if buf.len() < 4 { return .None }
+    for i in 0..(buf.len() - 3) {
+        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn parse_header_meta(hdr_bytes: [u8]) -> Result<(u64, bool), bool> {
+    let hb = std.bytes.Bytes.with_capacity(hdr_bytes.len())
+    hb.push_bytes(hdr_bytes)
+    let text = hb.to_str() catch { _ => return .Err(false) }
+    let lines = text.split("\r\n")
+    let content_len: u64 = 0
+    let expect_100 = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let colon: Option<u64> = .None
+        for j in 0..line.len() {
+            if line.byte(j) == ':' {
+                colon = .Some(j)
+                break
+            }
+        }
+        let .Some(ci) = colon else { continue }
+        let name = ascii_lower(trim_ascii_ws(line[0..ci]))
+        let val = trim_ascii_ws(line[ci + 1..])
+        if name == "content-length" {
+            let .Some(n) = kernel.virtio.parse_dec(val) else {
+                return .Err(false) // malformed Content-Length
+            }
+            if n > MAX_HTTP_BODY_BYTES {
+                return .Err(true) // payload too large
+            }
+            content_len = n
+        } else if name == "expect" {
+            if ascii_lower(val) == "100-continue" {
+                expect_100 = true
+            }
+        }
+    }
+    .Ok((content_len, expect_100))
+}
+
+priv fn check_http_ready(buf: [u8]) -> HttpReady {
+    let .Some(hdr_end) = find_http_header_end(buf) else { return .Incomplete }
+    let body_start = hdr_end + 4
+    match parse_header_meta(buf[0..hdr_end]) {
+        .Err(too_large) => if too_large { .TooLarge } else { .BadHeaders },
+        .Ok(meta) => {
+            let need = meta.0
+            let expect_100 = meta.1
+            let have = buf.len() - body_start
+            if have >= need {
+                .Ready
+            } else if expect_100 && have == 0 {
+                .NeedContinue
+            } else {
+                .Incomplete
+            }
+        }
+    }
 }
 
 priv fn parse_http_request(raw: [u8]) -> Option<HttpReq> {
+    let .Some(hdr_end) = find_http_header_end(raw) else { return .None }
+    let body_start = hdr_end + 4
+    let .Ok(meta) = parse_header_meta(raw[0..hdr_end]) else { return .None }
+    let content_length = meta.0
+    if raw.len() < body_start + content_length { return .None }
+
     // Find end of first line `\r\n` (or `\n`).
-    let eol: u64 = raw.len()
-    for i in 0..raw.len() {
+    let eol: u64 = hdr_end
+    for i in 0..hdr_end {
         if raw[i] == '\r' || raw[i] == '\n' {
             eol = i
             break
@@ -283,17 +545,17 @@ priv fn parse_http_request(raw: [u8]) -> Option<HttpReq> {
     let full_path = parts[1].clone()
     let q_parts = full_path.split("?")
     let path = q_parts[0].clone()
-    .Some(HttpReq { method, path })
-}
-
-priv fn has_http_header_end(buf: [u8]) -> bool {
-    if buf.len() < 4 { return false }
-    for i in 0..(buf.len() - 3) {
-        if buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n' {
-            return true
-        }
+    if path.len() > 1 && path.ends_with("/") {
+        path = path[0..path.len() - 1].clone()
     }
-    false
+    let body = if content_length > 0 {
+        let bb = std.bytes.Bytes.with_capacity(content_length)
+        bb.push_bytes(raw[body_start..body_start + content_length])
+        bb.to_str() catch { _ => return .None }
+    } else {
+        ""
+    }
+    .Some(HttpReq { method, path, content_length, body })
 }
 
 priv fn build_http_response(code: u32, reason: str, content_type: str, body: str) -> Vec<u8> {
@@ -308,6 +570,17 @@ priv fn build_http_response(code: u32, reason: str, content_type: str, body: str
     out.into_vec()
 }
 
+priv fn build_head_response(code: u32, reason: str, content_type: str, body_len: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $code $reason\r\n")
+    out.push_str("Content-Type: $content_type\r\n")
+    out.push_str("Content-Length: $body_len\r\n")
+    out.push_str("Connection: close\r\n")
+    out.push_str("Access-Control-Allow-Origin: *\r\n")
+    out.push_str("\r\n")
+    out.into_vec()
+}
+
 priv fn route_http(
     raw: [u8],
     st: ApplianceStatus,
@@ -316,26 +589,65 @@ priv fn route_http(
     rx_pkts: u64,
     tx_pkts: u64,
     http_reqs: u64,
-) -> Vec<u8> {
+) -> Vec<u8> needs { RecordBackend } {
     let .Some(req) = parse_http_request(raw) else {
         return build_http_response(400, "Bad Request", "application/json", r#"{"ok":false,"error":"bad request"}"#)
     }
+
+    // Live persistent `crypt` CRUD API: `/api/records/{kind}` and `/api/records/{kind}/{id}`.
+    if req.path.starts_with("/api/records/") {
+        let rest = req.path[13..].clone()
+        let segs = rest.split("/")
+        if segs.len() == 1 && segs[0].len() > 0 {
+            let kind = segs[0].clone()
+            if req.method == "GET" || req.method == "HEAD" {
+                let r = RecordBackend.list_records(kind)
+                return if req.method == "HEAD" {
+                    build_head_response(r.code, r.reason, "application/json", r.body.len())
+                } else {
+                    build_http_response(r.code, r.reason, "application/json", r.body)
+                }
+            } else if req.method == "POST" {
+                let r = RecordBackend.create_record(kind, req.body)
+                return build_http_response(r.code, r.reason, "application/json", r.body)
+            } else {
+                return build_http_response(405, "Method Not Allowed", "application/json", r#"{"ok":false,"error":"method not allowed"}"#)
+            }
+        } else if segs.len() == 2 && segs[0].len() > 0 && segs[1].len() > 0 {
+            let kind = segs[0].clone()
+            let id = segs[1].clone()
+            if req.method == "GET" || req.method == "HEAD" {
+                let r = RecordBackend.get_record(kind, id)
+                return if req.method == "HEAD" {
+                    build_head_response(r.code, r.reason, "application/json", r.body.len())
+                } else {
+                    build_http_response(r.code, r.reason, "application/json", r.body)
+                }
+            } else if req.method == "DELETE" {
+                let r = RecordBackend.delete_record(kind, id)
+                return build_http_response(r.code, r.reason, "application/json", r.body)
+            } else {
+                return build_http_response(405, "Method Not Allowed", "application/json", r#"{"ok":false,"error":"method not allowed"}"#)
+            }
+        } else {
+            return build_http_response(404, "Not Found", "application/json", r#"{"ok":false,"error":"not found"}"#)
+        }
+    }
+
     if req.method != "GET" && req.method != "HEAD" {
         return build_http_response(405, "Method Not Allowed", "application/json", r#"{"ok":false,"error":"method not allowed"}"#)
     }
     let body = if req.path == "/api/hello" {
         "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"arch\":\"x86_64\",\"uptime_ms\":${st.uptime_ms},\"ip\":\"$ip_str\",\"mac\":\"$mac_str\",\"rng\":\"${st.rng_source}\",\"cards\":${st.cards},\"fs_gen\":${st.fs_generation}}"
     } else if req.path == "/api/status" || req.path == "/api/environment" || req.path == "/health" {
-        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"uptime_ms\":${st.uptime_ms},\"devices\":${st.devices_found},\"blk_sectors\":${st.blk_sectors},\"fs_gen\":${st.fs_generation},\"fs_files\":${st.fs_files},\"rng\":\"${st.rng_source}\",\"pairing_code\":\"${st.pairing_code}\",\"cards\":${st.cards},\"history\":${st.history},\"net\":{\"ip\":\"$ip_str\",\"mac\":\"$mac_str\",\"rx_packets\":$rx_pkts,\"tx_packets\":$tx_pkts,\"http_requests\":$http_reqs}}"
+        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"uptime_ms\":${st.uptime_ms},\"devices\":${st.devices_found},\"blk_sectors\":${st.blk_sectors},\"fs_gen\":${st.fs_generation},\"fs_files\":${st.fs_files},\"cache_hits\":${st.cache_hits},\"cache_misses\":${st.cache_misses},\"cache_entries\":${st.cache_entries},\"cache_capacity\":${st.cache_capacity},\"rng\":\"${st.rng_source}\",\"pairing_code\":\"${st.pairing_code}\",\"cards\":${st.cards},\"history\":${st.history},\"net\":{\"ip\":\"$ip_str\",\"mac\":\"$mac_str\",\"rx_packets\":$rx_pkts,\"tx_packets\":$tx_pkts,\"http_requests\":$http_reqs}}"
     } else if req.path == "/" {
-        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"endpoints\":[\"/api/hello\",\"/api/status\",\"/api/environment\",\"/health\"]}"
+        "{\"ok\":true,\"name\":\"vampi-os\",\"stage\":1,\"endpoints\":[\"/api/hello\",\"/api/status\",\"/api/environment\",\"/health\",\"/api/records/{kind}\",\"/api/records/{kind}/{id}\"]}"
     } else {
         return build_http_response(404, "Not Found", "application/json", r#"{"ok":false,"error":"not found"}"#)
     }
     if req.method == "HEAD" {
-        let out = std.bytes.Bytes.new()
-        out.push_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
-        return out.into_vec()
+        return build_head_response(200, "OK", "application/json", body.len())
     }
     build_http_response(200, "OK", "application/json", body)
 }
@@ -353,6 +665,7 @@ priv struct TcpConn {
     snd_nxt: u32
     rx_buf: std.bytes.Bytes
     responded: bool
+    sent_100: bool
 }
 
 priv fn empty_conn() -> TcpConn {
@@ -367,6 +680,7 @@ priv fn empty_conn() -> TcpConn {
         snd_nxt: 0,
         rx_buf: std.bytes.Bytes.new(),
         responded: false,
+        sent_100: false,
     }
 }
 
@@ -536,13 +850,37 @@ priv fn alloc_conn(stack: NetStack) -> u64 {
     0
 }
 
+priv fn send_http_response_and_close(
+    mut stack: NetStack,
+    mut c: TcpConn,
+    resp: [u8],
+    mut out: Vec<Vec<u8>>,
+) {
+    let sent: u64 = 0
+    while sent < resp.len() {
+        let rem = resp.len() - sent
+        let chunk_len = if rem > TCP_MSS { TCP_MSS } else { rem }
+        let is_last = sent + chunk_len >= resp.len()
+        let seg_flags = TCP_ACK | (if is_last { TCP_PSH } else { 0 })
+        let seg_seq = c.snd_nxt
+        c.snd_nxt = u32_wrap_add(c.snd_nxt, chunk_len.to_u32())
+        out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, seg_seq, c.rcv_nxt, seg_flags, resp[sent..sent + chunk_len]))
+        sent += chunk_len
+    }
+    let fin_seq = c.snd_nxt
+    c.snd_nxt = u32_wrap_add(c.snd_nxt, 1)
+    out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, fin_seq, c.rcv_nxt, TCP_FIN | TCP_ACK, b""))
+    c.responded = true
+    c.state = TCP_STATE_FIN_WAIT1
+}
+
 priv fn handle_tcp(
     mut stack: NetStack,
     src_mac: [u8; 6],
     src_ip: [u8; 4],
     tcp: [u8],
     status: ApplianceStatus,
-) -> Vec<Vec<u8>> {
+) -> Vec<Vec<u8>> needs { RecordBackend } {
     let out: Vec<Vec<u8>> = []
     if tcp.len() < 20 { return out }
     let src_port = read_be16(tcp, 0)
@@ -592,6 +930,7 @@ priv fn handle_tcp(
             snd_nxt,
             rx_buf: std.bytes.Bytes.new(),
             responded: false,
+            sent_100: false,
         }
         out.push(build_tcp_frame(mut stack, src_mac, src_ip, dst_port, src_port, isn, rcv_nxt, TCP_SYN | TCP_ACK, b""))
         return out
@@ -608,38 +947,46 @@ priv fn handle_tcp(
         c.state = TCP_STATE_ESTABLISHED
     }
 
-    // 2. Accept in-order payload bytes.
+    // 2. Accept in-order payload bytes (waiting for full `Content-Length` body before responding).
     if payload.len() > 0 && seq == c.rcv_nxt && c.state == TCP_STATE_ESTABLISHED {
         c.rx_buf.push_bytes(payload)
         c.rcv_nxt = u32_wrap_add(c.rcv_nxt, payload.len().to_u32())
 
-        if !c.responded && has_http_header_end(c.rx_buf.view_of()) {
-            stack.http_requests += 1
-            let ip_s = format_ip(stack.ip)
-            let mac_s = format_mac(stack.mac)
-            let resp = route_http(c.rx_buf.view_of(), status, ip_s, mac_s, stack.rx_frames, stack.tx_frames, stack.http_requests)
-
-            // Segment response into MSS chunks.
-            let sent: u64 = 0
-            while sent < resp.len() {
-                let rem = resp.len() - sent
-                let chunk_len = if rem > TCP_MSS { TCP_MSS } else { rem }
-                let is_last = sent + chunk_len >= resp.len()
-                let seg_flags = TCP_ACK | (if is_last { TCP_PSH } else { 0 })
-                let seg_seq = c.snd_nxt
-                c.snd_nxt = u32_wrap_add(c.snd_nxt, chunk_len.to_u32())
-                out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, seg_seq, c.rcv_nxt, seg_flags, resp[sent..sent + chunk_len]))
-                sent += chunk_len
+        if !c.responded {
+            match check_http_ready(c.rx_buf.view_of()) {
+                .Ready => {
+                    stack.http_requests += 1
+                    let ip_s = format_ip(stack.ip)
+                    let mac_s = format_mac(stack.mac)
+                    let resp = route_http(c.rx_buf.view_of(), status, ip_s, mac_s, stack.rx_frames, stack.tx_frames, stack.http_requests)
+                    send_http_response_and_close(mut stack, mut c, resp, mut out)
+                }
+                .TooLarge => {
+                    stack.http_requests += 1
+                    let resp = build_http_response(413, "Payload Too Large", "application/json", r#"{"ok":false,"error":"payload too large"}"#)
+                    send_http_response_and_close(mut stack, mut c, resp, mut out)
+                }
+                .BadHeaders => {
+                    stack.http_requests += 1
+                    let resp = build_http_response(400, "Bad Request", "application/json", r#"{"ok":false,"error":"invalid content-length"}"#)
+                    send_http_response_and_close(mut stack, mut c, resp, mut out)
+                }
+                .NeedContinue => {
+                    if !c.sent_100 {
+                        let cont = b"HTTP/1.1 100 Continue\r\n\r\n"
+                        let seg_seq = c.snd_nxt
+                        c.snd_nxt = u32_wrap_add(c.snd_nxt, cont.len().to_u32())
+                        out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, seg_seq, c.rcv_nxt, TCP_PSH | TCP_ACK, cont))
+                        c.sent_100 = true
+                    } else {
+                        out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, b""))
+                    }
+                }
+                .Incomplete => {
+                    out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, b""))
+                }
             }
-
-            // Close cleanly with FIN+ACK (`Connection: close`).
-            let fin_seq = c.snd_nxt
-            c.snd_nxt = u32_wrap_add(c.snd_nxt, 1)
-            out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, fin_seq, c.rcv_nxt, TCP_FIN | TCP_ACK, b""))
-            c.responded = true
-            c.state = TCP_STATE_FIN_WAIT1
         } else {
-            // Pure ACK for partial request bytes.
             out.push(build_tcp_frame(mut stack, c.peer_mac, c.peer_ip, c.local_port, c.peer_port, c.snd_nxt, c.rcv_nxt, TCP_ACK, b""))
         }
     }
@@ -688,7 +1035,7 @@ pub fn build_gratuitous_arp(mac: [u8; 6], ip: [u8; 4]) -> Vec<u8> {
 }
 
 /// Processes one incoming Ethernet frame and returns any outgoing reply Ethernet frames.
-pub fn NetStack.on_frame(mut stack: NetStack, frame: [u8], status: ApplianceStatus) -> Vec<Vec<u8>> {
+pub fn NetStack.on_frame(mut stack: NetStack, frame: [u8], status: ApplianceStatus) -> Vec<Vec<u8>> needs { RecordBackend } {
     stack.rx_frames += 1
     let replies: Vec<Vec<u8>> = []
     if frame.len() < ETH_HEADER_LEN { return replies }
@@ -736,6 +1083,10 @@ priv fn test_status() -> ApplianceStatus {
         blk_sectors: 8192,
         fs_generation: 5,
         fs_files: 2,
+        cache_hits: 48,
+        cache_misses: 6,
+        cache_entries: 6,
+        cache_capacity: 64,
         rng_source: "virtio-rng",
         pairing_code: "VAMP92",
         cards: 1,
@@ -779,47 +1130,87 @@ test "NetStack answers ARP requests and ICMP echo pings with valid checksums" {
     let stack = NetStack.new(srv_mac, srv_ip, 8080)
     let st = test_status()
 
-    // 1. Craft ARP who-has 172.16.0.2 tell 172.16.0.1.
-    let arp = std.bytes.Bytes.new()
-    arp.push_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
-    arp.push_bytes(cli_mac)
-    arp.push_u16_be(ETH_TYPE_ARP)
-    arp.push_u16_be(1)
-    arp.push_u16_be(ETH_TYPE_IPV4)
-    arp.push_byte(6)
-    arp.push_byte(4)
-    arp.push_u16_be(1) // request
-    arp.push_bytes(cli_mac)
-    arp.push_bytes(cli_ip)
-    arp.push_bytes([0, 0, 0, 0, 0, 0])
-    arp.push_bytes(srv_ip)
+    provide { NoRecords } {
+        // 1. Craft ARP who-has 172.16.0.2 tell 172.16.0.1.
+        let arp = std.bytes.Bytes.new()
+        arp.push_bytes([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+        arp.push_bytes(cli_mac)
+        arp.push_u16_be(ETH_TYPE_ARP)
+        arp.push_u16_be(1)
+        arp.push_u16_be(ETH_TYPE_IPV4)
+        arp.push_byte(6)
+        arp.push_byte(4)
+        arp.push_u16_be(1) // request
+        arp.push_bytes(cli_mac)
+        arp.push_bytes(cli_ip)
+        arp.push_bytes([0, 0, 0, 0, 0, 0])
+        arp.push_bytes(srv_ip)
 
-    let arp_out = stack.on_frame(arp.view_of(), st)
-    assert arp_out.len() == 1
-    assert read_be16(arp_out[0], 12) == ETH_TYPE_ARP
-    assert read_be16(arp_out[0], 20) == 2 // ARP reply
-    assert arp_out[0][22] == 0x02 && arp_out[0][27] == 0x49
-    assert stack.arp_replies == 1
+        let arp_out = stack.on_frame(arp.view_of(), st)
+        assert arp_out.len() == 1
+        assert read_be16(arp_out[0], 12) == ETH_TYPE_ARP
+        assert read_be16(arp_out[0], 20) == 2 // ARP reply
+        assert arp_out[0][22] == 0x02 && arp_out[0][27] == 0x49
+        assert stack.arp_replies == 1
 
-    // 2. Craft ICMP Echo Request.
-    let icmp = std.bytes.Bytes.new()
-    icmp.push_byte(8)
-    icmp.push_byte(0)
-    icmp.push_u16_be(0)
-    icmp.push_u16_be(0x1234)
-    icmp.push_u16_be(1)
-    icmp.push_str("vampi-ping")
-    let c = inet_checksum(icmp.view_of())
-    icmp.put_u16_be(2, c)
-    let ping_frame = build_eth_ipv4(cli_mac, srv_mac, cli_ip, srv_ip, IP_PROTO_ICMP, 7, icmp.view_of())
+        // 2. Craft ICMP Echo Request.
+        let icmp = std.bytes.Bytes.new()
+        icmp.push_byte(8)
+        icmp.push_byte(0)
+        icmp.push_u16_be(0)
+        icmp.push_u16_be(0x1234)
+        icmp.push_u16_be(1)
+        icmp.push_str("vampi-ping")
+        let c = inet_checksum(icmp.view_of())
+        icmp.put_u16_be(2, c)
+        let ping_frame = build_eth_ipv4(cli_mac, srv_mac, cli_ip, srv_ip, IP_PROTO_ICMP, 7, icmp.view_of())
 
-    let ping_out = stack.on_frame(ping_frame, st)
-    assert ping_out.len() == 1
-    let ip_off = ETH_HEADER_LEN
-    assert inet_checksum(ping_out[0][ip_off..ip_off + 20]) == 0
-    assert ping_out[0][ip_off + 20] == 0 // Echo Reply
-    assert inet_checksum(ping_out[0][ip_off + 20..]) == 0
-    assert stack.icmp_replies == 1
+        let ping_out = stack.on_frame(ping_frame, st)
+        assert ping_out.len() == 1
+        let ip_off = ETH_HEADER_LEN
+        assert inet_checksum(ping_out[0][ip_off..ip_off + 20]) == 0
+        assert ping_out[0][ip_off + 20] == 0 // Echo Reply
+        assert inet_checksum(ping_out[0][ip_off + 20..]) == 0
+        assert stack.icmp_replies == 1
+    }
+}
+
+priv fn str_vec(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    b.into_vec()
+}
+
+priv fn send_tcp_http_segments(
+    mut stack: NetStack,
+    cli_mac: [u8; 6],
+    srv_mac: [u8; 6],
+    cli_ip: [u8; 4],
+    srv_ip: [u8; 4],
+    cli_port: u16,
+    base_seq: u32,
+    segments: Vec<Vec<u8>>,
+    st: ApplianceStatus,
+) -> str needs { RecordBackend } {
+    let syn = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, cli_port, 8080, base_seq, 0, TCP_SYN, b"")
+    let r1 = stack.on_frame(syn, st)
+    assert r1.len() == 1
+    let srv_isn = read_be32(r1[0][34..], 4)
+    let cli_seq = base_seq + 1
+    let srv_ack = srv_isn + 1
+    let _ = stack.on_frame(craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, cli_port, 8080, cli_seq, srv_ack, TCP_ACK, b""), st)
+
+    let resp_buf = std.bytes.Bytes.new()
+    for seg in segments {
+        let frames = stack.on_frame(craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, cli_port, 8080, cli_seq, srv_ack, TCP_PSH | TCP_ACK, seg), st)
+        cli_seq += seg.len().to_u32()
+        for f in frames {
+            if f.len() > 54 {
+                resp_buf.push_bytes(f[54..])
+            }
+        }
+    }
+    resp_buf.to_str() ?? ""
 }
 
 test "NetStack completes TCP 3-way handshake and serves /api/hello and /api/status" {
@@ -830,47 +1221,143 @@ test "NetStack completes TCP 3-way handshake and serves /api/hello and /api/stat
     let stack = NetStack.new(srv_mac, srv_ip, 8080)
     let st = test_status()
 
-    // SYN
-    let syn = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1000, 0, TCP_SYN, b"")
-    let r1 = stack.on_frame(syn, st)
-    assert r1.len() == 1
-    let synack_tcp = r1[0][34..]
-    assert (synack_tcp[13] & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)
-    assert read_be32(synack_tcp, 8) == 1001
-    let srv_isn = read_be32(synack_tcp, 4)
+    provide { NoRecords } {
+        // SYN
+        let syn = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1000, 0, TCP_SYN, b"")
+        let r1 = stack.on_frame(syn, st)
+        assert r1.len() == 1
+        let synack_tcp = r1[0][34..]
+        assert (synack_tcp[13] & (TCP_SYN | TCP_ACK)) == (TCP_SYN | TCP_ACK)
+        assert read_be32(synack_tcp, 8) == 1001
+        let srv_isn = read_be32(synack_tcp, 4)
 
-    // ACK completing 3-way handshake
-    let ack = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1001, srv_isn + 1, TCP_ACK, b"")
-    let r2 = stack.on_frame(ack, st)
-    assert r2.len() == 0
+        // ACK completing 3-way handshake
+        let ack = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1001, srv_isn + 1, TCP_ACK, b"")
+        let r2 = stack.on_frame(ack, st)
+        assert r2.len() == 0
 
-    // HTTP GET /api/hello
-    let req = b"GET /api/hello HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
-    let psh = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1001, srv_isn + 1, TCP_PSH | TCP_ACK, req)
-    let r3 = stack.on_frame(psh, st)
-    assert r3.len() == 2 // HTTP response segment + FIN+ACK
-    let resp_tcp = r3[0][34..]
-    assert tcp_checksum(srv_ip, cli_ip, resp_tcp) == 0
-    let body_b = std.bytes.Bytes.new()
-    body_b.push_bytes(resp_tcp[20..])
-    let resp_text = body_b.to_str()?
-    assert resp_text.contains("HTTP/1.1 200 OK")
-    assert resp_text.contains("\"name\":\"vampi-os\"")
-    assert resp_text.contains("\"stage\":1")
-    assert resp_text.contains("\"rng\":\"virtio-rng\"")
+        // HTTP GET /api/hello
+        let req = b"GET /api/hello HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
+        let psh = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50000, 8080, 1001, srv_isn + 1, TCP_PSH | TCP_ACK, req)
+        let r3 = stack.on_frame(psh, st)
+        assert r3.len() == 2 // HTTP response segment + FIN+ACK
+        let resp_tcp = r3[0][34..]
+        assert tcp_checksum(srv_ip, cli_ip, resp_tcp) == 0
+        let body_b = std.bytes.Bytes.new()
+        body_b.push_bytes(resp_tcp[20..])
+        let resp_text = body_b.to_str()?
+        assert resp_text.contains("HTTP/1.1 200 OK")
+        assert resp_text.contains("\"name\":\"vampi-os\"")
+        assert resp_text.contains("\"stage\":1")
+        assert resp_text.contains("\"rng\":\"virtio-rng\"")
 
-    // Second connection: GET /api/status
-    let syn2 = craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50001, 8080, 2000, 0, TCP_SYN, b"")
-    let s1 = stack.on_frame(syn2, st)
-    let srv_isn2 = read_be32(s1[0][34..], 4)
-    let _ = stack.on_frame(craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50001, 8080, 2001, srv_isn2 + 1, TCP_ACK, b""), st)
-    let req2 = b"GET /api/status HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n"
-    let s3 = stack.on_frame(craft_client_tcp(cli_mac, srv_mac, cli_ip, srv_ip, 50001, 8080, 2001, srv_isn2 + 1, TCP_PSH | TCP_ACK, req2), st)
-    assert s3.len() == 2
-    let st_b = std.bytes.Bytes.new()
-    st_b.push_bytes(s3[0][54..])
-    let st_text = st_b.to_str()?
-    assert st_text.contains("HTTP/1.1 200 OK")
-    assert st_text.contains("\"pairing_code\":\"VAMP92\"")
-    assert st_text.contains("\"blk_sectors\":8192")
+        // Second connection: GET /api/status (including block cache metrics)
+        let st_text = send_tcp_http_segments(
+            mut stack, cli_mac, srv_mac, cli_ip, srv_ip, 50001, 2000,
+            [str_vec("GET /api/status HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n")],
+            st,
+        )
+        assert st_text.contains("HTTP/1.1 200 OK")
+        assert st_text.contains("\"pairing_code\":\"VAMP92\"")
+        assert st_text.contains("\"blk_sectors\":8192")
+        assert st_text.contains("\"cache_hits\":48")
+        assert st_text.contains("\"cache_misses\":6")
+        assert st_text.contains("\"cache_capacity\":64")
+    }
+}
+
+test "NetStack handles split-segment HTTP POST, GET, and DELETE /api/records/{kind} over persistent DiskFs" {
+    let srv_mac: [u8; 6] = [0x02, 0x56, 0x41, 0x4D, 0x50, 0x49]
+    let srv_ip: [u8; 4] = [172, 16, 0, 2]
+    let cli_mac: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]
+    let cli_ip: [u8; 4] = [172, 16, 0, 1]
+
+    let mem_box = std.hot.box_new<kernel.blk.MemBlockState>(kernel.blk.MemBlockState.new(4096))
+    defer std.hot.box_drop<kernel.blk.MemBlockState>(mem_box)
+
+    provide { kernel.blk.MemBlock(mem_box), std.sys.Clock.Fixed } {
+        // Boot 1: serve POST (split across 2 TCP segments), GET, and DELETE over persistent DiskFs.
+        let fs1_box = std.hot.box_new<kernel.diskfs.DiskFsState>(kernel.diskfs.DiskFsState.mount()?)
+        provide { kernel.diskfs.DiskFs(fs1_box) } {
+            let m1 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m1)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m1), CryptRecords } {
+                let stack = NetStack.new(srv_mac, srv_ip, 8080)
+                let st = test_status()
+
+                // 1. POST /api/records/cards with headers and body split into TWO separate TCP segments!
+                let body1 = r#"{"id":"card-net","title":"From TCP","col":"doing"}"#
+                let hdr1 = "POST /api/records/cards HTTP/1.1\r\nHost: 172.16.0.2:8080\r\nContent-Type: application/json\r\nContent-Length: ${body1.len()}\r\n\r\n"
+                let r_post1 = send_tcp_http_segments(
+                    mut stack, cli_mac, srv_mac, cli_ip, srv_ip, 51000, 10_000,
+                    [str_vec(hdr1), str_vec(body1)],
+                    st,
+                )
+                assert r_post1.contains("HTTP/1.1 201 Created")
+                assert r_post1.contains("\"id\":\"card-net\"")
+                assert r_post1.contains("\"title\":\"From TCP\"")
+
+                // 2. POST a second record with auto-generated id, then DELETE it.
+                let body2 = r#"{"id":"card-del","title":"To Delete","col":"todo"}"#
+                let req2 = "POST /api/records/cards HTTP/1.1\r\nHost: 172.16.0.2:8080\r\nContent-Length: ${body2.len()}\r\n\r\n$body2"
+                let r_post2 = send_tcp_http_segments(
+                    mut stack, cli_mac, srv_mac, cli_ip, srv_ip, 51001, 20_000,
+                    [str_vec(req2)],
+                    st,
+                )
+                assert r_post2.contains("HTTP/1.1 201 Created")
+                assert r_post2.contains("\"id\":\"card-del\"")
+
+                // 3. GET /api/records/cards lists both records.
+                let r_list1 = send_tcp_http_segments(
+                    mut stack, cli_mac, srv_mac, cli_ip, srv_ip, 51002, 30_000,
+                    [str_vec("GET /api/records/cards HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n")],
+                    st,
+                )
+                assert r_list1.contains("HTTP/1.1 200 OK")
+                assert r_list1.contains("\"count\":2")
+                assert r_list1.contains("card-net")
+                assert r_list1.contains("card-del")
+
+                // 4. DELETE /api/records/cards/card-del removes it.
+                let r_del = send_tcp_http_segments(
+                    mut stack, cli_mac, srv_mac, cli_ip, srv_ip, 51003, 40_000,
+                    [str_vec("DELETE /api/records/cards/card-del HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n")],
+                    st,
+                )
+                assert r_del.contains("HTTP/1.1 200 OK")
+                assert r_del.contains("\"deleted\":true")
+
+                // 5. DELETE again returns 404 Not Found.
+                let r_del2 = send_tcp_http_segments(
+                    mut stack, cli_mac, srv_mac, cli_ip, srv_ip, 51004, 50_000,
+                    [str_vec("DELETE /api/records/cards/card-del HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n")],
+                    st,
+                )
+                assert r_del2.contains("HTTP/1.1 404 Not Found")
+            }
+        }
+        std.hot.box_drop<kernel.diskfs.DiskFsState>(fs1_box)
+
+        // Boot 2: fresh DiskFs mount + fresh NetStack verifies `card-net` survived reboot and `card-del` stayed gone!
+        let fs2_box = std.hot.box_new<kernel.diskfs.DiskFsState>(kernel.diskfs.DiskFsState.mount()?)
+        provide { kernel.diskfs.DiskFs(fs2_box) } {
+            let m2 = std.hot.box_new<crypt.Mind>(crypt.Mind.new())
+            defer std.hot.box_drop<crypt.Mind>(m2)
+            provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m2), CryptRecords } {
+                let stack2 = NetStack.new(srv_mac, srv_ip, 8080)
+                let r_after = send_tcp_http_segments(
+                    mut stack2, cli_mac, srv_mac, cli_ip, srv_ip, 52000, 60_000,
+                    [str_vec("GET /api/records/cards HTTP/1.1\r\nHost: 172.16.0.2:8080\r\n\r\n")],
+                    test_status(),
+                )
+                assert r_after.contains("HTTP/1.1 200 OK")
+                assert r_after.contains("\"count\":1")
+                assert r_after.contains("card-net")
+                assert r_after.contains("From TCP")
+                assert !r_after.contains("card-del")
+            }
+        }
+        std.hot.box_drop<kernel.diskfs.DiskFsState>(fs2_box)
+    }
 }
