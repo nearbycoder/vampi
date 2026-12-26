@@ -54,30 +54,95 @@ pub fn Shapes.bake(mut s: Shapes, mut window: ui.Window) needs { ui.WindowHost }
 
 /// The points of a drawing, `w` by `h` of them with `px` to one of its points, as `[r, g, b, a]` in bytes.
 fn Drawing.painted(d: Drawing, w: u64, h: u64, px: f32) -> Vec<u8> {
+    if w == 0 || h == 0 { return [] }
     let out: Vec<u8> = Vec.filled(w * h * 4, 0)
     let code = Vec.filled(4097, 0u8)
     for i in 0..4097u64 { let v = i.to_f32() / 4096.0; code[i] = std.f32.round((if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }) * 255.0).to_u8() }
-    // Triangles that reach a band, by the band they begin in: most are small.
+    // Triangles that reach a band, by the band they overlap: most are small.
     let bands = (h + BAND - 1) / BAND
     let list: Vec<Tri> = Vec.with_capacity<Tri>(d.tris.len())
     for t in d.tris { list.push(Tri.of(t, px)) }
+    // Build per-band CSR buckets for large triangle runs so multi-band bakes avoid O(bands * tris) rescans.
+    let no_bucket: u32 = 0xFFFFFFFF
+    let run_bucket: Vec<u32> = Vec.filled(d.runs.len(), no_bucket)
+    let big_runs: u64 = 0
+    if bands > 1 {
+        for ri in 0..d.runs.len() {
+            let r = d.runs[ri]
+            if r.sort is .Tris && (r.to.to_u64() - r.from.to_u64()) >= 32 {
+                if (big_runs + 1) * bands <= 65536 {
+                    run_bucket[ri] = big_runs.to_u32()
+                    big_runs += 1
+                }
+            }
+        }
+    }
+    let starts: Vec<u32> = Vec.filled(if big_runs > 0 { big_runs * bands + 1 } else { 0 }, 0u32)
+    let held: Vec<u32> = []
+    if big_runs > 0 {
+        let hf = h.to_f32()
+        for ri in 0..d.runs.len() {
+            if run_bucket[ri] == no_bucket { continue }
+            let base = run_bucket[ri].to_u64() * bands
+            let r = d.runs[ri]
+            for q in r.from.to_u64()..r.to.to_u64() {
+                let (y0, y1) = (list[q].y0, list[q].y1)
+                if y1 <= 0.0 || y0 >= hf || y1 <= y0 { continue }
+                let b0 = std.num.min<u64>(std.f32.floor(std.num.max<f32>(y0, 0.0)).to_u64() / BAND, bands - 1)
+                let b1 = std.num.min<u64>((std.f32.ceil(std.num.min<f32>(y1, hf)).to_u64() - 1) / BAND, bands - 1)
+                for b in b0..b1 + 1 { starts[base + b + 1] += 1 }
+            }
+        }
+        for i in 0..big_runs * bands { starts[i + 1] += starts[i] }
+        let fill = starts.clone()
+        held = Vec.filled(starts[big_runs * bands].to_u64(), 0u32)
+        for ri in 0..d.runs.len() {
+            if run_bucket[ri] == no_bucket { continue }
+            let base = run_bucket[ri].to_u64() * bands
+            let r = d.runs[ri]
+            for q in r.from.to_u64()..r.to.to_u64() {
+                let (y0, y1) = (list[q].y0, list[q].y1)
+                if y1 <= 0.0 || y0 >= hf || y1 <= y0 { continue }
+                let b0 = std.num.min<u64>(std.f32.floor(std.num.max<f32>(y0, 0.0)).to_u64() / BAND, bands - 1)
+                let b1 = std.num.min<u64>((std.f32.ceil(std.num.min<f32>(y1, hf)).to_u64() - 1) / BAND, bands - 1)
+                for b in b0..b1 + 1 {
+                    let slot = base + b
+                    held[fill[slot].to_u64()] = q.to_u32()
+                    fill[slot] += 1
+                }
+            }
+        }
+    }
     let none = std.simd.f32x4.splat(0.0)
     let light: Vec<simd<f32, 4>> = Vec.filled(w * BAND, none)
     let row: Vec<f32> = Vec.filled(w, 0.0f32)
+    let stroke_pts: Vec<Pt> = Vec.with_capacity<Pt>(if d.strokes.len() > 0 { 64 } else { 0 })
     for b in 0..bands {
         let top = b * BAND
         let rows = std.num.min<u64>(BAND, h - top)
-        for q in 0..light.len() { light[q] = none }
+        let pixels = rows * w
+        for q in 0..pixels { light[q] = none }
         let c = Canvas { w, rows, top: top.to_f32() }
-        for r in d.runs {
+        let bot = c.top + rows.to_f32()
+        for ri in 0..d.runs.len() {
+            let r = d.runs[ri]
             match r.sort {
-                .Tris => { for q in r.from.to_u64()..r.to.to_u64() { let t = list[q]; if t.y1 > c.top && t.y0 < c.top + rows.to_f32() { c.tri(t, mut light) } } }
+                .Tris => {
+                    if run_bucket[ri] != no_bucket {
+                        let slot = run_bucket[ri].to_u64() * bands + b
+                        for idx in starts[slot].to_u64()..starts[slot + 1].to_u64() { c.tri(list[held[idx].to_u64()], mut light) }
+                    } else {
+                        for q in r.from.to_u64()..r.to.to_u64() {
+                            if list[q].y1 > c.top && list[q].y0 < bot { c.tri(list[q], mut light) }
+                        }
+                    }
+                }
                 .Quads => { for q in r.from.to_u64()..r.to.to_u64() { c.box(d.quads[q], px, mut light) } }
-                .Strokes => { for q in r.from.to_u64()..r.to.to_u64() { let k = d.strokes[q]; if reaches(k, px, c) { c.stroke(k, px, mut row, mut light) } } }
+                .Strokes => { for q in r.from.to_u64()..r.to.to_u64() { let k = d.strokes[q]; if reaches(k, px, c) { c.stroke(k, px, mut stroke_pts, mut row, mut light) } } }
                 .Words => {}
             }
         }
-        for q in 0..rows * w {
+        for q in 0..pixels {
             let k = std.simd.f32x4.to_array(light[q])
             let a = k[3]
             if a <= 0.002 { continue }
@@ -101,15 +166,24 @@ priv fn Tri.of(t: ui.engine.TriInst, px: f32) -> Tri {
     let none: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     let o = Tri { x, y, y0: 0.0, y1: 0.0, ink: none, dx: none, dy: none, flat: true }
     let area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])
-    for q in 0..4u64 {
-        let (p, u, v) = (ka[q].to_f32(), kb[q].to_f32() - ka[q].to_f32(), kc[q].to_f32() - ka[q].to_f32())
-        o.ink[q] = p
-        if (u == 0.0 && v == 0.0) || area == 0.0 { continue }
-        o.flat = false
-        o.dx[q] = (u * (y[2] - y[0]) - v * (y[1] - y[0])) / area
-        o.dy[q] = (v * (x[1] - x[0]) - u * (x[2] - x[0])) / area
-        // What it is at the corner of the drawing.
-        o.ink[q] = p - o.dx[q] * x[0] - o.dy[q] * y[0]
+    if area == 0.0 { return o }
+    let same_ink = ka[0] == kb[0] && ka[0] == kc[0] && ka[1] == kb[1] && ka[1] == kc[1] && ka[2] == kb[2] && ka[2] == kc[2] && ka[3] == kb[3] && ka[3] == kc[3]
+    if same_ink {
+        for q in 0..4u64 { o.ink[q] = ka[q].to_f32() }
+    } else {
+        let inv_area = 1.0 / area
+        let (dx1, dx2, dy1, dy2) = (x[1] - x[0], x[2] - x[0], y[1] - y[0], y[2] - y[0])
+        for q in 0..4u64 {
+            let p = ka[q].to_f32()
+            let (u, v) = (kb[q].to_f32() - p, kc[q].to_f32() - p)
+            o.ink[q] = p
+            if u == 0.0 && v == 0.0 { continue }
+            o.flat = false
+            o.dx[q] = (u * dy2 - v * dy1) * inv_area
+            o.dy[q] = (v * dx1 - u * dx2) * inv_area
+            // What it is at the corner of the drawing.
+            o.ink[q] = p - o.dx[q] * x[0] - o.dy[q] * y[0]
+        }
     }
     for _ in 0..2 { for q in 0..2u64 { if o.y[q] > o.y[q + 1] || (o.y[q] == o.y[q + 1] && o.x[q] > o.x[q + 1]) { let (kx, ky) = (o.x[q], o.y[q]); o.x[q] = o.x[q + 1]; o.y[q] = o.y[q + 1]; o.x[q + 1] = kx; o.y[q + 1] = ky } } }
     o.y0 = o.y[0]
@@ -126,24 +200,36 @@ priv struct Canvas { w: u64, rows: u64, top: f32 }
 priv fn point_from(v: f32, most: u64) -> u64 { std.num.clamp<f32>(std.f32.ceil(v - 0.5), 0.0, most.to_f32()).to_u64() }
 
 priv fn Canvas.tri(c: Canvas, t: Tri, mut light: Vec<simd<f32, 4>>) {
-    for r in point_from(t.y0 - c.top, c.rows)..point_from(t.y1 - c.top, c.rows) {
+    let r_from = point_from(t.y0 - c.top, c.rows)
+    let r_to = point_from(t.y1 - c.top, c.rows)
+    if r_from >= r_to { return }
+    if t.flat {
+        let ink = std.simd.f32x4.from_array(t.ink)
+        let opaque = t.ink[3] > 0.999
+        let left = std.simd.f32x4.splat(1.0 - t.ink[3])
+        for r in r_from..r_to {
+            let y = c.top + r.to_f32() + 0.5
+            let far = t.side(0, 2, y)
+            let near = if y < t.y[1] { t.side(0, 1, y) } else { t.side(1, 2, y) }
+            let (from, to) = (point_from(std.num.min<f32>(far, near), c.w), point_from(std.num.max<f32>(far, near), c.w))
+            if from >= to { continue }
+            let at = r * c.w
+            if opaque { for q in at + from..at + to { light[q] = ink } }
+            else { for q in at + from..at + to { light[q] = light[q] * left + ink } }
+        }
+        return
+    }
+    let step = std.simd.f32x4.from_array(t.dx)
+    for r in r_from..r_to {
         let y = c.top + r.to_f32() + 0.5
         let far = t.side(0, 2, y)
         let near = if y < t.y[1] { t.side(0, 1, y) } else { t.side(1, 2, y) }
         let (from, to) = (point_from(std.num.min<f32>(far, near), c.w), point_from(std.num.max<f32>(far, near), c.w))
         if from >= to { continue }
         let at = r * c.w
-        if t.flat {
-            let ink = std.simd.f32x4.from_array(t.ink)
-            if t.ink[3] > 0.999 { for q in at + from..at + to { light[q] = ink }; continue }
-            let left = std.simd.f32x4.splat(1.0 - t.ink[3])
-            for q in at + from..at + to { light[q] = light[q] * left + ink }
-            continue
-        }
         let k = t.ink
         for q in 0..4u64 { k[q] += t.dy[q] * y + t.dx[q] * (from.to_f32() + 0.5) }
         let ink = std.simd.f32x4.from_array(k)
-        let step = std.simd.f32x4.from_array(t.dx)
         for q in at + from..at + to {
             let left = 1.0 - std.num.clamp<f32>(k[3], 0.0, 1.0)
             light[q] = light[q] * std.simd.f32x4.splat(left) + ink
@@ -161,11 +247,55 @@ priv fn inside(far: f32) -> f32 { std.num.clamp<f32>(0.5 - far, 0.0, 1.0) }
 
 priv fn Canvas.box(c: Canvas, b: ui.PaintRect, px: f32, mut light: Vec<simd<f32, 4>>) {
     let (x0, y0, w, h) = (b.at.x * px, b.at.y * px - c.top, b.at.w * px, b.at.h * px)
+    let q_from = point_from(y0 - 0.5, c.rows)
+    let q_to = point_from(y0 + h + 0.5, c.rows)
+    if q_from >= q_to { return }
+    let p_from = point_from(x0 - 0.5, c.w)
+    let p_to = point_from(x0 + w + 0.5, c.w)
+    if p_from >= p_to { return }
     let r = std.num.min<f32>(b.radius * px, std.num.min<f32>(w, h) / 2.0)
     let edge = b.border_w * px
-    for q in point_from(y0 - 0.5, c.rows)..point_from(y0 + h + 0.5, c.rows) {
+    // Fast path for sharp, unbordered axis-aligned rectangles: fill fully-covered interior spans directly.
+    if r <= 0.0 && edge <= 0.0 {
+        let a = b.fill.a
+        if a <= 0.0 { return }
+        let fill_v = std.simd.f32x4.from_array([b.fill.r * a, b.fill.g * a, b.fill.b * a, a])
+        let opaque = a >= 1.0
+        let left_v = std.simd.f32x4.splat(1.0 - a)
+        let in_p_from = std.num.max<u64>(p_from, point_from(x0 + 0.5, c.w))
+        let in_p_to = std.num.min<u64>(p_to, point_from(x0 + w - 0.5, c.w))
+        for q in q_from..q_to {
+            let dy = std.f32.abs(q.to_f32() + 0.5 - y0 - h / 2.0) - h / 2.0
+            let row_at = q * c.w
+            if dy <= -0.5 && w >= 1.0 && in_p_from < in_p_to {
+                for p in p_from..in_p_from {
+                    let dx = std.f32.abs(p.to_f32() + 0.5 - x0 - w / 2.0) - w / 2.0
+                    let all = inside(std.num.max<f32>(dx, dy))
+                    if all > 0.0 { lay(mut light, row_at + p, b.fill, all) }
+                }
+                if opaque {
+                    for p in in_p_from..in_p_to { light[row_at + p] = fill_v }
+                } else {
+                    for p in in_p_from..in_p_to { light[row_at + p] = light[row_at + p] * left_v + fill_v }
+                }
+                for p in in_p_to..p_to {
+                    let dx = std.f32.abs(p.to_f32() + 0.5 - x0 - w / 2.0) - w / 2.0
+                    let all = inside(std.num.max<f32>(dx, dy))
+                    if all > 0.0 { lay(mut light, row_at + p, b.fill, all) }
+                }
+            } else {
+                for p in p_from..p_to {
+                    let dx = std.f32.abs(p.to_f32() + 0.5 - x0 - w / 2.0) - w / 2.0
+                    let all = inside(std.num.max<f32>(dx, dy))
+                    if all > 0.0 { lay(mut light, row_at + p, b.fill, all) }
+                }
+            }
+        }
+        return
+    }
+    for q in q_from..q_to {
         let dy = std.f32.abs(q.to_f32() + 0.5 - y0 - h / 2.0) - h / 2.0 + r
-        for p in point_from(x0 - 0.5, c.w)..point_from(x0 + w + 0.5, c.w) {
+        for p in p_from..p_to {
             let dx = std.f32.abs(p.to_f32() + 0.5 - x0 - w / 2.0) - w / 2.0 + r
             let far = (if dx > 0.0 && dy > 0.0 { std.f32.sqrt(dx * dx + dy * dy) } else { std.num.max<f32>(dx, dy) }) - r
             let all = inside(far)
@@ -193,18 +323,20 @@ priv fn reaches(k: Stroke, px: f32, c: Canvas) -> bool {
     let more = k.half * px + 1.0
     y1 * px + more > c.top && y0 * px - more < c.top + c.rows.to_f32()
 }
-priv fn Canvas.stroke(c: Canvas, k: Stroke, px: f32, mut row: Vec<f32>, mut light: Vec<simd<f32, 4>>) {
+priv fn Canvas.stroke(c: Canvas, k: Stroke, px: f32, mut pts: Vec<Pt>, mut row: Vec<f32>, mut light: Vec<simd<f32, 4>>) {
     let half = k.half * px
     let round = k.caps != 0
-    // As straight pieces.
-    let pts: Vec<Pt> = []
+    // As straight pieces, reusing the caller's scratch buffer to avoid per-stroke reallocations.
+    pts.clear()
     if k.kind == ui.engine.STROKE_ARC {
         let r = k.b.x * px
         let by = k.c.y - k.c.x
         let n = std.num.clamp<u64>(std.f32.ceil(std.f32.abs(by) * std.f32.sqrt(r) * 1.2).to_u64(), 2, 256)
+        pts.reserve(n + 1)
         for i in 0..n + 1 { let a = k.c.x + by * (i.to_f32() / n.to_f32()); pts.push(Pt { x: k.a.x * px + r * std.f32.cos(a), y: k.a.y * px + r * std.f32.sin(a) }) }
     } else if k.kind == ui.engine.STROKE_BEZIER {
         let n = std.num.clamp<u64>(std.f32.ceil(std.f32.sqrt(k.long * px)).to_u64(), 2, 48)
+        pts.reserve(n + 1)
         for i in 0..n + 1 { let p = seg_at(Seg { a: k.a, c: k.c, b: k.b, bent: true }, i.to_f32() / n.to_f32()); pts.push(Pt { x: p.x * px, y: p.y * px }) }
     } else { pts.push(Pt { x: k.a.x * px, y: k.a.y * px }); pts.push(Pt { x: k.b.x * px, y: k.b.y * px }) }
     let more = half + 1.0

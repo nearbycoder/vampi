@@ -51,6 +51,7 @@ pub fn Path.cubic_to(mut p: Path, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y:
     let off = std.f32.sqrt(sq(d.x - 3.0 * c.x + 3.0 * b.x - a.x) + sq(d.y - 3.0 * c.y + 3.0 * b.y - a.y)) * 0.0481
     let n: u64 = 1
     while n < 16 && off > fine * (n * n * n).to_f32() { n += 1 }
+    p.segs.reserve(n)
     for i in 0..n {
         let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
         let end = if i + 1 == n { d } else { cubic_at(a, b, c, d, t1) }
@@ -75,6 +76,7 @@ priv fn cubic_way(a: Pt, b: Pt, c: Pt, d: Pt, t: f32) -> Pt {
 /// Along an ellipse around `m` from the angle `from` by `by`, in radians. `tilt` turns the ellipse.
 priv fn Path.sweep(mut p: Path, m: Pt, rx: f32, ry: f32, tilt: f32, from: f32, by: f32, end: Pt) {
     let n = std.num.clamp<u64>(std.f32.ceil(std.f32.abs(by) / 0.4).to_u64(), 1, 64)
+    p.segs.reserve(n)
     let step = by / n.to_f32()
     let (tc, ts) = (std.f32.cos(tilt), std.f32.sin(tilt))
     let far = 1.0 / std.f32.cos(step / 2.0)
@@ -98,10 +100,13 @@ pub fn Path.arc(mut p: Path, x: f32, y: f32, r: f32, from: f32, to: f32) {
 }
 pub fn rad(degrees: f32) -> f32 { sane(degrees) * 0.017453292 }
 pub fn Path.circle(mut p: Path, x: f32, y: f32, r: f32) {
+    p.segs.reserve(17)
     p.arc(x, y, r, 0.0, 360.0)
     p.close()
 }
 pub fn Path.rect(mut p: Path, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    p.segs.reserve(if r > 0.0 { 20 } else { 4 })
+    if r > 0.0 { p.rounds.reserve(4) }
     let (x1, y1) = (x + w, y + h)
     let q: f32 = 1.5707964
     p.move_to(x + r, y)
@@ -137,12 +142,14 @@ pub fn Path.shift(mut p: Path, dx: f32, dy: f32) {
 
 /// The path with every point put where `w` says.
 pub fn Path.put(p: Path, w: Place) -> Path {
-    let o = Path {}
+    let segs: Vec<Seg> = Vec.with_capacity<Seg>(p.segs.len())
+    let ends: Vec<(u32, bool)> = Vec.with_capacity<(u32, bool)>(p.ends.len())
+    let rounds: Vec<Round> = Vec.with_capacity<Round>(p.rounds.len())
     let angle = std.f32.atan2(w.s, w.c)
-    for g in p.rounds { o.rounds.push(Round { m: w.at(g.m), a: g.a + angle, ..g }) }
-    for g in p.segs { o.segs.push(Seg { a: w.at(g.a), c: w.at(g.c), b: w.at(g.b), bent: g.bent }) }
-    for e in p.ends { o.ends.push(e) }
-    o
+    for g in p.rounds { rounds.push(Round { m: w.at(g.m), a: g.a + angle, ..g }) }
+    for g in p.segs { segs.push(Seg { a: w.at(g.a), c: w.at(g.c), b: w.at(g.b), bent: g.bent }) }
+    for e in p.ends { ends.push(e) }
+    Path { segs: move segs, ends: move ends, rounds: move rounds }
 }
 
 /// Where something is put: turned by the angle with this cosine and this sine around the point 0, and then moved.
@@ -188,63 +195,119 @@ pub fn seg_at(s: Seg, t: f32) -> Pt {
 
 // Path data
 
+/// Exact IEEE-754 f64 powers of 10 from 10^0 to 10^22 for single-step decimal & exponent scaling.
+priv const POW10: [f64; 23] = [
+    1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7,
+    1.0e8, 1.0e9, 1.0e10, 1.0e11, 1.0e12, 1.0e13, 1.0e14, 1.0e15,
+    1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22
+]
+priv fn pow10(e: u64) -> f64 { if e <= 22 { POW10[e] } else { POW10[20] * POW10[std.num.min<u64>(e - 20, 20)] } }
+
 priv struct Data { at: u64 = 0, ok: bool = true }
 
-priv fn Data.blank(mut d: Data, s: [u8]) { while d.at < s.len() && (s[d.at] <= ' ' || s[d.at] == ',') { d.at += 1 } }
-priv fn digit(s: [u8], at: u64) -> bool { at < s.len() && s[at] >= '0' && s[at] <= '9' }
-/// Whether a number comes next.
-priv fn Data.more(mut d: Data, s: [u8]) -> bool {
-    d.blank(s)
-    d.at < s.len() && (digit(s, d.at) || s[d.at] == '-' || s[d.at] == '+' || s[d.at] == '.')
-}
+/// Zero-alloc byte-index number scanner: accumulates integer & fractional digits in `u64`
+/// before converting once, with single-step power-of-10 scaling for fractions and exponents.
 priv fn Data.num(mut d: Data, s: [u8]) -> f32 {
-    d.blank(s)
-    let minus = d.at < s.len() && s[d.at] == '-'
-    if d.at < s.len() && (s[d.at] == '-' || s[d.at] == '+') { d.at += 1 }
-    let from = d.at
+    let n = s.len()
+    let i = d.at
+    while i < n && (s[i] <= ' ' || s[i] == ',') { i += 1 }
+    if i >= n { d.at = i; d.ok = false; return 0.0 }
+    let b = s[i]
+    let minus = b == '-'
+    if minus || b == '+' { i += 1 }
+    let from = i
+    let acc: u64 = 0
+    let overflow = false
     let whole: f64 = 0.0
-    while digit(s, d.at) { whole = whole * 10.0 + (s[d.at] - '0').to_f64(); d.at += 1 }
-    if d.at < s.len() && s[d.at] == '.' {
-        d.at += 1
-        let unit: f64 = 0.1
-        while digit(s, d.at) { whole += (s[d.at] - '0').to_f64() * unit; unit *= 0.1; d.at += 1 }
+    while i < n && s[i] >= '0' && s[i] <= '9' {
+        let dig = (s[i] - '0').to_u64()
+        if !overflow {
+            if acc <= 1_844_674_407_370_955_16 { acc = acc * 10 + dig }
+            else { whole = acc.to_f64() * 10.0 + dig.to_f64(); overflow = true }
+        } else {
+            whole = whole * 10.0 + dig.to_f64()
+        }
+        i += 1
     }
-    if d.at == from || (d.at == from + 1 && s[from] == '.') { d.ok = false; return 0.0 }
-    if d.at < s.len() && (s[d.at] == 'e' || s[d.at] == 'E') {
-        let down = d.at + 1 < s.len() && s[d.at + 1] == '-'
-        let at = d.at + (if d.at + 1 < s.len() && (s[d.at + 1] == '-' || s[d.at + 1] == '+') { 2 } else { 1 })
-        if digit(s, at) {
-            let e: u64 = 0
-            while digit(s, at) { if e < 40 { e = e * 10 + (s[at] - '0').to_u64() }; at += 1 }
-            for _ in 0..std.num.min<u64>(e, 40) { whole = if down { whole / 10.0 } else { whole * 10.0 } }
-            d.at = at
+    // Fast path for plain integers (the most common SVG coordinate form).
+    if !overflow && (i >= n || (s[i] != '.' && s[i] != 'e' && s[i] != 'E')) {
+        if i == from { d.at = i; d.ok = false; return 0.0 }
+        d.at = i
+        if acc >= 1_000_000 { return if minus { -HUGE } else { HUGE } }
+        let v = acc.to_f32()
+        return if minus { -v } else { v }
+    }
+    let frac: u64 = 0
+    let frac_len: u64 = 0
+    let extra_frac: f64 = 0.0
+    if i < n && s[i] == '.' {
+        i += 1
+        let unit: f64 = 1.0e-19
+        while i < n && s[i] >= '0' && s[i] <= '9' {
+            let dig = (s[i] - '0').to_u64()
+            if frac_len < 18 {
+                frac = frac * 10 + dig
+                frac_len += 1
+            } else {
+                extra_frac += dig.to_f64() * unit
+                unit *= 0.1
+            }
+            i += 1
         }
     }
-    sane((if minus { -whole } else { whole }).to_f32())
+    if i == from || (i == from + 1 && s[from] == '.') { d.at = i; d.ok = false; return 0.0 }
+    let val = if overflow { whole } else { acc.to_f64() }
+    if frac_len > 0 { val += frac.to_f64() / POW10[frac_len] + extra_frac }
+    if i < n && (s[i] == 'e' || s[i] == 'E') {
+        let next = i + 1
+        let down = next < n && s[next] == '-'
+        let at = if next < n && (down || s[next] == '+') { next + 1 } else { next }
+        if at < n && s[at] >= '0' && s[at] <= '9' {
+            let e: u64 = 0
+            while at < n && s[at] >= '0' && s[at] <= '9' {
+                if e < 40 { e = e * 10 + (s[at] - '0').to_u64() }
+                at += 1
+            }
+            let scale = pow10(std.num.min<u64>(e, 40))
+            val = if down { val / scale } else { val * scale }
+            i = at
+        }
+    }
+    d.at = i
+    sane((if minus { -val } else { val }).to_f32())
 }
 /// 0 or 1, which may stand with no space before what follows.
 priv fn Data.flag(mut d: Data, s: [u8]) -> bool {
-    d.blank(s)
-    if d.at >= s.len() || (s[d.at] != '0' && s[d.at] != '1') { d.ok = false; return false }
-    d.at += 1
-    s[d.at - 1] == '1'
+    let n = s.len()
+    let i = d.at
+    while i < n && (s[i] <= ' ' || s[i] == ',') { i += 1 }
+    if i >= n || (s[i] != '0' && s[i] != '1') { d.at = i; d.ok = false; return false }
+    d.at = i + 1
+    s[i] == '1'
 }
 
 /// Adds what path data says, up to the first mistake in it.
 pub fn Path.read(mut p: Path, s: [u8], fine: f32) {
+    let n = s.len()
+    if n == 0 { p.finish(false); return }
+    p.segs.reserve(n / 6 + 4)
     let d = Data {}
     let op: u8 = 0
     // The last bend, for the smooth curves that go on from it, and which kind it was.
     let bend = p.at
     let was: u8 = 0
     loop {
-        d.blank(s)
-        if d.at >= s.len() { break }
-        let b = s[d.at]
+        let i = d.at
+        while i < n && (s[i] <= ' ' || s[i] == ',') { i += 1 }
+        d.at = i
+        if i >= n { break }
+        let b = s[i]
         if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
             op = b
-            d.at += 1
-        } else if op == 0 || op == 'z' || op == 'Z' || !d.more(s) { break } else if op == 'm' { op = 'l' } else if op == 'M' { op = 'L' }
+            d.at = i + 1
+        } else if op == 0 || op == 'z' || op == 'Z' || !((b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.') {
+            break
+        } else if op == 'm' { op = 'l' } else if op == 'M' { op = 'L' }
         let by = op >= 'a'
         let kind = if by { op - 32 } else { op }
         let ox: f32 = if by { p.at.x } else { 0.0 }
@@ -307,6 +370,74 @@ pub fn Path.read(mut p: Path, s: [u8], fine: f32) {
         bend = p.at
     }
     p.finish(false)
+}
+
+priv struct CachedPath {
+    hash: u64
+    fine_bits: u32
+    data: Vec<u8>
+    path: Path
+    used: u64
+}
+
+/// Bounded LRU cache of parsed SVG path strings keyed by exact `d` bytes and `fine` tolerance.
+pub struct PathCache {
+    priv entries: Vec<CachedPath> = []
+    priv by_key: Map<u64, u32> = Map.new<u64, u32>()
+    priv max_entries: u64 = 256
+    priv tick: u64 = 0
+    hits: u64 = 0
+    misses: u64 = 0
+}
+
+pub fn PathCache.new(max_entries: u64) -> PathCache {
+    PathCache {
+        entries: Vec.with_capacity<CachedPath>(std.num.min<u64>(max_entries, 256))
+        by_key: Map.new<u64, u32>()
+        max_entries
+    }
+}
+pub fn PathCache.len(c: PathCache) -> u64 { c.entries.len() }
+pub fn PathCache.clear(mut c: PathCache) { c.entries.clear(); c.by_key.clear(); c.tick = 0; c.hits = 0; c.misses = 0 }
+pub fn PathCache.parse(mut c: PathCache, s: [u8], fine: f32) -> Path {
+    let fine_bits = fine.to_bits()
+    let h = std.hash.fnv1a(s)
+    let hash = std.hash.mix64((h << 5 | h >> 59) ^ fine_bits.to_u64())
+    c.tick += 1
+    if c.by_key.lookup(hash) is .Some(ix) {
+        let slot = ix.to_u64()
+        if c.entries[slot].fine_bits == fine_bits && std.bytes.eq(c.entries[slot].data.view_of(), s) {
+            c.entries[slot].used = c.tick
+            c.hits += 1
+            return c.entries[slot].path.clone()
+        }
+    }
+    c.misses += 1
+    let p = Path.new()
+    p.read(s, fine)
+    if c.max_entries == 0 { return p }
+    let copy: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    copy.push_bytes(s)
+    let entry = CachedPath { hash, fine_bits, data: move copy, path: p.clone(), used: c.tick }
+    if c.entries.len() < c.max_entries {
+        let slot = c.entries.len().to_u32()
+        c.entries.push(move entry)
+        c.by_key.insert(hash, slot)
+    } else {
+        // Evict the least-recently-used entry.
+        let victim: u64 = 0
+        let oldest = c.entries[0].used
+        for i in 1..c.entries.len() {
+            if c.entries[i].used < oldest { oldest = c.entries[i].used; victim = i }
+        }
+        let old_hash = c.entries[victim].hash
+        if c.by_key.lookup(old_hash) is .Some(cur) {
+            if cur.to_u64() == victim { let _ = c.by_key.remove(old_hash) }
+        }
+        c.entries[victim] = move entry
+        c.by_key.insert(hash, victim.to_u32())
+    }
+    p
 }
 
 /// The arc of path data: from here to `b` on an ellipse, as the SVG standard finds its middle.

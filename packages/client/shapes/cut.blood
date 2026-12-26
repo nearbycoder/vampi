@@ -30,7 +30,10 @@ priv fn far2(a: Pt, b: Pt) -> f32 { (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a
 
 /// The path as straight pieces, in pixels.
 pub fn trace(p: Path, px: f32) -> Lines {
-    let out = Lines {}
+    let out = Lines {
+        pts: Vec.with_capacity<Pt>(p.segs.len() + p.ends.len())
+        ends: Vec.with_capacity<(u32, bool)>(p.ends.len())
+    }
     let from: u64 = 0
     for (end, closed) in p.ends {
         let first = out.pts.len()
@@ -40,6 +43,7 @@ pub fn trace(p: Path, px: f32) -> Lines {
             if s.bent {
                 let bow = std.f32.sqrt(sq(s.a.x - 2.0 * s.c.x + s.b.x) + sq(s.a.y - 2.0 * s.c.y + s.b.y)) * px
                 let n = std.num.clamp<u64>(std.f32.ceil(std.f32.sqrt(bow / 0.4)).to_u64(), 1, 64)
+                if n > 1 { out.pts.reserve(n) }
                 for j in 1..n { out.put(first, seg_at(s, j.to_f32() / n.to_f32()), px) }
             }
             out.put(first, s.b, px)
@@ -57,7 +61,10 @@ priv fn Lines.put(mut l: Lines, first: u64, p: Pt, px: f32) {
 
 /// Only the parts of the lines that dashes leave, `on` and `off` in pixels.
 pub fn Lines.dashed(l: Lines, on: f32, off: f32) -> Lines {
-    let out = Lines {}
+    let out = Lines {
+        pts: Vec.with_capacity<Pt>(l.pts.len())
+        ends: Vec.with_capacity<(u32, bool)>(l.ends.len())
+    }
     if !(on + off > 0.5) { for p in l.pts { out.pts.push(p) }; for e in l.ends { out.ends.push(e) }; return out }
     let from: u64 = 0
     for (end, closed) in l.ends {
@@ -91,7 +98,10 @@ pub fn Lines.dashed(l: Lines, on: f32, off: f32) -> Lines {
 
 /// What lines cover that are `2 * half` pixels wide. `cap` is 0 round, 1 butt, 2 square. Corners are round.
 pub fn Lines.outline(l: Lines, half: f32, cap: u8) -> Rings {
-    let r = Rings {}
+    let r = Rings {
+        pts: Vec.with_capacity<Pt>(l.pts.len() * 2 + l.ends.len() * 8)
+        ends: Vec.with_capacity<u32>(l.ends.len() * 2)
+    }
     let from: u64 = 0
     for (end, closed) in l.ends {
         let n = end.to_u64() - from
@@ -124,6 +134,7 @@ priv fn way(a: Pt, b: Pt) -> Pt {
 priv fn Rings.round(mut r: Rings, m: Pt, half: f32, from: f32, by: f32) {
     let step = 2.0 * std.f32.acos(1.0 - std.num.min<f32>(0.1 / std.num.max<f32>(half, 0.1), 0.5))
     let n = std.num.clamp<u64>(std.f32.ceil(std.f32.abs(by) / step).to_u64(), 1, 64)
+    r.pts.reserve(n + 1)
     for i in 0..n + 1 {
         let g = from + by * i.to_f32() / n.to_f32()
         r.pts.push(Pt { x: m.x + half * std.f32.cos(g), y: m.y + half * std.f32.sin(g) })
@@ -161,7 +172,10 @@ priv fn Rings.end_of(mut r: Rings, a: Pt, b: Pt, half: f32, cap: u8) {
 
 /// The areas that lines enclose.
 pub fn Lines.areas(l: Lines) -> Rings {
-    let r = Rings {}
+    let r = Rings {
+        pts: Vec.with_capacity<Pt>(l.pts.len())
+        ends: Vec.with_capacity<u32>(l.ends.len())
+    }
     let from: u64 = 0
     for (end, _) in l.ends {
         if end.to_u64() - from > 2 { for i in from..end.to_u64() { r.pts.push(l.pts[i]) }; r.shut() }
@@ -225,9 +239,9 @@ priv fn sweep(pts: Vec<Pt>, ends: Vec<u32>, rule: Rule, tags: Vec<u8>, cuts: Vec
     for y in cuts { ys.push(step_of(y)) }
     ys.sort()
     by_top.sort()
-    let live: Vec<Live> = []
-    let open: Vec<Slab> = []
-    let next: Vec<Slab> = []
+    let live: Vec<Live> = Vec.with_capacity<Live>(std.num.min<u64>(sides.len(), 64))
+    let open: Vec<Slab> = Vec.with_capacity<Slab>(std.num.min<u64>(sides.len() / 2 + 1, 32))
+    let next: Vec<Slab> = Vec.with_capacity<Slab>(std.num.min<u64>(sides.len() / 2 + 1, 32))
     // The open one that begins at each side.
     let begun: Vec<u32> = Vec.filled(sides.len(), NO_SLAB)
     let coming: u64 = 0
@@ -348,12 +362,12 @@ pub fn Rings.cut_apart(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         from = end.to_u64()
     }
     // From left to right, each joins those it touches among the ones that reach as far.
-    let sorted: Vec<(f32, u32)> = []
+    let sorted: Vec<(f32, u32)> = Vec.with_capacity<(f32, u32)>(n)
     for i in 0..n { sorted.push((boxes[i].0, i.to_u32())) }
     sorted.sort_by(|a, b| if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal })
-    let group: Vec<u32> = []
+    let group: Vec<u32> = Vec.with_capacity<u32>(n)
     for i in 0..n { group.push(i.to_u32()) }
-    let live: Vec<u32> = []
+    let live: Vec<u32> = Vec.with_capacity<u32>(std.num.min<u64>(n, 64))
     let whole = n
     for (_, i) in sorted {
         let b = boxes[i.to_u64()]
@@ -383,8 +397,17 @@ pub fn Rings.cut_apart(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         let g = head(mut group, i.to_u32()).to_u64()
         if last[g] == 0xFFFFFFFF { continue }
         last[g] = 0xFFFFFFFF
-        let one = Rings { odd: r.odd }
+        // Pre-count vertices and rings in this group to eliminate repeated reallocations.
+        let (g_pts, g_rings): (u64, u64) = (0, 0)
         let j = i.to_u32()
+        while j != 0xFFFFFFFF {
+            let a = if j == 0 { 0 } else { r.ends[j.to_u64() - 1].to_u64() }
+            g_pts += r.ends[j.to_u64()].to_u64() - a
+            g_rings += 1
+            j = next[j.to_u64()]
+        }
+        let one = Rings { pts: Vec.with_capacity<Pt>(g_pts), ends: Vec.with_capacity<u32>(g_rings), odd: r.odd }
+        j = i.to_u32()
         while j != 0xFFFFFFFF {
             let a = if j == 0 { 0 } else { r.ends[j.to_u64() - 1].to_u64() }
             for q in a..r.ends[j.to_u64()].to_u64() { one.pts.push(r.pts[q]) }
@@ -400,21 +423,171 @@ priv fn head(mut group: Vec<u32>, i: u32) -> u32 {
     g
 }
 
+priv fn snap_pt(p: Pt) -> Pt { Pt { x: snap(p.x), y: snap(p.y) } }
+
+/// Fast-path triangle emission for a single unclipped, solid-fill axis-aligned rectangle.
+/// Emits exact 2 interior CW triangles + 8 AA rim triangles (30 verts) with zero heap temporaries
+/// and bit-exact bounds matching general trapezoid cutting.
+priv fn Rings.try_cut_rect(r: Rings, px: f32, mut out: Vec<Vert>) -> bool {
+    let m = r.ends[0].to_u64()
+    if m != 4 && m != 5 { return false }
+    let p0 = snap_pt(r.pts[0])
+    let p1 = snap_pt(r.pts[1])
+    let p2 = snap_pt(r.pts[2])
+    let p3 = snap_pt(r.pts[3])
+    if m == 5 {
+        let p4 = snap_pt(r.pts[4])
+        if p4.x != p0.x || p4.y != p0.y { return false }
+    }
+    let horiz = p0.y == p1.y && p1.x == p2.x && p2.y == p3.y && p3.x == p0.x
+    let vert = p0.x == p1.x && p1.y == p2.y && p2.x == p3.x && p3.y == p0.y
+    if !horiz && !vert { return false }
+    let (x0, x1) = (std.num.min<f32>(p0.x, p2.x), std.num.max<f32>(p0.x, p2.x))
+    let (y0, y1) = (std.num.min<f32>(p0.y, p2.y), std.num.max<f32>(p0.y, p2.y))
+    if x1 - x0 <= 1.0 || y1 - y0 <= 1.0 { return false }
+    let scale = 1.0 / px
+    let i0 = Vert { x: (x0 + 0.5) * scale, y: (y0 + 0.5) * scale, t: 0.0, a: 1.0 }
+    let i1 = Vert { x: (x1 - 0.5) * scale, y: (y0 + 0.5) * scale, t: 0.0, a: 1.0 }
+    let i2 = Vert { x: (x1 - 0.5) * scale, y: (y1 - 0.5) * scale, t: 0.0, a: 1.0 }
+    let i3 = Vert { x: (x0 + 0.5) * scale, y: (y1 - 0.5) * scale, t: 0.0, a: 1.0 }
+    let o0 = Vert { x: (x0 - 0.5) * scale, y: (y0 - 0.5) * scale, t: 0.0, a: 0.0 }
+    let o1 = Vert { x: (x1 + 0.5) * scale, y: (y0 - 0.5) * scale, t: 0.0, a: 0.0 }
+    let o2 = Vert { x: (x1 + 0.5) * scale, y: (y1 + 0.5) * scale, t: 0.0, a: 0.0 }
+    let o3 = Vert { x: (x0 - 0.5) * scale, y: (y1 + 0.5) * scale, t: 0.0, a: 0.0 }
+    out.reserve(30)
+    // Interior quad (2 CW triangles in screen y-down coordinates).
+    out.push(i0); out.push(i1); out.push(i2)
+    out.push(i0); out.push(i2); out.push(i3)
+    // 1-pixel soft AA rim around all 4 edges (8 triangles).
+    out.push(i0); out.push(i1); out.push(o1); out.push(i0); out.push(o1); out.push(o0)
+    out.push(i1); out.push(i2); out.push(o2); out.push(i1); out.push(o2); out.push(o1)
+    out.push(i2); out.push(i3); out.push(o3); out.push(i2); out.push(o3); out.push(o2)
+    out.push(i3); out.push(i0); out.push(o0); out.push(i3); out.push(o0); out.push(o3)
+    true
+}
+
+/// Fast-path triangle emission for a single unclipped, solid-fill simple convex polygon
+/// (circles, rounded rects, rotated quads, regular polygons, simple strokes).
+/// Proves simple convexity via consistent turn sign + x/y monotonicity (rejecting stars & self-crossings),
+/// validates that the 0.5 px inset `inner` stays non-inverted & convex, then emits a CW interior
+/// triangle fan + exact 1-pixel AA rim with pre-sized `out` buffer.
+priv fn try_cut_convex(pts: Vec<Pt>, px: f32, mut out: Vec<Vert>) -> bool {
+    let n = pts.len()
+    if n < 3 { return false }
+    let sign: i8 = 0
+    let dx_flips: u32 = 0
+    let dy_flips: u32 = 0
+    let prev_dx: i8 = 0
+    let prev_dy: i8 = 0
+    let first_dx: i8 = 0
+    let first_dy: i8 = 0
+    let orig = pts[0]
+    let area2: f32 = 0.0
+    for i in 0..n {
+        let a = pts[if i == 0 { n - 1 } else { i - 1 }]
+        let b = pts[i]
+        let c = pts[if i + 1 == n { 0 } else { i + 1 }]
+        let (e1x, e1y) = (b.x - a.x, b.y - a.y)
+        let (e2x, e2y) = (c.x - b.x, c.y - b.y)
+        let cross = e1x * e2y - e1y * e2x
+        if cross > 0.0 {
+            if sign < 0 { return false }
+            sign = 1
+        } else if cross < 0.0 {
+            if sign > 0 { return false }
+            sign = -1
+        } else if e1x * e2x + e1y * e2y <= 0.0 {
+            return false
+        }
+        area2 += (b.x - orig.x) * (c.y - orig.y) - (c.x - orig.x) * (b.y - orig.y)
+        let sdx: i8 = if e2x > 0.0 { 1 } else if e2x < 0.0 { -1 } else { 0 }
+        if sdx != 0 {
+            if first_dx == 0 { first_dx = sdx } else if sdx != prev_dx { dx_flips += 1 }
+            prev_dx = sdx
+        }
+        let sdy: i8 = if e2y > 0.0 { 1 } else if e2y < 0.0 { -1 } else { 0 }
+        if sdy != 0 {
+            if first_dy == 0 { first_dy = sdy } else if sdy != prev_dy { dy_flips += 1 }
+            prev_dy = sdy
+        }
+    }
+    if prev_dx != 0 && prev_dx != first_dx { dx_flips += 1 }
+    if prev_dy != 0 && prev_dy != first_dy { dy_flips += 1 }
+    if sign == 0 || dx_flips != 2 || dy_flips != 2 { return false }
+    let k_sign = sign.to_f32()
+    if area2 * k_sign <= 1.0 { return false }
+
+    let inner: Vec<Pt> = Vec.with_capacity<Pt>(n)
+    let outer: Vec<Pt> = Vec.with_capacity<Pt>(n)
+    let prev_u = out_way(pts[n - 1], pts[0], sign)
+    for i in 0..n {
+        let next_p = pts[if i + 1 == n { 0 } else { i + 1 }]
+        let cur_u = out_way(pts[i], next_p, sign)
+        let (mx, my) = (prev_u.x + cur_u.x, prev_u.y + cur_u.y)
+        let long = mx * mx + my * my
+        let k = if long > 0.0 { std.num.min<f32>(1.0 / long, 1.2 / std.f32.sqrt(long)) } else { 0.0 }
+        inner.push(Pt { x: snap(pts[i].x - mx * k), y: snap(pts[i].y - my * k) })
+        outer.push(Pt { x: pts[i].x + mx * k, y: pts[i].y + my * k })
+        prev_u = cur_u
+    }
+    // Verify inset `inner` stays strictly positive-length, same-orientation, and convex.
+    let p0 = inner[0]
+    let inner_area2: f32 = 0.0
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let k = if j + 1 == n { 0 } else { j + 1 }
+        let (ex, ey) = (inner[j].x - inner[i].x, inner[j].y - inner[i].y)
+        let (ox, oy) = (pts[j].x - pts[i].x, pts[j].y - pts[i].y)
+        if ex * ox + ey * oy <= 0.0 { return false }
+        let (fx, fy) = (inner[k].x - inner[j].x, inner[k].y - inner[j].y)
+        if (ex * fy - ey * fx) * k_sign < 0.0 { return false }
+        inner_area2 += (inner[i].x - p0.x) * (inner[j].y - p0.y) - (inner[j].x - p0.x) * (inner[i].y - p0.y)
+    }
+    if inner_area2 * k_sign <= 0.0 { return false }
+
+    let scale = 1.0 / px
+    out.reserve(9 * n)
+    let v0 = Vert { x: p0.x * scale, y: p0.y * scale, t: 0.0, a: 1.0 }
+    for i in 1..n - 1 {
+        let (a, b) = (inner[i], inner[i + 1])
+        let cross = (a.x - p0.x) * (b.y - p0.y) - (b.x - p0.x) * (a.y - p0.y)
+        if cross == 0.0 { continue }
+        let va = Vert { x: a.x * scale, y: a.y * scale, t: 0.0, a: 1.0 }
+        let vb = Vert { x: b.x * scale, y: b.y * scale, t: 0.0, a: 1.0 }
+        if sign > 0 { out.push(v0); out.push(va); out.push(vb) }
+        else { out.push(v0); out.push(vb); out.push(va) }
+    }
+    for i in 0..n {
+        let j = if i + 1 == n { 0 } else { i + 1 }
+        let a = Vert { x: inner[i].x * scale, y: inner[i].y * scale, t: 0.0, a: 1.0 }
+        let b = Vert { x: inner[j].x * scale, y: inner[j].y * scale, t: 0.0, a: 1.0 }
+        let c = Vert { x: outer[j].x * scale, y: outer[j].y * scale, t: 0.0, a: 0.0 }
+        let d = Vert { x: outer[i].x * scale, y: outer[i].y * scale, t: 0.0, a: 0.0 }
+        out.push(a); out.push(b); out.push(c)
+        out.push(a); out.push(c); out.push(d)
+    }
+    true
+}
+
 /// Adds the triangles of the areas to `out`, in units.
 pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
-    if r.pts.len() < 3 { return }
+    if r.pts.len() < 3 || r.ends.len() == 0 { return }
     let soft = by.slices > 0 || by.at_count > 0
+    if r.ends.len() == 1 && r.many == 1 && !soft && by.px > 0.0 {
+        if r.try_cut_rect(by.px, mut out) { return }
+    }
     let rule = Rule { many: r.many, odd: r.odd }
-    let tags: Vec<u8> = []
+    let tags: Vec<u8> = Vec.with_capacity<u8>(r.ends.len())
     // Turned so that the gradient goes down.
     let g = if soft { std.f32.sqrt(by.gx * by.gx + by.gy * by.gy) } else { 1.0 }
     let (gx, gy) = if soft && g > 0.0 { (by.gx / g, by.gy / g) } else { (0.0f32, 1.0f32) }
-    let cuts: Vec<f32> = []
+    let cuts_cap: u64 = if by.at_count > 0 { by.at_count.to_u64() } else if soft { by.slices.to_u64() + 1 } else { 0 }
+    let cuts: Vec<f32> = Vec.with_capacity<f32>(cuts_cap)
     // Where in the turned pixels the colour `k` of `slices` is.
     if by.at_count > 0 && g > 0.0 { for k in 0..by.at_count.to_u64() { let y = snap((by.at[k] - by.g0) / g * by.px); if cuts.len() == 0 || y > cuts[cuts.len() - 1] { cuts.push(y) } } }
     else if soft && g > 0.0 { for k in 0..by.slices + 1 { cuts.push(snap((k.to_f32() / by.slices.to_f32() - by.g0) / g * by.px)) } }
     let pts: Vec<Pt> = Vec.with_capacity<Pt>(r.pts.len())
-    let ends: Vec<u32> = []
+    let ends: Vec<u32> = Vec.with_capacity<u32>(r.ends.len())
     let from: u64 = 0
     let ring: u64 = 0
     for end in r.ends {
@@ -436,9 +609,11 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         from = end.to_u64()
     }
     if ends.len() == 0 { return }
-    let out_of: Vec<i8> = Vec.with_capacity<i8>(pts.len())
-    for _ in 0..pts.len() { out_of.push(0) }
-    let slabs: Vec<Slab> = []
+    if ends.len() == 1 && r.many == 1 && !soft && by.px > 0.0 {
+        if try_cut_convex(pts, by.px, mut out) { return }
+    }
+    let out_of: Vec<i8> = Vec.filled(pts.len(), 0i8)
+    let slabs: Vec<Slab> = Vec.with_capacity<Slab>(pts.len())
     let met: Vec<(u32, Pt)> = []
     sweep(pts, ends, rule, tags, cuts, true, mut out_of, mut met, mut slabs)
     level(pts, ends, mut met)
@@ -448,8 +623,7 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
         let (more, stops) = parted(pts, ends, met)
         pts = move more
         ends = move stops
-        out_of.clear()
-        for _ in 0..pts.len() { out_of.push(0) }
+        out_of = Vec.filled(pts.len(), 0i8)
         sweep(pts, ends, rule, tags, cuts, true, mut out_of, mut met, mut slabs)
     }
     flat(pts, ends, slabs, mut out_of)
@@ -506,10 +680,11 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
     sweep(inner, ends, rule, tags, cuts, false, mut out_of, mut met, mut slabs)
     let scale = 1.0 / by.px
     let k = Back { gx, gy, scale, rate: if soft { scale * g } else { 0.0 }, base: if soft { by.g0 } else { 0.0 } }
+    out.reserve(slabs.len() * 6 + pts.len() * 6)
     for s in slabs {
         let (a, b, c, d) = (k.vert(s.l0, s.y0, 1.0), k.vert(s.r0, s.y0, 1.0), k.vert(s.r1, s.y1, 1.0), k.vert(s.l1, s.y1, 1.0))
-        if s.r0 > s.l0 { out.push(a); out.push(b); out.push(c) }
-        if s.r1 > s.l1 { out.push(a); out.push(c); out.push(d) }
+        if s.r0 > s.l0 { emit_tri(mut out, a, b, c) }
+        if s.r1 > s.l1 { emit_tri(mut out, a, c, d) }
     }
     from = 0
     for end in ends {
@@ -517,10 +692,16 @@ pub fn Rings.cut(r: Rings, by: CutBy, mut out: Vec<Vert>) {
             if out_of[i] == INNER { continue }
             let j = if i + 1 == end.to_u64() { from } else { i + 1 }
             let (a, b, c, d) = (k.vert(inner[i].x, inner[i].y, 1.0), k.vert(inner[j].x, inner[j].y, 1.0), k.vert(outer[j].x, outer[j].y, 0.0), k.vert(outer[i].x, outer[i].y, 0.0))
-            out.push(a); out.push(b); out.push(c)
-            out.push(a); out.push(c); out.push(d)
+            emit_tri(mut out, a, b, c)
+            emit_tri(mut out, a, c, d)
         }
         from = end.to_u64()
+    }
+}
+/// Emits triangle `(a, b, c)` only if it has non-zero signed area (eliminating degenerate triangles).
+priv fn emit_tri(mut out: Vec<Vert>, a: Vert, b: Vert, c: Vert) {
+    if (b.x - a.x) * (c.y - a.y) != (c.x - a.x) * (b.y - a.y) {
+        out.push(a); out.push(b); out.push(c)
     }
 }
 /// Adds where a level side has a corner of another on it, or crosses one.
@@ -588,12 +769,11 @@ priv fn flat(pts: Vec<Pt>, ends: Vec<u32>, slabs: Vec<Slab>, mut out_of: Vec<i8>
 priv fn parted(pts: Vec<Pt>, ends: Vec<u32>, met: Vec<(u32, Pt)>) -> (Vec<Pt>, Vec<u32>) {
     // Those of each side after one another, as a list that runs through `next`.
     let none: u32 = 0xffffffff
-    let first: Vec<u32> = Vec.with_capacity<u32>(pts.len())
-    for _ in 0..pts.len() { first.push(none) }
+    let first: Vec<u32> = Vec.filled(pts.len(), none)
     let next: Vec<u32> = Vec.with_capacity<u32>(met.len())
     for i in 0..met.len() { let ix = met[i].0.to_u64(); next.push(first[ix]); first[ix] = i.to_u32() }
     let out: Vec<Pt> = Vec.with_capacity<Pt>(pts.len() + met.len())
-    let stops: Vec<u32> = []
+    let stops: Vec<u32> = Vec.with_capacity<u32>(ends.len())
     let from: u64 = 0
     for end in ends {
         for i in from..end.to_u64() {
