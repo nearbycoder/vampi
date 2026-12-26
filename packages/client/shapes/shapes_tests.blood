@@ -1,0 +1,321 @@
+/// Unit tests for vector shape path parsing, fast-path tessellation, and raster baking.
+namespace vampi_client.shapes
+
+priv fn st_near(a: f32, b: f32, tol: f32) -> bool { std.f32.abs(a - b) <= tol }
+priv fn st_finite(v: f32) -> bool { v == v && std.f32.abs(v) < 1.0e9 }
+
+/// Asserts that a triangle vertex buffer has count divisible by 3, zero NaN/Inf coordinates,
+/// valid alpha bounds, and zero degenerate (zero-area) triangles.
+priv fn st_assert_valid_mesh(v: Vec<Vert>) {
+    assert v.len() % 3 == 0
+    let i: u64 = 0
+    while i + 2 < v.len() {
+        let (a, b, c) = (v[i], v[i + 1], v[i + 2])
+        assert st_finite(a.x) && st_finite(a.y) && st_finite(a.t) && st_finite(a.a)
+        assert st_finite(b.x) && st_finite(b.y) && st_finite(b.t) && st_finite(b.a)
+        assert st_finite(c.x) && st_finite(c.y) && st_finite(c.t) && st_finite(c.a)
+        assert a.a >= 0.0 && a.a <= 1.0 && b.a >= 0.0 && b.a <= 1.0 && c.a >= 0.0 && c.a <= 1.0
+        let cross = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+        assert st_finite(cross) && std.f32.abs(cross) > 0.0
+        i += 3
+    }
+}
+
+priv fn st_mesh_bounds(v: Vec<Vert>) -> (f32, f32, f32, f32) {
+    assert v.len() > 0
+    let (x0, y0, x1, y1) = (v[0].x, v[0].y, v[0].x, v[0].y)
+    for q in v {
+        x0 = std.num.min<f32>(x0, q.x); x1 = std.num.max<f32>(x1, q.x)
+        y0 = std.num.min<f32>(y0, q.y); y1 = std.num.max<f32>(y1, q.y)
+    }
+    (x0, y0, x1, y1)
+}
+
+priv fn st_mesh_area(v: Vec<Vert>) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i + 2 < v.len() {
+        let (a, b, c) = (v[i], v[i + 1], v[i + 2])
+        sum += std.f32.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) / 2.0 * (a.a + b.a + c.a) / 3.0
+        i += 3
+    }
+    sum
+}
+
+priv fn st_parse(d: str, fine: f32) -> Path {
+    let p = Path.new()
+    p.read(std.bytes.of_str(d).view_of(), fine)
+    p
+}
+
+priv fn st_pixel(buf: Vec<u8>, w: u64, x: u64, y: u64) -> [u8; 4] {
+    let q = (y * w + x) * 4
+    [buf[q], buf[q + 1], buf[q + 2], buf[q + 3]]
+}
+
+test "SVG path parser handles M/L/H/V/Z absolute and relative with tight syntax" {
+    // Absolute M/L/H/V/Z
+    let abs_p = st_parse("M 10,20 L 50 20 V 60 H 10 Z", 0.05)
+    assert abs_p.ends.len() == 1 && abs_p.ends[0].1
+    assert abs_p.segs.len() == 4
+    let (ax0, ay0, ax1, ay1) = abs_p.bounds()
+    assert st_near(ax0, 10.0, 1.0e-5) && st_near(ay0, 20.0, 1.0e-5) && st_near(ax1, 50.0, 1.0e-5) && st_near(ay1, 60.0, 1.0e-5)
+
+    // Relative m/l/h/v/z with implicit lineto coordinates, leading dots, signs, and exponents
+    let rel_p = st_parse("m1e1 2E1 40 0v4e1h-40.0z", 0.05)
+    assert rel_p.ends.len() == 1 && rel_p.ends[0].1
+    assert rel_p.segs.len() == 4
+    let (rx0, ry0, rx1, ry1) = rel_p.bounds()
+    assert st_near(rx0, 10.0, 1.0e-5) && st_near(ry0, 20.0, 1.0e-5) && st_near(rx1, 50.0, 1.0e-5) && st_near(ry1, 60.0, 1.0e-5)
+
+    // Multiple subpaths, leading decimals, negative signs without spaces, scientific negative exponents
+    let multi = st_parse("M0 0L.5e1-2.5L10 0Z m20 10h10v10h-10z", 0.05)
+    assert multi.ends.len() == 2 && multi.ends[0].1 && multi.ends[1].1
+    let (mx0, my0, mx1, my1) = multi.bounds()
+    assert st_near(mx0, 0.0, 1.0e-4) && st_near(my0, -2.5, 1.0e-4) && st_near(mx1, 30.0, 1.0e-4) && st_near(my1, 20.0, 1.0e-4)
+
+    // Extreme values clamp cleanly to HUGE without overflow or NaN; malformed tails stop safely
+    let clamp_p = st_parse("M0 0L999999999999999999999 0L-999999999999999999999 10", 0.05)
+    let (cx0, cy0, cx1, cy1) = clamp_p.bounds()
+    assert st_near(cx0, -1.0e6, 1.0) && st_near(cx1, 1.0e6, 1.0) && st_near(cy0, 0.0, 1.0e-4) && st_near(cy1, 10.0, 1.0e-4)
+    let bad = st_parse("M10 10L20 20L. 30", 0.05)
+    assert bad.segs.len() == 1 && st_near(bad.segs[0].b.x, 20.0, 1.0e-5)
+    let empty = st_parse("", 0.05)
+    assert empty.segs.len() == 0 && empty.ends.len() == 0
+}
+
+test "SVG path parser handles C/S/Q/T/A absolute and relative commands" {
+    // Cubic C/c + smooth S/s
+    let c_abs = st_parse("M0 0C0 40 60 40 60 0S120 -40 120 0", 0.05)
+    let c_rel = st_parse("m0 0c0 40 60 40 60 0s60 -40 60 0", 0.05)
+    assert c_abs.segs.len() == c_rel.segs.len() && c_abs.segs.len() >= 2
+    let (ca0, cb0, ca1, cb1) = c_abs.bounds()
+    let (ra0, rb0, ra1, rb1) = c_rel.bounds()
+    assert st_near(ca0, ra0, 1.0e-3) && st_near(cb0, rb0, 1.0e-3) && st_near(ca1, ra1, 1.0e-3) && st_near(cb1, rb1, 1.0e-3)
+    assert st_near(ca0, 0.0, 1.0e-3) && st_near(ca1, 120.0, 1.0e-3)
+
+    // Quadratic Q/q + smooth T/t
+    let q_abs = st_parse("M0 0Q30 60 60 0T120 0", 0.05)
+    let q_rel = st_parse("m0 0q30 60 60 0t60 0", 0.05)
+    assert q_abs.segs.len() == 2 && q_rel.segs.len() == 2
+    assert q_abs.segs[0].bent && q_abs.segs[1].bent
+    assert st_near(q_abs.segs[1].c.x, 90.0, 1.0e-4) && st_near(q_abs.segs[1].c.y, -60.0, 1.0e-4)
+    assert st_near(q_rel.segs[1].c.x, 90.0, 1.0e-4) && st_near(q_rel.segs[1].c.y, -60.0, 1.0e-4)
+
+    // Elliptical arc A/a with compact zero-space flags (large=1, sweep=1, x=50)
+    let a_abs = st_parse("M0 25A25 25 0 1150 25", 0.05)
+    let a_rel = st_parse("m0 25a25 25 0 1150 0", 0.05)
+    assert a_abs.rounds.len() == 1 && a_rel.rounds.len() == 1
+    assert st_near(a_abs.rounds[0].m.x, 25.0, 1.0e-3) && st_near(a_abs.rounds[0].m.y, 25.0, 1.0e-3)
+    assert st_near(a_rel.rounds[0].m.x, 25.0, 1.0e-3) && st_near(a_rel.rounds[0].m.y, 25.0, 1.0e-3)
+    assert st_near(a_abs.rounds[0].r, 25.0, 1.0e-3)
+    // Zero-radius arc falls back to straight line without NaN
+    let deg_arc = st_parse("M0 0A0 25 0 0 1 40 10", 0.05)
+    assert deg_arc.segs.len() == 1 && !deg_arc.segs[0].bent && st_near(deg_arc.segs[0].b.x, 40.0, 1.0e-5)
+}
+
+test "PathCache caches parsed paths by data and fine tolerance with bounded LRU eviction" {
+    let cache = PathCache.new(2)
+    let d1 = std.bytes.of_str("M0 0H40V30H0Z")
+    let d2 = std.bytes.of_str("M10 10C20 40 50 40 60 10")
+    let d3 = std.bytes.of_str("M0 25A25 25 0 0 1 50 25")
+
+    let p1 = cache.parse(d1.view_of(), 0.05)
+    assert cache.misses == 1 && cache.hits == 0 && cache.len() == 1
+    let p1_again = cache.parse(d1.view_of(), 0.05)
+    assert cache.misses == 1 && cache.hits == 1 && p1_again.segs.len() == p1.segs.len()
+    assert p1_again.bounds() == p1.bounds()
+
+    // Different `fine` tolerance on the same `d` misses and occupies the second slot
+    let p1_fine = cache.parse(d1.view_of(), 0.01)
+    assert cache.misses == 2 && cache.len() == 2 && p1_fine.bounds() == p1.bounds()
+
+    // Touch d1@0.05 so d1@0.01 becomes least-recently-used, then insert d2 -> evicts d1@0.01, keeping capacity == 2
+    let _ = cache.parse(d1.view_of(), 0.05)
+    assert cache.hits == 2
+    let p2 = cache.parse(d2.view_of(), 0.05)
+    assert cache.len() == 2 && cache.misses == 3 && p2.segs.len() > 0
+
+    // d1@0.05 is still cached; d1@0.01 was evicted
+    let _ = cache.parse(d1.view_of(), 0.05)
+    assert cache.hits == 3
+    let p3 = cache.parse(d3.view_of(), 0.05)
+    assert cache.misses == 4 && cache.len() == 2 && p3.rounds.len() == 1
+    let _ = cache.parse(d1.view_of(), 0.01)
+    assert cache.misses == 5 && cache.len() == 2
+
+    cache.clear()
+    assert cache.len() == 0 && cache.hits == 0 && cache.misses == 0
+}
+
+test "fast-path axis-aligned rect emits exact vertex counts, bit-exact bounds, and CW winding" {
+    for d in ["M10 20h80v50h-80z", "M10 20v50h80V20z"] {
+        let p = st_parse(d, 0.02)
+        let v: Vec<Vert> = []
+        trace(p, 2.0).areas().cut(CutBy { px: 2.0 }, mut v)
+        // Exact fast-path emission: 2 interior + 8 AA rim = 10 triangles = 30 vertices
+        assert v.len() == 30
+        st_assert_valid_mesh(v)
+        // Bit-exact outer bounds: expanded by 0.5 px = 0.25 units at px = 2.0
+        let (x0, y0, x1, y1) = st_mesh_bounds(v)
+        assert x0 == 9.75 && y0 == 19.75 && x1 == 90.25 && y1 == 70.25
+        // First 2 triangles (interior) have strictly positive CW winding in screen y-down coords
+        for t in 0..2u64 {
+            let (a, b, c) = (v[t * 3], v[t * 3 + 1], v[t * 3 + 2])
+            let cross = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+            assert cross > 0.0 && a.a == 1.0 && b.a == 1.0 && c.a == 1.0
+        }
+        assert st_near(st_mesh_area(v), 4000.0, 2.0)
+    }
+    // Path.rect with sharp corners hits exact same 30-vert fast path
+    let pr = Path.new()
+    pr.rect(5.0, 15.0, 40.0, 30.0, 0.0)
+    let vr: Vec<Vert> = []
+    trace(pr, 2.0).areas().cut(CutBy { px: 2.0 }, mut vr)
+    assert vr.len() == 30
+    st_assert_valid_mesh(vr)
+    assert st_mesh_bounds(vr) == (4.75, 14.75, 45.25, 45.25)
+}
+
+test "fast-path convex circle, rounded rect, and rotated poly match general bounds with zero degenerate tris" {
+    // Circle fast path
+    let cp = Path.new()
+    cp.circle(50.0, 60.0, 35.0)
+    let cr = trace(cp, 2.0).areas()
+    let n_pts = cr.pts.len()
+    let cv: Vec<Vert> = []
+    cr.cut(CutBy { px: 2.0 }, mut cv)
+    // Convex fan emits at most (n - 2) interior + 2*n rim = (3*n - 2) tris = 9*n - 6 verts
+    assert cv.len() > 0 && cv.len() <= 9 * n_pts - 6
+    st_assert_valid_mesh(cv)
+    let (cx0, cy0, cx1, cy1) = st_mesh_bounds(cv)
+    // Compare bounds against general sweep path (forced via vertical gradient with slices=4)
+    let cg: Vec<Vert> = []
+    cr.cut(CutBy { px: 2.0, slices: 4, gx: 0.0, gy: 1.0 / 70.0, g0: 0.5 - 60.0 / 70.0 }, mut cg)
+    st_assert_valid_mesh(cg)
+    let (gx0, gy0, gx1, gy1) = st_mesh_bounds(cg)
+    assert cx0 == gx0 && cy0 == gy0 && cx1 == gx1 && cy1 == gy1
+    assert st_near(st_mesh_area(cv), 3848.45, 16.0)
+
+    // Rounded rectangle fast path
+    let rr = Path.new()
+    rr.rect(10.0, 10.0, 80.0, 50.0, 12.0)
+    let r_rings = trace(rr, 2.0).areas()
+    let rv: Vec<Vert> = []
+    r_rings.cut(CutBy { px: 2.0 }, mut rv)
+    assert rv.len() > 0 && rv.len() <= 9 * r_rings.pts.len() - 6
+    st_assert_valid_mesh(rv)
+    let (rx0, ry0, rx1, ry1) = st_mesh_bounds(rv)
+    assert st_near(rx0, 9.75, 0.02) && st_near(ry0, 9.75, 0.02) && st_near(rx1, 90.25, 0.02) && st_near(ry1, 60.25, 0.02)
+
+    // Rotated quad & regular convex hexagon
+    let rq = Path.new()
+    rq.rect(0.0, 0.0, 40.0, 20.0, 0.0)
+    let turned = rq.put(Place.turn(35.0, Pt { x: 20.0, y: 10.0 }))
+    let rqv: Vec<Vert> = []
+    trace(turned, 2.0).areas().cut(CutBy { px: 2.0 }, mut rqv)
+    assert rqv.len() == 30 // 4-vertex rotated convex quad -> 2 interior + 8 rim = 30 verts
+    st_assert_valid_mesh(rqv)
+    assert st_near(st_mesh_area(rqv), 800.0, 3.0)
+
+    // Regular hexagon (CCW) -> 4 interior + 12 rim = 16 tris = 48 verts
+    let hex = Path.new()
+    for i in 0..6u64 {
+        let a = -(i.to_f32() * 60.0) * 0.017453292
+        let (x, y) = (50.0 + 30.0 * std.f32.cos(a), 50.0 + 30.0 * std.f32.sin(a))
+        if i == 0 { hex.move_to(x, y) } else { hex.line_to(x, y) }
+    }
+    hex.close()
+    let hv: Vec<Vert> = []
+    trace(hex, 2.0).areas().cut(CutBy { px: 2.0 }, mut hv)
+    assert hv.len() == 48
+    st_assert_valid_mesh(hv)
+    // First 4 interior triangles must still have CW winding even for CCW input polygon
+    for t in 0..4u64 {
+        let (a, b, c) = (hv[t * 3], hv[t * 3 + 1], hv[t * 3 + 2])
+        assert (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y) > 0.0
+    }
+}
+
+test "non-convex, self-intersecting, thin, arc, and dashed polyline meshes stay valid with zero NaN or degenerate tris" {
+    // 5-point pentagram star (must reject convex fast-path via monotonicity check!)
+    let star = st_parse("M50 5L79.4 95.5L2.4 39.5H97.6L20.6 95.5z", 0.02)
+    let sv: Vec<Vert> = []
+    trace(star, 2.0).areas().cut(CutBy { px: 2.0 }, mut sv)
+    st_assert_valid_mesh(sv)
+    assert st_near(st_mesh_area(sv), 2806.0, 15.0)
+
+    // Bowtie self-crossing, concave L-shape, sub-pixel thin rect, polygon with hole
+    for d in [
+        "M0 0L40 40V0L0 40z"
+        "M0 0H60V20H20V60H0Z"
+        "M10 10H10.4V30H10Z"
+        "M0 0h90v90h-90zM30 30v30h30v-30z"
+    ] {
+        let v: Vec<Vert> = []
+        trace(st_parse(d, 0.02), 2.0).areas().cut(CutBy { px: 2.0 }, mut v)
+        st_assert_valid_mesh(v)
+    }
+
+    // Arc stroke & dashed polyline outline
+    let ap = Path.new()
+    ap.arc(50.0, 50.0, 30.0, 0.0, 270.0)
+    ap.finish(false)
+    let av: Vec<Vert> = []
+    trace(ap, 2.0).outline(6.0, 0).cut(CutBy { px: 2.0 }, mut av)
+    st_assert_valid_mesh(av)
+    assert av.len() > 0
+
+    let poly = st_parse("M5 5L45 15L85 5L95 45L50 65", 0.02)
+    let pv: Vec<Vert> = []
+    trace(poly, 2.0).dashed(12.0, 6.0).outline(4.0, 1).cut_apart(CutBy { px: 2.0 }, mut pv)
+    st_assert_valid_mesh(pv)
+    assert pv.len() > 0
+}
+
+test "multi-band baking handles dense triangles, sharp/rounded boxes, arcs, and polys accurately" {
+    let s = Shapes.new(false, 1.0)
+    // Height 160 spans 4 bands (BAND = 48), exercising per-band CSR triangle bucketing (>32 tris)
+    s.begin(42, 120.0, 160.0, (0.0, 0.0), true)
+    // Dense polygon path spanning multiple bands (>32 triangles)
+    let grid: str = ""
+    for row in 0..8u64 {
+        for col in 0..4u64 {
+            let x = 5 + col * 14
+            let y = 5 + row * 18
+            grid.push("M$x ${y}h10v10h-10z")
+        }
+    }
+    s.add(Shape { form: .Path, fill: Ink.of(0xFF0000FF), closed: true }, std.bytes.of_str(grid).view_of(), [])
+    // Sharp unbordered axis-aligned rect (hits Canvas.box fast path)
+    s.add(Shape { form: .Rect, n: [70.0, 10.0, 40.0, 50.0, 0.0], fill: Ink.of(0x00FF00FF) }, [], [])
+    // Translucent sharp rect over top of green rect
+    s.add(Shape { form: .Rect, n: [80.0, 20.0, 20.0, 30.0, 0.0], fill: Ink.of(0x0000FF80) }, [], [])
+    // Circle (rounded box) + arc stroke + open poly stroke
+    s.add(Shape { form: .Circle, n: [90.0, 100.0, 18.0, 0.0, 0.0], fill: Ink.of(0xFFFF00FF) }, [], [])
+    s.add(Shape { form: .Arc, n: [90.0, 135.0, 12.0, 0.0, 180.0], stroke: Ink.of(0x00FFFFFF), width: 3.0, cap: 0 }, [], [])
+    s.add(Shape { form: .Poly, stroke: Ink.of(0xFF00FFFF), width: 2.0, cap: 1 }, [], [65.0, 150.0, 90.0, 150.0, 115.0, 150.0])
+    let id = s.end().to_u64()
+    assert s.drawings[id].tris.len() >= 32
+
+    let img = s.drawings[id].painted(120, 160, 1.0)
+    assert img.len() == 120 * 160 * 4
+    // Red square in band 0 (y=10) and band 3 (y=136)
+    assert st_pixel(img, 120, 10, 10) == [255, 0, 0, 255]
+    assert st_pixel(img, 120, 10, 136) == [255, 0, 0, 255]
+    // Transparent gap between red squares
+    assert st_pixel(img, 120, 17, 10)[3] == 0
+    // Sharp opaque green rect interior
+    assert st_pixel(img, 120, 74, 15) == [0, 255, 0, 255]
+    // Translucent blue over green produces blended green+blue, full alpha
+    let blend_px = st_pixel(img, 120, 90, 35)
+    assert blend_px[0] == 0 && blend_px[1] > 100 && blend_px[2] > 100 && blend_px[3] == 255
+    // Yellow circle center in band 2
+    assert st_pixel(img, 120, 90, 100) == [255, 255, 0, 255]
+    // Cyan arc bottom at (90, 147) and magenta poly line at (90, 150)
+    assert st_pixel(img, 120, 90, 147)[2] > 200 && st_pixel(img, 120, 90, 147)[3] == 255
+    assert st_pixel(img, 120, 90, 150) == [255, 0, 255, 255]
+
+    // Zero-dimension bake returns empty cleanly
+    assert s.drawings[id].painted(0, 0, 1.0).len() == 0
+}
