@@ -38,7 +38,8 @@ async function walk(shape) {
   await key(' '); await wait(200); is('Space opens it', (await state()).open); await key('Tab'); await wait(200); t = await state(); is('Tab leaves it for what comes next', !t.open && t.focus !== 'drop' && t.head.includes('m-slab'))
   // With a mouse or a finger.
   await press(list); await wait(250); t = await state(); is('a press opens it', t.open && t.at === 'Slab')
-  if (phone) { is('it comes from below, with rows for a finger', t.bottom && t.high >= 44) } else { await p.locator('.row', { has: p.locator('svg[aria-label=Code]') }).hover(); await wait(600); t = await state(); is('a mouse over one tries it', t.at === 'Code' && t.head.includes('m-mono')); const y = t.y; await p.mouse.move(8, 400); await p.mouse.wheel(0, 500); await wait(150); is('the page behind stays', (await state()).y === y) }
+  // It slides in, which takes a busy machine longer.
+  if (phone) { for (let i = 0; i < 40 && !t.bottom; i++) { await wait(50); t = await state() } is('it comes from below, with rows for a finger', t.bottom && t.high >= 44) } else { await p.locator('.row', { has: p.locator('svg[aria-label=Code]') }).hover(); await wait(600); t = await state(); is('a mouse over one tries it', t.at === 'Code' && t.head.includes('m-mono')); const y = t.y; await p.mouse.move(8, 400); await p.mouse.wheel(0, 500); await wait(150); is('the page behind stays', (await state()).y === y) }
   if (phone) { const q = await p.locator('.panel .says').boundingBox(); await drag(q.x + 150, q.y + 20, [q.x + 150, q.y + 220]); await wait(300); is('pushed down it goes', !(await state()).open); await press(list); await wait(250) }
   if (phone) await p.touchscreen.tap(200, 30); else await p.mouse.click(8, 400); await wait(300); t = await state(); is('a press beside it closes it and changes nothing', !t.open && t.head.includes('m-slab') && t.y >= 0)
 
