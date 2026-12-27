@@ -29,10 +29,7 @@ const NOW = Date.UTC(2026, 11, 23, 9, 41)
 
 function toolEnv() {
   const env = { ...process.env }
-  const b19 = path.join(os.homedir(), '.blood', 'toolchains', 'v0.0.19')
-  if (fs.existsSync(path.join(b19, 'blood'))) {
-    env.PATH = `${b19}${path.delimiter}${env.PATH ?? ''}`
-  }
+  env.PATH = `${env.PATH ?? ''}${path.delimiter}${path.join(os.homedir(), '.blood', 'bin')}`
   return env
 }
 

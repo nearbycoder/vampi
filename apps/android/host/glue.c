@@ -19,6 +19,7 @@
 
 #include "photos.h"
 #include "ui/android/host/android_renderer.h"
+#include "ui/android/host/font_assets.h"
 #include "ui/android/host/vulkan_android.h"
 
 #define TAG "Vampi"
@@ -49,10 +50,11 @@ const char *blood_last_trap_msg(void);
 static JavaVM *vm;
 static jclass host; // Host.java
 static struct {
-    jmethodID soon, secretSave, secretLoad, browse, copy, paste, notify, edit, editEnd, menu, pick, tint, names, photo, photoDrop, knock, scan, typeface;
+    jmethodID soon, secretSave, secretLoad, browse, copy, paste, notify, edit, editEnd, menu, pick, tint, names, photo, photoDrop, knock, scan;
 } say;
 static int wake_fd = -1;
 static AAssetManager *assets;
+static BloodAndroidFonts fonts; // of pages, by the number of their face
 static uint64_t shell;
 
 static BloodAndroidRendererOps draws;
@@ -266,20 +268,18 @@ uint64_t vampi_host_font(uint32_t face, uint8_t *out, size_t cap) {
     return len;
 }
 
-// The fonts of pages. fonts.patch asks for one when text is first drawn in it.
-jobject vampi_typeface(JNIEnv *env, uint32_t face) {
-    static jobject kept[256];
-    static bool tried[256];
-    if (face >= 256u) return NULL;
-    if (tried[face]) return kept[face];
-    tried[face] = true;
-    jobject found = (*env)->CallStaticObjectMethod(env, host, say.typeface, (jint)face);
-    clear(env);
-    if (found != NULL) {
-        kept[face] = (*env)->NewGlobalRef(env, found);
-        (*env)->DeleteLocalRef(env, found);
+// The renderer opens one when text is first drawn in it.
+static void find_fonts(jobject context) {
+    AAssetDir *dir = AAssetManager_openDir(assets, "fonts");
+    if (dir == NULL) return;
+    for (const char *name; (name = AAssetDir_getNextFileName(dir)) != NULL;) {
+        char *end, path[32];
+        unsigned long face = strtoul(name, &end, 10);
+        if (end == name || strcmp(end, ".ttf") != 0 || face > 255) continue;
+        int len = snprintf(path, sizeof path, "fonts/%lu.ttf", face);
+        blood_android_font_asset(&fonts, context, face, (const uint8_t *)path, (uint64_t)len, 0);
     }
-    return kept[face];
+    AAssetDir_close(dir);
 }
 
 // --- What Blood's `ui` asks of a window ---
@@ -331,13 +331,15 @@ static Bytes borrow(JNIEnv *env, jbyteArray from) {
 }
 static void give_back(JNIEnv *env, Bytes b) { if (b.at != NULL) (*env)->ReleaseByteArrayElements(env, b.from, b.at, JNI_ABORT); }
 
-static jboolean j_open(JNIEnv *env, jclass c, jobject files, jbyteArray about, jdouble now) {
+static jboolean j_open(JNIEnv *env, jclass c, jobject context, jbyteArray about, jdouble now) {
     (void)c;
     if (wake_fd < 0) {
         wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         ALooper_addFd(ALooper_forThread(), wake_fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_wake, NULL);
-        (*env)->NewGlobalRef(env, files); // It lives as long as the process.
-        assets = AAssetManager_fromJava(env, files);
+        // Both live as long as the process.
+        jmethodID get = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, context), "getAssets", "()Landroid/content/res/AssetManager;");
+        assets = AAssetManager_fromJava(env, (*env)->NewGlobalRef(env, (*env)->CallObjectMethod(env, context, get)));
+        find_fonts((*env)->NewGlobalRef(env, context));
     }
     if (shell != 0) vampi_close(shell);
     Bytes b = borrow(env, about);
@@ -363,6 +365,7 @@ static bool renderer_up(double now) {
     lost = false;
     renderer = draws.create(window, window_w, window_h, window_scale);
     if (renderer == NULL) __android_log_print(ANDROID_LOG_ERROR, TAG, "the GPU cannot draw here");
+    else draws.set_fonts(renderer, &fonts);
     vampi_tell(shell, TELL_SURFACE, NULL, 0, now);
     check_trap("surface");
     return renderer != NULL;
@@ -499,7 +502,7 @@ jint vampi_host_loaded(JavaVM *from) {
     vm = from;
     JNIEnv *env = jni();
     static const JNINativeMethod natives[] = {
-        {"open", "(Landroid/content/res/AssetManager;[BD)Z", (void *)j_open},
+        {"open", "(Landroid/content/Context;[BD)Z", (void *)j_open},
         {"close", "()V", (void *)j_close},
         {"surface", "(Landroid/view/Surface;IIDD)Z", (void *)j_surface},
         {"size", "([FZD)V", (void *)j_size},
@@ -523,7 +526,7 @@ jint vampi_host_loaded(JavaVM *from) {
         {&say.browse, "browse", "([B)V"}, {&say.copy, "copy", "([B)V"}, {&say.paste, "paste", "()V"}, {&say.notify, "notify", "([B[B)V"},
         {&say.edit, "edit", "([BIII)V"}, {&say.editEnd, "editEnd", "()V"}, {&say.menu, "menu", "(DD)V"}, {&say.pick, "pick", "([B[B)V"},
         {&say.tint, "tint", "(I)V"}, {&say.names, "names", "([B)V"}, {&say.photo, "photo", "(II[B)V"}, {&say.photoDrop, "photoDrop", "(I)V"},
-        {&say.knock, "knock", "()V"}, {&say.scan, "scan", "([B)V"}, {&say.typeface, "typeface", "(I)Landroid/graphics/Typeface;"},
+        {&say.knock, "knock", "()V"}, {&say.scan, "scan", "([B)V"},
     };
     for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
         *methods[i].to = (*env)->GetStaticMethodID(env, host, methods[i].name, methods[i].type);

@@ -22,7 +22,8 @@ if (!process.argv.includes('--skip-build')) {
   writeFileSync(join(out, 'cc'), `#!/bin/bash\nfor a in "$@"; do [ "$a" = -shared ] && exec clang "${out}/kit.o" -Wl,--allow-multiple-definition "$@"; done\nexec clang "$@"\n`)
   chmodSync(join(out, 'cc'), 0o755)
   mkdirSync(join(root, 'apps/android/build'), { recursive: true })
-  const hide = ['/usr/include/xcb', '/usr/include/fontconfig', '/usr/include/webgpu'].filter(existsSync).flatMap(d => ['--tmpfs', d]) // As scripts/test-client.sh does.
+  // Without the headers of a desktop the toolkit is the plain one that measures and draws nothing.
+  const hide = ['/usr/include/xcb', '/usr/include/fontconfig', '/usr/include/webgpu'].filter(existsSync).flatMap(d => ['--tmpfs', d])
   more = { BLOOD_CC: join(out, 'cc'), BLOOD_CACHE_DIR: join(root, 'dist/phone-cache') }
   run('bwrap', '--dev-bind', '/', '/', ...hide, '--bind', out, join(root, 'apps/android/build'), 'blood', 'build', 'apps/android', '--release', '--emit', 'cdylib', '-o', join(out, 'libphone.so'))
   run('cc', '-o', join(out, 'phone'), join(src, 'main.c'), '-L', out, '-Wl,--no-as-needed', '-lphone', '-landroid', '-ljnigraphics', '-llog', '-lvampi_host', `-Wl,-rpath,${out}`)

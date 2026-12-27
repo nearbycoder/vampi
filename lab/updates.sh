@@ -7,9 +7,7 @@ cd "$(dirname "$0")/.."
 here=$PWD/dist/updates copy=$PWD/dist/updates/copy
 mkdir -p "$here"
 mkdir -p "$copy"
-tar --exclude=./dist --exclude=./lab/out --exclude=./.git --exclude=./.blood -cf - . | tar -C "$copy" -xf -
-# What was built before, so that this takes seconds. It takes no room where the disk can share it.
-[ ! -d .blood ] || [ -d "$copy/.blood/ready" ] || { cp -R --reflink=auto .blood "$copy/" && mkdir -p "$copy/.blood/ready"; }
+tar --exclude=./dist --exclude=./lab/out --exclude=./.git --exclude=./.blood --exclude=./apps/android/build -cf - . | tar -C "$copy" -xf -
 mkdir -p "$copy/dist"
 cp -R dist/web "$copy/dist/"
 "$copy/lab/ref/native/update-here.sh" key "$here/key.pem"

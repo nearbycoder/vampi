@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 out=$1
 blood pkg fetch
 blood build vampi_desktop.main --emit-ir --target x86_64-pc-windows-msvc -o "$out"
-# The window has room for as many shapes as the pages need: the same numbers as in scripts/desktop-cc.sh.
+# The window has room for as many shapes as the pages need: the same numbers as in packages/client/shapes/bake.blood.
 sed -i -E 's/^(#define MAX_TRIS +)[0-9]+u/\165536u/; s/^(#define MAX_(QUADS|STROKES) +)[0-9]+u/\116384u/' "$out"/native/*/win/d3d12_win.c
 [ "$(grep -cE '^#define MAX_(TRIS +65536u|(QUADS|STROKES) +16384u)' "$out"/native/*/win/d3d12_win.c)" = 3 ]
 blood build vampi.main --emit-ir --target x86_64-pc-windows-msvc -o "$out/server"

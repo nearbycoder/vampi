@@ -1,12 +1,9 @@
 #!/bin/sh
 # Builds, tests, and boots Vampi OS (Stage 0 + Stage 1): ./run.sh [all|test|build|boot].
-# Needs blood 0.0.19, clang, ld.lld, and Firecracker (or QEMU) with a usable /dev/kvm. Never sudo.
+# Needs blood 0.0.24 (workspace.blood says so), clang, ld.lld, and Firecracker (or QEMU) with a usable /dev/kvm. Never sudo.
 set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
-if [ -d "$HOME/.blood/toolchains/v0.0.19" ]; then
-    PATH="$HOME/.blood/toolchains/v0.0.19:$PATH"
-fi
 what=${1:-all}
 out=$PWD/build
 ws=$out/ws

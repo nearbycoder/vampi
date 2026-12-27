@@ -7,7 +7,7 @@
 # The first run downloads a pinned NDK, SDK and JDK into $VAMPI_ANDROID_HOME (about 5 GB once
 # unpacked). Nothing outside that folder and this checkout changes. Using Google's packages means
 # accepting the licence at https://developer.android.com/studio/terms.
-# Blood 0.0.19 has no x86_64 Android target, so the app is arm64-v8a only.
+# Blood has no x86_64 Android target, so the app is arm64-v8a only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -68,7 +68,7 @@ platform=$home/sdk/platforms/android-36/android.jar
 package() {
     local hash
     hash=$(awk -v want="\"$1\"" '$1 == "name:" { hit = $2 == want } hit && $1 == "hash:" { gsub(/"|blake3:/, "", $2); print $2; exit }' package.lock)
-    for dir in ".blood/pkgs/$hash" "$HOME/.cache/blood/pkgs/$hash"; do
+    for dir in "${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}/v1/pkgs/$hash" "$HOME/Library/Caches/blood/v1/pkgs/$hash"; do
         [ -n "$hash" ] && [ -d "$dir" ] && { echo "$dir"; return; }
     done
     echo "Blood has not fetched $1" >&2
@@ -89,10 +89,9 @@ cp -r "$ui" "$out/ui"
 rm -rf "$out/ui/android"
 cp -r "$host" "$out/ui/android"
 chmod -R u+w "$out/ui/android"
-for change in fonts strokes photos; do patch -s -p1 -d "$out/ui/android" < "$app/host/$change.patch"; done
+patch -s -p1 -d "$out/ui/android" < "$app/host/photos.patch"
 spirv() { "$ANDROID_NDK_HOME/shader-tools/linux-x86_64/glslc" --target-env=vulkan1.1 -O -mfmt=c -o "$2" "$1"; }
 for stage in frag vert; do
-    spirv "$out/ui/android/host/shaders/quad.$stage" "$out/ui/android/host/quad_$stage.spv.inc"
     spirv "$app/host/photo.$stage" "$out/photo_$stage.spv.inc"
 done
 # Only the renderer of ui.android is used: the window, input and text fields are Java's.

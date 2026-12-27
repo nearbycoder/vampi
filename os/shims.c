@@ -1,5 +1,5 @@
 // Everything Blood's runtime and the kernel ask of a libc and of the CPU, for one core and no OS.
-// Blood 0.0.19 has no inline assembly and no volatile access, so those live here. No product logic.
+// Blood 0.0.24 has no inline assembly and no volatile access, so those live here. No product logic.
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long u64;
 #define asm __asm__ volatile
 
@@ -181,6 +181,9 @@ int fcntl(int fd, int c, ...) { return no(9); }
 int fstat(int fd, void *s) { return no(9); }
 int uname(void *u) { return no(38); }
 void *dlsym(void *h, const char *n) { return 0; }
+char *dlerror(void) { return "no libraries here"; }
+int eventfd(u32 n, int f) { return no(38); }
+int epoll_ctl(int ep, int op, int fd, void *e) { return no(9); }
 u64 getauxval(u64 k) { return 0; }
 int getpagesize(void) { return 4096; }
 long sysconf(int k) { return k == 30 ? 4096 : k == 83 || k == 84 ? 1 : -1; }
@@ -202,6 +205,7 @@ int pthread_atfork(void *a, void *b, void *c) { return 0; }
 int pthread_key_create(u32 *k, void *d) { static u32 n; *k = n++; return 0; }
 int pthread_setspecific(u32 k, const void *v) { return 0; }
 u64 pthread_self(void) { return 1; }
+int pthread_getcpuclockid(u64 t, int *id) { return 38; }
 void power_off(void) { vampi_port_out(0x64, 0xFE); for (;;) asm("cli; hlt"); }   // reset ends the VM
 void _exit(int code) { power_off(); __builtin_unreachable(); }
 

@@ -1,58 +1,30 @@
-// What the toolkit's window on Linux lacks. scripts/desktop-cc.sh puts it into its code, before the part for Wayland: the shape of the
-// pointer, that it left the window, scrolling sideways, with two fingers, and the end of that, accents typed before their letter, and to
-// come to the front. The rest of the platform is in os_linux.c.
+// What the toolkit's window on Linux lacks. scripts/desktop-cc.sh puts it into its code, before the part for Wayland: more shapes of the
+// pointer, scrolling sideways, with two fingers, and the end of that, and to come to the front. The rest of the platform is in os_linux.c.
 #pragma once
-#include <xkbcommon/xkbcommon-compose.h>
-#include "cursor-shape-v1-client-protocol.h"
 #include "xdg-activation-v1-client-protocol.h"
 #include "xdg-activation-v1-protocol.c"
-// The protocol names a pen, which is not used here.
-static const struct wl_interface vampi_pen = { "zwp_tablet_tool_v2", 1, 0, NULL, 0, NULL };
-#define zwp_tablet_tool_v2_interface vampi_pen
-#include "cursor-shape-v1-protocol.c"
-#undef zwp_tablet_tool_v2_interface
-
-#define VAMPI_LEFT 0x5642u // LEFT_EVENT in apps/desktop/shell.blood
 
 static struct wl_pointer_listener vampi_theirs, vampi_ours;
-static struct {
-    struct wp_cursor_shape_manager_v1 *mgr;
-    struct wp_cursor_shape_device_v1 *dev;
-    uint32_t serial, kind, fine;
-    bool inside, asked;
-} vampi_ptr;
 static struct xdg_activation_v1 *vampi_front;
+static uint32_t vampi_kind; // of the pointer, where the toolkit does not know it, or 0
 
-// The kinds of ui.PointerCursor and, after them, those of apps/desktop/shell.blood.
-static const uint32_t vampi_shapes[] = { 1u, 4u, 9u, 26u, 27u, 16u, 17u, 8u, 13u, 15u, 33u };
-static void vampi_put_cursor(LinuxShell *s) {
-    if (!vampi_ptr.dev || !vampi_ptr.inside) return;
-    wp_cursor_shape_device_v1_set_shape(vampi_ptr.dev, vampi_ptr.serial, vampi_shapes[vampi_ptr.kind]);
-    if (s->wl_dpy) (void)wl_display_flush(s->wl_dpy);
+// The kinds of apps/desktop/shell.blood after those of ui.PointerCursor.
+static const uint32_t vampi_shapes[] = { 16u, 17u, 8u, 13u, 15u, 33u };
+static bool vampi_put_cursor(LinuxShell *s) {
+    if (!vampi_kind || !s->cur_dev || !s->ptr_inside) return true;
+    wp_cursor_shape_device_v1_set_shape(s->cur_dev, s->ptr_serial, vampi_shapes[vampi_kind - UI_CURSOR_RESIZE_NS - 1u]);
+    return wl_display_flush(s->wl_dpy) >= 0 || errno == EAGAIN;
 }
 static void vampi_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t version) {
-    (void)version;
-    LinuxShell *s = d;
-    if (!vampi_front && strcmp(iface, xdg_activation_v1_interface.name) == 0) { vampi_front = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1); return; }
-    if (vampi_ptr.mgr || strcmp(iface, wp_cursor_shape_manager_v1_interface.name) != 0) return;
-    vampi_ptr.mgr = wl_registry_bind(r, name, &wp_cursor_shape_manager_v1_interface, 1);
-    if (vampi_ptr.mgr && s->wl_ptr) vampi_ptr.dev = wp_cursor_shape_manager_v1_get_pointer(vampi_ptr.mgr, s->wl_ptr);
-    vampi_put_cursor(s);
+    (void)d; (void)version;
+    if (!vampi_front && strcmp(iface, xdg_activation_v1_interface.name) == 0) vampi_front = wl_registry_bind(r, name, &xdg_activation_v1_interface, 1);
 }
 static void vampi_global_gone(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
 static const struct wl_registry_listener vampi_globals = { vampi_global, vampi_global_gone };
 
 static void vampi_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
     vampi_theirs.enter(d, p, ser, sf, x, y);
-    vampi_ptr.serial = ser;
-    vampi_ptr.inside = true;
-    vampi_put_cursor(d);
-    vampi_theirs.motion(d, p, 0u, x, y);
-}
-static void vampi_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
-    vampi_theirs.leave(d, p, ser, sf);
-    vampi_ptr.inside = false;
-    ui_linux_push(d, (HostEvent){ .kind = VAMPI_LEFT, .t_ns = mono_ns() });
+    (void)vampi_put_cursor(d);
 }
 static void vampi_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
     LinuxShell *s = d;
@@ -69,16 +41,14 @@ static void vampi_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis)
     ui_linux_push(d, (HostEvent){ .kind = EV_SCROLL, .mods = UI_WHEEL_PRECISE | UI_WHEEL_PHASE_ENDED << UI_WHEEL_PHASE_SHIFT, .t_ns = mono_ns() });
 }
 static int vampi_listen(struct wl_pointer *p, const struct wl_pointer_listener *l, void *d) {
+    static bool asked;
     LinuxShell *s = d;
     vampi_theirs = vampi_ours = *l;
     vampi_ours.enter = vampi_enter;
-    vampi_ours.leave = vampi_leave;
     vampi_ours.axis = vampi_axis;
     vampi_ours.axis_stop = vampi_stop;
-    if (vampi_ptr.dev) { wp_cursor_shape_device_v1_destroy(vampi_ptr.dev); vampi_ptr.dev = NULL; }
-    if (vampi_ptr.mgr) vampi_ptr.dev = wp_cursor_shape_manager_v1_get_pointer(vampi_ptr.mgr, p);
-    else if (!vampi_ptr.asked && s->wl_dpy) {
-        vampi_ptr.asked = true;
+    if (!asked && s->wl_dpy) {
+        asked = true;
         struct wl_registry *r = wl_display_get_registry(s->wl_dpy);
         if (r) (void)wl_registry_add_listener(r, &vampi_globals, s);
     }
@@ -88,7 +58,7 @@ static int vampi_listen(struct wl_pointer *p, const struct wl_pointer_listener *
 
 // On X11 the shapes are letters of a font.
 static uint64_t vampi_x11_cursor(LinuxShell *s, uint32_t kind) {
-    static const uint8_t letters[] = { 68u, 60u, 152u, 108u, 116u, 60u, 52u, 34u, 52u, 0u, 60u };
+    static const uint8_t letters[] = { 60u, 52u, 34u, 52u, 0u, 60u };
     xcb_font_t font = xcb_generate_id(s->xcb);
     xcb_cursor_t cursor = xcb_generate_id(s->xcb);
     (void)xcb_open_font(s->xcb, font, 6, "cursor");
@@ -99,14 +69,16 @@ static uint64_t vampi_x11_cursor(LinuxShell *s, uint32_t kind) {
     (void)xcb_flush(s->xcb);
     return 1u;
 }
+uint64_t blood_ui_set_cursor_plain(uint64_t host, uint32_t kind);
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind >= sizeof vampi_shapes / sizeof *vampi_shapes) return 0u;
+    const uint32_t more = UI_CURSOR_RESIZE_NS + 1u;
+    if (kind >= more + sizeof vampi_shapes / sizeof *vampi_shapes) return 0u;
+    vampi_kind = kind < more ? 0u : kind;
+    if (kind < more) return blood_ui_set_cursor_plain(host, kind);
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
-    if (s->kind == UI_SURFACE_XCB) return s->xcb ? vampi_x11_cursor(s, kind) : 0u;
-    vampi_ptr.kind = kind;
-    if (s->kind == UI_SURFACE_WAYLAND) vampi_put_cursor(s);
-    return 1u;
+    if (s->kind == UI_SURFACE_XCB) return s->xcb ? vampi_x11_cursor(s, kind - more) : 0u;
+    return s->kind != UI_SURFACE_WAYLAND || (s->cur_mgr && vampi_put_cursor(s));
 }
 
 // To the front, for a second start of the app: `token` is what the desktop gave that one.
@@ -146,30 +118,3 @@ uint64_t vampi_os_dense(uint64_t host) {
     BORROW_SHELL(s, host);
     return s && !s->dead ? (uint64_t)(effective_scale(s) * 1000.0f + 0.5f) : 0u;
 }
-
-// An accent waits for its letter, as the system's own table for this language has it.
-static void vampi_key_down(LinuxShell *s, uint32_t key) {
-    static struct xkb_compose_state *letters;
-    static bool asked;
-    if (!s->xkb_st) return;
-    if (!asked) {
-        asked = true;
-        const char *names[] = { getenv("LC_ALL"), getenv("LC_CTYPE"), getenv("LANG"), "C" };
-        int i = 0;
-        while (!names[i] || !names[i][0]) i++;
-        struct xkb_compose_table *t = xkb_compose_table_new_from_locale(s->xkb_ctx, names[i], XKB_COMPOSE_COMPILE_NO_FLAGS);
-        if (t) letters = xkb_compose_state_new(t, XKB_COMPOSE_STATE_NO_FLAGS);
-    }
-    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
-    if (letters && (xkb_mods(s->xkb_st) & (MOD_PRIMARY | MOD_SUPER)) == 0u && xkb_compose_state_feed(letters, sym) == XKB_COMPOSE_FEED_ACCEPTED) {
-        enum xkb_compose_status is = xkb_compose_state_get_status(letters);
-        if (is == XKB_COMPOSE_COMPOSING) return;
-        if (is == XKB_COMPOSE_COMPOSED) {
-            xkb_keysym_t made = xkb_compose_state_get_one_sym(letters);
-            key_down_sym_repeat(s, made, xkb_keysym_to_utf32(made), false);
-        }
-        if (is != XKB_COMPOSE_NOTHING) { xkb_compose_state_reset(letters); return; }
-    }
-    (key_down)(s, key);
-}
-#define key_down(s, key) vampi_key_down(s, key)

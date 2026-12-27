@@ -1,6 +1,6 @@
 // A pointer and a keyboard for a KWin of a test, which has KWIN_WAYLAND_NO_PERMISSION_CHECKS=1. It does what the lines on its input
 // say and answers each with "ok":
-//   move X Y   down   up   wheel DX DY   key CODE 1|0 (the numbers of linux/input-event-codes.h)   wait MS
+//   move X Y   down   up   button CODE 1|0   wheel DX DY   key CODE 1|0 (the numbers of linux/input-event-codes.h)   wait MS
 // Built by live.mjs: cc hands.c -lwayland-client
 #include <stdio.h>
 #include <string.h>
@@ -36,6 +36,7 @@ int main(void) {
     unsigned c, on;
     while (fgets(line, sizeof line, stdin)) {
         if (sscanf(line, "move %lf %lf", &a, &b) == 2) wl_proxy_marshal(hand, 9, wl_fixed_from_double(a), wl_fixed_from_double(b));
+        else if (sscanf(line, "button %u %u", &c, &on) == 2) wl_proxy_marshal(hand, 2, c, on);
         else if (!strncmp(line, "down", 4)) wl_proxy_marshal(hand, 2, 0x110, 1);
         else if (!strncmp(line, "up", 2)) wl_proxy_marshal(hand, 2, 0x110, 0);
         else if (sscanf(line, "wheel %lf %lf", &a, &b) == 2) {

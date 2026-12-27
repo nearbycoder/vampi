@@ -13,7 +13,6 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
-import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.Uri;
@@ -83,7 +82,7 @@ public final class VampiActivity extends Activity {
         });
         setContentView(root);
 
-        if (!Host.open(getApplicationContext().getAssets(), Host.utf8(about()), Host.now())) {
+        if (!Host.open(getApplicationContext(), Host.utf8(about()), Host.now())) {
             Log.e(TAG, "Vampi does not start");
             finish();
             return;
@@ -277,15 +276,6 @@ public final class VampiActivity extends Activity {
     }
 
     // --- Called through Host ---
-
-    /** The font of a face, which scripts/build-android.sh puts in the app by its number, or none. */
-    Typeface typeface(int face) {
-        try {
-            return Typeface.createFromAsset(getAssets(), "fonts/" + face + ".ttf");
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
 
     void browse(String url) {
         try {

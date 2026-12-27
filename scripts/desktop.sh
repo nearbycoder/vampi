@@ -9,6 +9,7 @@
 # Windows is built by .github/workflows/desktop.yml, from LLVM IR made on Linux.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+command -v blood >/dev/null 2>&1 || export PATH="$PATH:$HOME/.blood/bin" # workspace.blood says which version
 version=$(git describe --tags --always 2>/dev/null || echo dev)
 out=dist/desktop
 
@@ -99,8 +100,8 @@ bundle_macos() {
     if [[ $version =~ ^v?([0-9]+\.[0-9]+(\.[0-9]+)?) ]]; then number=${BASH_REMATCH[1]}; fi
     rm -rf "$app" "$icons"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
-    # One app for both kinds of Mac. Blood 0.0.19 splits the program into parts, and for Intel each
-    # then names functions of the others in a way Apple's object files cannot hold. Optimising at
+    # One app for both kinds of Mac. Blood splits the program into parts, and for Intel each
+    # then named functions of the others in a way Apple's object files cannot hold. Optimising at
     # link time puts the parts together first.
     # ONE_KIND leaves the other one out, for tests.
     if [ -n "${ONE_KIND:-}" ]; then cp "$out/bin/vampi" "$app/Contents/MacOS/vampi"; else

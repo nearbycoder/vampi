@@ -176,7 +176,7 @@ priv fn do_other(dir: str, name: str, copied: std.sync.Channel<Copied>) needs { 
 }
 
 /// Same as [[do_other]] with an explicit timestamp `now_ms` for deterministic maintenance and rotation tests.
-priv fn do_other_at(dir: str, name: str, copied: std.sync.Channel<Copied>, now_ms: i64) needs { sql.sqlite.Sqlite, std.sys.Fs } {
+priv fn do_other_at(dir: str, name: str, copied: std.sync.Channel<Copied>, now_ms: i64) needs { std.sys.Clock, sql.sqlite.Sqlite, std.sys.Fs } {
     if name.starts_with("copy ") {
         let why = copy_to_at(dir, name[5..name.len()].clone(), now_ms)
         let _ = copied.try_send(Copied { why, files: copy_files(dir) })
@@ -199,7 +199,7 @@ priv fn copy_to(dir: str, name: str) -> str needs { sql.sqlite.Sqlite, std.sys.F
     copy_to_at(dir, name, crypt.now_ms())
 }
 
-priv fn copy_to_at(dir: str, name: str, now_ms: i64) -> str needs { sql.sqlite.Sqlite, std.sys.Fs } {
+priv fn copy_to_at(dir: str, name: str, now_ms: i64) -> str needs { std.sys.Clock, sql.sqlite.Sqlite, std.sys.Fs } {
     if !is_folded() { return "The copy could not be written, for the database is busy. Try it again." }
     copy_file_at(std.path.join(dir, "crypt.db"), dir, name, now_ms)
 }
@@ -208,7 +208,7 @@ priv fn copy_file(from: str, dir: str, name: str) -> str needs { std.sys.Fs, std
     copy_file_at(from, dir, name, crypt.now_ms())
 }
 
-priv fn copy_file_at(from: str, dir: str, name: str, now_ms: i64) -> str needs { std.sys.Fs } {
+priv fn copy_file_at(from: str, dir: str, name: str, now_ms: i64) -> str needs { std.sys.Clock, std.sys.Fs } {
     let into = copies_dir(dir)
     let part = std.path.join(into, "$name.part")
     let _ = cleanup_copy_parts(dir, now_ms)
@@ -234,7 +234,7 @@ priv fn copy_file_at(from: str, dir: str, name: str, now_ms: i64) -> str needs {
 /// Fast pre-flight check + single-pass SQLite integrity verification of a backup database at `path`.
 /// Rejects missing, unreadable, truncated, or non-SQLite files before opening SQLite, and returns
 /// a structured [[BackupCheck]] diagnosing disk space, permission, corruption, or schema issues.
-pub fn verify_backup(path: str) -> BackupCheck needs { std.sys.Fs } {
+pub fn verify_backup(path: str) -> BackupCheck needs { std.sys.Fs, std.sys.Clock } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { kind, .. } => return backup_fail(classify_io_issue(kind), path, kind.message()) }
     if !(st.kind is .File) { return backup_fail(.Io, path, "not a regular file") }
     if st.len < SQLITE_HEADER_BYTES { return backup_fail(.Corruption, path, "file is too small to be a SQLite database (${st.len} bytes)") }
@@ -271,7 +271,7 @@ pub fn verify_backup(path: str) -> BackupCheck needs { std.sys.Fs } {
 }
 
 /// Reads all of the database at `path`, and says what is wrong with it.
-priv fn looked_over(path: str) -> str needs { std.sys.Fs } { verify_backup(path).message }
+priv fn looked_over(path: str) -> str needs { std.sys.Clock, std.sys.Fs } { verify_backup(path).message }
 
 priv fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
 

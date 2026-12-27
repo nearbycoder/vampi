@@ -61,7 +61,7 @@ To reach Vampi from other devices, close the app and start the server that came 
 
 ## From the source
 
-You need [Blood 0.0.19](https://github.com/anomalyco/blood#install), Node 20 or newer for the web
+You need [Blood 0.0.24](https://github.com/anomalyco/blood#install), Node 20 or newer for the web
 build, and at least one agent — Claude Code, Codex, Antigravity, OpenCode, Gemini CLI, or a local Ollama / LM Studio server.
 
 ```sh

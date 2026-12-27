@@ -68,16 +68,16 @@ export async function display({ width = 1280, height = 860, scale = 1 } = {}) {
         /** Where the window stands, from where the pointer is in it. */
         async place() { let t; await a.until(async () => { await hand(`move ${width / 2} ${height / 2}`); await sleep(60); await hand(`move ${width / 2 + 3} ${height / 2 + 2}`); await sleep(120); t = await a.told(); return t.pointer[0] >= 0 }, 'the window to be under the pointer'); a.origin = [width / 2 + 3 - t.pointer[0], height / 2 + 2 - t.pointer[1]]; return a.origin },
         move: (x, y) => hand(`move ${a.origin[0] + x} ${a.origin[1] + y}`),
-        async click(x, y) { await a.move(x, y); await sleep(20); await hand('down'); await sleep(25); await hand('up') },
+        async click(x, y, code = 272) { await a.move(x, y); await sleep(20); await hand(`button ${code} 1`); await sleep(25); await hand(`button ${code} 0`) },
         /** Presses what has this name, and rolls it into the window first. */
-        async press(name, o) {
+        async press(name, o, code) {
           const { height: tall } = await a.told()
           for (let i = 0; ; i++) {
             // Only what stands still: a page that has just come still moves.
             const was = await a.find(name, o); await sleep(60)
             const { at: [x, y, w, h] } = await a.find(name, o), mid = y + h / 2
             if (Math.abs(was.at[0] - x) + Math.abs(was.at[1] - y) > 1) continue
-            if (i > 30 || mid > 8 && mid < tall - 24) return a.click(x + w / 2, mid)
+            if (i > 30 || mid > 8 && mid < tall - 24) return a.click(x + w / 2, mid, code)
             await a.move(x + w / 2, tall / 2); await hand(`wheel 0 ${mid < 8 ? -30 : 30}`); await sleep(120)
           }
         },

@@ -56,6 +56,8 @@ const PARTS = {
     await use('freezer-drawers', /^Ice, 1/)
     await use('egg-minutes', 'It is in the water')
     await use('curling-sheet', 'More Aim')
+    const held = await a.words(); for (const code of [273, 274]) { await a.press('More Aim', {}, code); await sleep(200) }
+    yes(await a.words() === held, 'the right or the middle button presses'); did('only the left button presses')
     await d.keys('alt+left'); await at('pages/clips'); await a.go('/egg-minutes'); await at('pages/egg-minutes'); did('back by key')
     yes(await a.close() === 0, 'it did not end well')
     a = await d.app(); await a.place(); await at('pages/egg-minutes'); await a.says('It is in the water').catch(() => {}); did('started again, it is where it was')

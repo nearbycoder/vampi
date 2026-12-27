@@ -1,6 +1,6 @@
 # Vampi OS: what is possible today
 
-Tested on 26 December 2026 with Blood 0.0.19, Clang, `ld.lld`, and an x86-64 KVM host running
+Tested on 26 December 2026 with Blood 0.0.24, Clang, `ld.lld`, and an x86-64 KVM host running
 **Firecracker 1.17**. Run it yourself with `os/run.sh` (`all`, `test`, `build`, or `boot`).
 Host unit tests take a few seconds; a full build takes under a minute; three microVM boots with
 live VirtIO-Net CRUD and reboot persistence take under a second.
@@ -181,7 +181,7 @@ done
 The Blood kernel itself (`os/kernel/*.blood`) is 4,976 lines across `kernel.blood`, `virtio.blood`,
 `blk.blood`, `diskfs.blood`, `rng.blood`, and `net.blood`.
 
-**How it is built.** `--target x86_64-unknown-none` is refused by Blood 0.0.19. `--emit staticlib`
+**How it is built.** `--target x86_64-unknown-none` is refused by Blood 0.0.24. `--emit staticlib`
 for Linux works, because its libc calls are plain undefined symbols that `os/shims.c` supplies.
 `ld.lld` links it at 1 MiB.
 
@@ -198,7 +198,7 @@ for Linux works, because its libc calls are plain undefined symbols that `os/shi
 
 ## What Blood has and lacks for a kernel
 
-| Construct | State in 0.0.19 |
+| Construct | State in 0.0.24 |
 |---|---|
 | Raw pointers, `std.Unsafe` | Has. Only a local package that declares `ffi` may hold it, which suits a kernel |
 | Page tables | Has enough. `MutPtr.from_raw`, `write_at` and `@align(4096)` work. `cr3` and `invlpg` need a shim |

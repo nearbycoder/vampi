@@ -12,17 +12,13 @@ cd "$(dirname "$0")/.."
 kind=${1:-simulator}
 app=apps/ios
 out=$app/build
-if [ -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then
-    export PATH="$HOME/.blood/toolchains/v0.0.19:$PATH"
-elif ! command -v blood >/dev/null 2>&1; then
-    export PATH="$HOME/.blood/bin:$PATH"
-fi
+command -v blood >/dev/null 2>&1 || export PATH="$PATH:$HOME/.blood/bin" # workspace.blood says which version
 
 # The folder of the locked `ui` package. Blood fetches it when the lock is checked.
 find_ui() {
     local hash
     hash=$(awk '$1 == "name:" { hit = $2 == "\"ui\"" } hit && $1 == "hash:" { gsub(/"|blake3:/, "", $2); print $2; exit }' package.lock)
-    for dir in ".blood/pkgs/$hash" "$HOME/.cache/blood/pkgs/$hash"; do
+    for dir in "${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}/v1/pkgs/$hash" "$HOME/Library/Caches/blood/v1/pkgs/$hash"; do
         [ -n "$hash" ] && [ -d "$dir" ] && { echo "$dir"; return; }
     done
     echo "Blood has not fetched ui" >&2

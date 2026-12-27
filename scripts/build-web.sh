@@ -1,10 +1,8 @@
 #!/bin/sh
 # Builds the web client into dist/web. `scripts/build-web.sh shell` only copies what is not WebAssembly.
-#
-# There is no quick build: Blood 0.0.19 with --dev makes a WebAssembly module that no browser accepts.
 set -eu
 cd "$(dirname "$0")/.."
-if [ -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then export PATH="$HOME/.blood/toolchains/v0.0.19:$PATH"; elif ! command -v blood >/dev/null 2>&1; then export PATH="$PATH:$HOME/.blood/bin"; fi
+command -v blood >/dev/null 2>&1 || export PATH="$PATH:$HOME/.blood/bin" # workspace.blood says which version
 out=dist/web
 mkdir -p "$out/fonts"
 node scripts/build-core.mjs --check

@@ -1,8 +1,7 @@
 package dev.vampi.app;
 
-import android.content.res.AssetManager;
+import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.Typeface;
 import android.view.Surface;
 import java.nio.charset.StandardCharsets;
 
@@ -24,7 +23,7 @@ final class Host {
 
     private Host() {}
 
-    static native boolean open(AssetManager assets, byte[] about, double now);
+    static native boolean open(Context context, byte[] about, double now);
     static native void close();
     static native boolean surface(Surface surface, int width, int height, double scale, double now);
     /** Width, height, pixels in a point, then what is covered at the top, right, bottom, left, and by the keyboard. */
@@ -72,5 +71,4 @@ final class Host {
     static void photoDrop(int number) { if (app != null) app.pictures.drop(number); }
     static void knock() { if (app != null) app.screen.knock(); }
     static void scan(byte[] mode) { if (app != null) Scanner.open(app, text(mode)); }
-    static Typeface typeface(int face) { return app != null ? app.typeface(face) : null; }
 }
