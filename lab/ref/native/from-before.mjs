@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process'
 import { serve } from '../../server.mjs'
 import { display } from './live.mjs'
 
-const before = path.resolve(process.argv[2]), now = path.resolve('dist/desktop/Vampi-linux-x86_64')
+const before = path.resolve(process.argv[2]), now = path.resolve(process.argv[3] ?? 'dist/desktop/Vampi-linux-x86_64')
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vampi-before-')), bin = path.join(dir, 'server')
 // Each server with the pages of its own download, whatever the lab says.
 const use = at => fs.writeFileSync(bin, `#!/bin/sh
