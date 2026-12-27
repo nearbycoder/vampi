@@ -1,5 +1,5 @@
 import { ago, count } from 'kit/words'
-import { PasteButton } from 'screens/paste'
+import { PasteButton, SITE } from 'screens/paste'
 import { Picture } from 'screens/pictures'
 import { Question } from 'screens/questions'
 import { ChatState } from 'screens/shell'
@@ -84,7 +84,6 @@ export function SetUp({ agents }) {
 }
 
 const QUICK_ACTIONS = [
-  ['grid', 'Gallery', () => app.open('gallery')],
   ['sliders', 'Style Studio', () => app.open('screens/style-studio')],
   ['bolt', 'Quick capture', () => app.open('quick-capture')],
 ]
@@ -193,7 +192,7 @@ export function RecentChats({ chats }) {
 }
 
 const BEGIN = [
-  ['grid', 'Browse the gallery', 'Install, remix, or share apps and styles', () => app.open('gallery')],
+  ['grid', 'Find pages and styles', 'A thousand on the website, each with a copy button', () => app.link(SITE)],
   ['clipboard', 'Paste a page or a style', 'Copied on the website, or in another Vampi', () => app.do('paste')],
   ['palette', 'Choose how it looks', 'Dark, light, or in your own words', () => app.open('styles')],
   ['plug', 'Connect a service', 'So that pages show your real work', () => app.open('settings', { section: 'integrations' })],

@@ -4,7 +4,7 @@
 // Measures:
 //   1. `scripts/pack.mjs --all` full catalog pack time & output size
 //   2. `stage` WASM cold & warm draw latency across key built-in screens
-//      (`home`, `chat`, `gallery`, `style-studio`, `devtools`)
+//      (`home`, `chat`, `style-studio`, `devtools`)
 //   3. `apps/demo/try.mjs` WASM press latency (when built, or after quick check)
 //   4. `packages/stage_lab/hostile.mjs` guard status
 //
@@ -23,7 +23,7 @@ const wantJson = args.includes('--json')
 const skipHostile = args.includes('--skip-hostile')
 const warmIdx = args.indexOf('--warm')
 const WARM_RUNS = warmIdx >= 0 ? Math.max(1, Number(args[warmIdx + 1]) || 5) : 5
-const SCREENS = ['home', 'chat', 'gallery', 'style-studio', 'devtools']
+const SCREENS = ['home', 'chat', 'style-studio', 'devtools']
 const VIEWPORT = { width: 1200, height: 800 }
 const NOW = Date.UTC(2026, 11, 23, 9, 41)
 

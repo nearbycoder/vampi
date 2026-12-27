@@ -378,16 +378,13 @@ test('lab/ref/copy.mjs --check and scripts/pack.mjs succeed with all new styles'
   assert.match(copyOut, /\d+ pages and \d+ styles/, `Unexpected copy.mjs output: ${copyOut}`)
 
   const packPath = '/tmp/styles_polish_test.pack'
-  const catPath = '/tmp/styles_polish_test_gallery.json'
   try {
-    const packOut = execFileSync(process.execPath, [path.join(ROOT, 'scripts/pack.mjs'), '--out', packPath, '--catalog', catPath], { cwd: ROOT, encoding: 'utf8' })
-    assert.match(packOut, /catalog styles/, `Unexpected pack.mjs output: ${packOut}`)
-    const manifest = JSON.parse(readFileSync(catPath, 'utf8'))
-    const styleIds = new Set(manifest.styles.map(s => s.id))
-    for (const id of STYLES) assert.ok(styleIds.has(id), `Gallery catalog missing style "${id}"`)
+    const packOut = execFileSync(process.execPath, [path.join(ROOT, 'scripts/pack.mjs'), '--all', '--out', packPath], { cwd: ROOT, encoding: 'utf8' })
+    assert.match(packOut, /modules/, `Unexpected pack.mjs output: ${packOut}`)
+    const pack = readFileSync(packPath, 'utf8')
+    for (const id of STYLES) assert.ok(pack.includes(`\nstyles/${id}\t`), `The pack of the website has no style "${id}"`)
   } finally {
     if (existsSync(packPath)) rmSync(packPath)
-    if (existsSync(catPath)) rmSync(catPath)
   }
 })
 

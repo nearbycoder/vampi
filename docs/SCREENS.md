@@ -25,7 +25,7 @@ says which steps a press made, because only the client sees that (`Core.did` in 
 | Records | `.add` `.put` `.remove` of kinds of pages, `samples`, `useSaved`. All but `useSaved` can be undone | `feeds`, `crons`, `triggers` (which then still wait to be allowed); `import` (CSV/JSON into writable kinds); `resolve_conflict`, `sync_now` | |
 | Going about | `app.open`, `app.back`, `app.notify`, `presence`, `audio_play`, `audio_speak`, `audio_stop` | `app.link`, `app.copy`, `app.setStyle`, `try_style`, `switch`, `retry`, `add_environment`, `cancel_pairing`, `pick`, `unpick`, `pick_around`, `popout`, `scan`, `attach_file`, `remove_attachment`, `clear_attachments`, `voice_start`, `voice_stop` | Pairing with a machine, removing an environment |
 | Agents and chats | | `app.ask`, at most 3 by one press; `council`, `council_winner`, `council_stop`; a new chat, its title, model, pin and archive; taking back a prompt that waits; stopping a turn or a run (`stop`); choosing among an agent's answers; `load_models`; `{ agent, task: 'look' 'models' 'cancel' 'usage' }` | Allowing anything, deleting a chat, installing, updating and signing in or out |
-| Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft; `gallery_install`, `gallery_remix`, `gallery_publish`; `request_variants`, `save_variant`, `apply_variant`, `dismiss_variant`; updating `shares` (`label`, `mode`, `expires_ms`) | Putting back a version, putting a draft live, deleting a page, creating (`share`) or revoking (`revoke_share`) a guest share link |
+| Pages and modules | | A copy, a new name, place or icon, hiding, `keep`, undo of any change, deleting an own style, dropping a draft; `request_variants`, `save_variant`, `apply_variant`, `dismiss_variant`; updating `shares` (`label`, `mode`, `expires_ms`) | Putting back a version, putting a draft live, deleting a page, creating (`share`) or revoking (`revoke_share`) a guest share link |
 | Automations | | Pausing, removing | Allowing, running now, resuming, another time, its secret |
 | Integrations | | Turning one off, `check`, `cancel`, making a tool or a flow stricter | Adding, turning on, signing in, removing, keys, making a tool freer |
 | This Vampi | | Its name and those of devices, the look, `draft` for changes, how often copies are made, lower limits, taking back what was allowed | Pairing and removing a device, a copy, putting a copy back, `live` for changes, higher limits |
@@ -231,15 +231,12 @@ something, the client asks for it itself after the press, so page code never see
 | `{ revoke_share: 'sh-1' }` | Revoke access | Drops the share record, deletes its hashed token, and disconnects active guests |
 | `{ update: 'app' }` | Update now, or when a version is ready: Restart to update. About this app, so no server hears of it | |
 
-## Gallery, sharing, variations, councils, DevTools, offline & media
+## Sharing, variations, councils, DevTools, offline & media
 
-Files: `screens/gallery`, `share`, `diff-view`, `devtools`, `offline`, `quick-capture`.
+Files: `screens/share`, `diff-view`, `devtools`, `offline`, `quick-capture`.
 
 | Kind or function | Fields |
 |---|---|
-| `gallery_apps` (made) | Searchable mini-app catalog: `id`, `path` (`apps/<id>`), `title`, `about`, `icon`, `topic`, `tags` (`[str]`), `words`, `dark`, `hash`, `url` (when remote), `installed`, `in_pack`. Supports `where: { id, topic, tag }` and `find` |
-| `gallery_styles` (made) | Searchable style catalog: `id`, `path` (`styles/<id>`), `title`, `about`, `icon`, `topic`, `tags` (`[str]`), `words`, `dark`, `hash`, `style`, `url`, `installed`, `in_pack`. Supports `where: { id, tag }` and `find` |
-| `gallery_published` (made) | Recently bundled signed `// vampi 1` shares (newest 20): `id`, `gallery` (`published`), `kind` (`page` `style`), `target`, `title`, `hash`, `parts` (`[path]`), `modules` (count), `bundle` (signed text), `gist_file`, `at_ms`, `text` |
 | `shares` (made) | Active single-page guest share links (never holds tokens or hashes): `id`, `page`, `page_title`, `label` **w**, `mode` (`read` `edit`) **w**, `created_ms`, `expires_ms` **w** (optional), `expired`. Created with `<Trusted do={{ share, label, mode, expires_ms }} />` and revoked with `<Trusted do={{ revoke_share: id }} />` |
 | `share_invite` (made, owner seat only) | One row for the most recently created share on this seat: `id`, `share` (`created`), `page`, `title`, `label`, `mode`, `link`, `token`, `qr` (0/1 matrix), `created_ms`, `expires_ms`, `text`. Never exposed to guests or other devices |
 | `presence` (made, ephemeral in-memory, 30s TTL) | Active collaborators on a shared page: `id` (`<device>:<client>`), `page`, `device`, `name`, `color`, `x`, `y`, `selection`, `at_ms`. Updated via `app.do('presence', { page, x, y, selection, name, color })` (allowed without a press) |
@@ -249,9 +246,6 @@ Files: `screens/gallery`, `share`, `diff-view`, `devtools`, `offline`, `quick-ca
 | `conflicts` (device) | Unresolved 3-way offline sync conflicts (`base` vs `remote` vs `local`): `id`, `env`, `kind`, `rec_id`, `op` (`add` `put` `del`), `base`, `local`, `remote`, `merged`, `fields` (`[str]`), `at_ms` |
 | `attachments` (device) | Pending file/image attachments queued for the next prompt (at most 12): `id`, `hash`, `name`, `mime`, `bytes`, `width`, `height`, `excerpt`, `url`, `at_ms`. `.remove` drops one; sent and cleared automatically by `app.ask` |
 | `scans` (device) | Camera, barcode, document scan results and native share-sheet handoffs (includes `id: 'last'` plus up to 20 recent rows): `id`, `seq`, `mode` (`photo` `barcode` `document` `share`), `value`, `format`, `dataUrl`, `mime`, `width`, `height`, `error`, `at_ms`. `.remove` dismisses |
-| `app.do('gallery_install', { id, kind, path, bundle, replace })` | Installs a validated gallery app/style or signed `// vampi 1` bundle with undo support |
-| `app.do('gallery_remix', { id, kind, prompt })` | Installs a gallery item and opens a pre-seeded agent chat to customize it |
-| `app.do('gallery_publish', { page, style, include_style })` | Bundles a page (plus transitive `parts/*` and optional style) into a signed `// vampi 1` bundle recorded in `gallery_published` |
 | `app.do('presence', { page, x, y, selection, name, color })` | Broadcasts ephemeral cursor/selection presence for `page` (allowed without a press) |
 | `app.do('request_variants', { page, prompt, count, chat })` | Starts an A/B(/C) design variation set (`count`: 2 or 3) |
 | `app.do('save_variant', { set, slot, label, summary, source })` | Validates and stores a candidate variant option in `set` |

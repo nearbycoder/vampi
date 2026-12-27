@@ -29,7 +29,7 @@ every connected device runs the new version. Nothing is compiled or restarted, a
 | `packages/crypt` | Records, journal, undo, orders, word index, binary blobs (`blobs`), cross-kind joins/aggregations (`agg`) and CSV/JSON/Markdown/ICS/HTML import/export (`io`) | `sql.Db`, the clock, blob storage |
 | `packages/audio` | Pure Blood PCM/WAV synthesizer (`synth`), local NeuTTS Mini 1 TTS & voice cloning (`neutts`), and local whisper.cpp STT bridge (`stt`) | files, processes, env, the clock |
 | `packages/pulse` | What changed between two lists of rows, and applying it | nothing |
-| `packages/coven` | Every decision: pairing, modules, actions, chats, agent tools, permission, feeds, crons, reactive triggers (`triggers`), off-site encrypted backups (`offsite`), gallery (`gallery`), scoped sharing (`share`), A/B/C variants & diffs (`variants`), DevTools (`devtools`), multi-agent council (`council`), agent memory (`memory`), and headless layout/visual checks (`screenshot`) | `sql.Db`, the clock, randomness, the pack |
+| `packages/coven` | Every decision: pairing, modules, actions, chats, agent tools, permission, feeds, crons, reactive triggers (`triggers`), off-site encrypted backups (`offsite`), scoped sharing (`share`), A/B/C variants & diffs (`variants`), DevTools (`devtools`), multi-agent council (`council`), agent memory (`memory`), and headless layout/visual checks (`screenshot`) | `sql.Db`, the clock, randomness, the pack |
 | `packages/spell` | Runs programs that call tools, and says what a person has to be asked | the clock |
 | `packages/veins` | Checks feeds and triggers, turns answers into records, works out schedules | nothing |
 | `packages/bond` | Talks to other people's MCP servers and HTTP APIs (with transient HTTP backoff & `Retry-After` respect), plus E2E-encrypted relay tunnels (`relay`) | network, processes, the clock |
@@ -389,7 +389,6 @@ the page, with the service, the tool and all it would be sent. A tool that is `a
 
 ### Collaboration, Authoring & Agent Intelligence
 
-- **In-App App & Style Gallery (`packages/coven/gallery.blood`).** Searchable catalog (`gallery_apps`, `gallery_styles`), validated one-click install with undo, one-click remix with a pre-seeded agent chat, and signed `// vampi 1` bundle publishing.
 - **Scoped single-page multiplayer & sharing (`packages/coven/share.blood`).** `shares` records backed by 130-bit random guest tokens in `meta`, strictly scoped to a single page and its `<page>/*` kinds with `read` or `edit` mode, optional expiry, `<Trusted>` creation/revocation, and ephemeral SSE `presence` auto-pruned after 30 s of inactivity.
 - **A/B/C design variants & unified diffs (`packages/coven/variants.blood`).** Exact LCS-based unified line-by-line diff engine and multi-slot `variants` sets with live `@variant:<set>:<slot>` previews and one-click apply through `save` (integrating with drafts and full journal undo).
 - **Built-in DevTools & Provenance X-Ray (`packages/coven/devtools.blood`).** Read-only, zero-secret `inspect` kind exposing active-page record counts and sample rows, module dependency closures, `_from` taint provenance badges and allowed `flows`, Spell Replay step timelines, and server check metrics.
@@ -406,4 +405,4 @@ the page, with the service, the tool and all it would be sent. A tool that is `a
 
 ### Performance Smoke Suite
 
-`node lab/perf_smoke.mjs` runs a zero-dependency performance and safety scorecard measuring `scripts/pack.mjs --all` pack time and size, `stage` WASM cold/warm draw latency across built-in screens (`home`, `chat`, `gallery`, `style-studio`, `devtools`), `apps/demo/try.mjs` WASM press latency (when built), and `packages/stage_lab/hostile.mjs` guard status.
+`node lab/perf_smoke.mjs` runs a zero-dependency performance and safety scorecard measuring `scripts/pack.mjs --all` pack time and size, `stage` WASM cold/warm draw latency across built-in screens (`home`, `chat`, `style-studio`, `devtools`), `apps/demo/try.mjs` WASM press latency (when built), and `packages/stage_lab/hostile.mjs` guard status.

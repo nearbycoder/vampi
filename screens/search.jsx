@@ -19,7 +19,7 @@ export const samples = {
   ],
 }
 
-const SHIPS = ['home', 'styles', 'style-studio', 'gallery', 'share', 'devtools', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices', 'quick-capture']
+const SHIPS = ['home', 'styles', 'style-studio', 'share', 'devtools', 'settings', 'chat', 'search', 'questions', 'environments', 'run', 'notices', 'quick-capture']
 // What can be done from anywhere. `also` are other words to find it by, `keys` how it is done without searching.
 const common = frame => [
   { id: 'change', title: 'Change this page', icon: 'edit', keys: 'mod E', group: 'Page', also: 'edit ask prompt', run: () => frame.setBar(true) },
@@ -30,7 +30,6 @@ const common = frame => [
   { id: 'undo', title: 'Undo the last change', icon: 'undo', group: 'Page', also: 'revert back', run: () => app.do('undo') },
   { id: 'versions', title: 'Versions of this page', icon: 'history', group: 'Page', also: 'history restore put back', run: () => frame.setMenu('versions') },
   { id: 'home', title: 'Home', icon: 'home', group: 'Navigation', also: 'start', run: () => frame.go('home') },
-  { id: 'gallery', title: 'App & Style Gallery', icon: 'grid', group: 'Navigation', also: 'library store templates browse install remix', run: () => frame.go('gallery') },
   { id: 'styles', title: 'Styles', icon: 'palette', group: 'Navigation', also: 'theme look colours colors font dark light', run: () => frame.go('styles') },
   { id: 'style-studio', title: 'Style Studio', icon: 'sliders', group: 'Navigation', also: 'theme editor palette extract colors', run: () => frame.go('style-studio') },
   { id: 'paste', title: 'Paste a page or a style', icon: 'clipboard', group: 'Page', also: 'add copied import', run: () => app.do('paste') },
@@ -38,7 +37,7 @@ const common = frame => [
   { id: 'devtools', title: 'Inspect page (DevTools)', icon: 'terminal', keys: 'mod shift I', group: 'Workspace', also: 'xray records provenance taint replay', run: () => frame.setOver(frame.over === 'devtools' ? '' : 'devtools') },
   { id: 'voice', title: 'Voice dictation', icon: 'mic', keys: 'mod shift M', group: 'Workspace', also: 'mic speak talk', run: () => app.do('voice_start', { target: 'composer', mode: 'toggle' }) },
   { id: 'audio-settings', title: 'Audio & Voice settings', icon: 'volume', group: 'Navigation', also: 'sound tts neutts speech voice mic', run: () => frame.go('settings', { section: 'audio' }) },
-  { id: 'website', title: 'Find pages and styles on the website', icon: 'external', group: 'Navigation', also: 'library apps templates browse gallery catalog more', run: () => app.link(SITE) },
+  { id: 'website', title: 'Find pages and styles on the website', icon: 'external', group: 'Navigation', also: 'library store apps templates browse gallery catalog install remix more', run: () => app.link(SITE) },
   { id: 'settings', title: 'Settings', icon: 'settings', keys: 'mod ,', group: 'Navigation', also: 'preferences agents integrations automations devices', run: () => frame.go('settings') },
   !frame.phone && { id: 'chat', title: frame.docked ? 'Hide the chat' : 'Show the chat beside the page', icon: 'chat', keys: 'mod J', group: 'Workspace', also: 'toggle panel', run: frame.toggleChat },
   !frame.phone && frame.toggleSplit && { id: 'split', title: frame.split ? 'Close split pane' : 'Split pane beside this page', icon: 'columns', keys: 'mod \\', group: 'Workspace', also: 'dual outlet side by side two pages', run: frame.toggleSplit },

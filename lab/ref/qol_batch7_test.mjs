@@ -162,7 +162,7 @@ test('Round 31: Home SetUp mentions local/open agents (Ollama, LM Studio, Gemini
   }
 })
 
-test('Round 31: Home Quick actions strip opens Gallery, Style Studio, and Quick capture on desktop & phone', () => {
+test('Round 31: Home Quick actions strip opens Style Studio and Quick capture on desktop & phone', () => {
   const F = files()
   for (const screen of [{ width: 1200, height: 800 }, { width: 390, height: 844 }]) {
     const eng = openWasm(F, 'screens/home', { screen })
@@ -170,9 +170,7 @@ test('Round 31: Home Quick actions strip opens Gallery, Style Studio, and Quick 
     const txt = allText(tree)
     assert.ok(txt.includes('Quick actions'), 'Expected Quick actions label')
 
-    tree = pressNode(eng, tree, n => n.label === 'Gallery', 'Gallery quick action')
-    assert.ok(eng.acts().some(a => a.app === 'open' && a.args[0] === 'gallery'), 'Expected app.open(gallery)')
-
+    assert.ok(!txt.includes('Gallery'), 'The catalog is on the website only')
     tree = pressNode(eng, tree, n => n.label === 'Style Studio', 'Style Studio quick action')
     assert.ok(eng.acts().some(a => a.app === 'open' && a.args[0] === 'screens/style-studio'), 'Expected app.open(screens/style-studio)')
 

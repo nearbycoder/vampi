@@ -2,7 +2,6 @@
 // Node + WASM verification tests for QoL Batch 3 (Rounds 11–15):
 //   Round 11: Command Palette & Shortcuts Discovery (screens/search.jsx, screens/shell.jsx)
 //   Round 12: Chat Composer Slash Hints, Voice Status & Message Quick Actions (screens/chat-composer.jsx, screens/chat-messages.jsx)
-//   Round 13: Gallery Search Ergonomics & "Build Instead" Escape Hatch (screens/gallery.jsx)
 //   Round 14: Style Studio Contrast Grades, Undo/Redo, Invert Theme & Signed Bundle (screens/style-studio.jsx)
 //   Round 15: DevTools Filtering/Export & Diff Viewer Ergonomics (screens/devtools.jsx, screens/diff-view.jsx)
 import assert from 'node:assert/strict'
@@ -121,17 +120,16 @@ const TARGETS = [
   'screens/shell',
   'screens/chat-composer',
   'screens/chat-messages',
-  'screens/gallery',
   'screens/style-studio',
   'screens/devtools',
   'screens/diff-view',
 ]
 
 // ============================================================================
-// Static + Runtime stage.check across all 8 modified screens
+// Static + Runtime stage.check across all modified screens
 // ============================================================================
 
-test('stage.check passes with 0 warnings/errors on all 8 QoL Batch 3 screens', () => {
+test('stage.check passes with 0 warnings/errors on all QoL Batch 3 screens', () => {
   const F = files()
   for (const path of TARGETS) {
     const report = runCheck(F, path)
@@ -139,7 +137,7 @@ test('stage.check passes with 0 warnings/errors on all 8 QoL Batch 3 screens', (
   }
 })
 
-test('all 8 screens render cleanly at desktop (1200x800) and phone (390x844) in WASM', () => {
+test('all screens render cleanly at desktop (1200x800) and phone (390x844) in WASM', () => {
   const F = files()
   for (const path of TARGETS) {
     for (const [label, screen] of [['desktop', { width: 1200, height: 800 }], ['phone', { width: 390, height: 844 }]]) {
@@ -176,7 +174,7 @@ test('Round 11: Search palette exposes all new Vampi commands and respects SHIPS
   const eng = openWasm(F, 'pages/search-test', { params: { at: 'board' } })
   let tree = eng.draw()
   let txt = allText(tree)
-  for (const id of ['gallery', 'style-studio', 'share', 'devtools', 'variants', 'voice', 'audio-settings']) {
+  for (const id of ['website', 'style-studio', 'share', 'devtools', 'variants', 'voice', 'audio-settings']) {
     assert.ok(txt.includes(id), `Expected command "${id}" on non-shipped page, got: ${txt}`)
   }
 
@@ -187,10 +185,10 @@ test('Round 11: Search palette exposes all new Vampi commands and respects SHIPS
   tree = eng.draw()
   assert.ok(allText(tree).includes('Inspect page (DevTools)'), 'Alias "xray" should match DevTools')
 
-  // Alias: "remix" -> App & Style Gallery
+  // Alias: "remix" -> the website, where the catalog is
   eng.fireAt(input.k, 'change', 'remix')
   tree = eng.draw()
-  assert.ok(allText(tree).includes('App & Style Gallery'), 'Alias "remix" should match Gallery')
+  assert.ok(allText(tree).includes('Find pages and styles on the website'), 'Alias "remix" should match the website')
 
   // Alias: "palette" -> Style Studio
   eng.fireAt(input.k, 'change', 'palette')
@@ -202,8 +200,8 @@ test('Round 11: Search palette exposes all new Vampi commands and respects SHIPS
   tree = eng.draw()
   assert.ok(allText(tree).includes('Voice dictation'), 'Alias "mic" should match Voice dictation')
 
-  // Shipped pages (`gallery`, `style-studio`, `share`, `devtools`, `quick-capture`) hide page-only Share / A/B variations
-  for (const ship of ['gallery', 'style-studio', 'share', 'devtools', 'quick-capture']) {
+  // Shipped pages (`style-studio`, `share`, `devtools`, `quick-capture`) hide page-only Share / A/B variations
+  for (const ship of ['style-studio', 'share', 'devtools', 'quick-capture']) {
     const sEng = openWasm(F, 'pages/search-test', { params: { at: ship } })
     const sTxt = allText(sEng.draw())
     const line = sTxt.split('\n').find(l => l.startsWith('CMDS:')) ?? ''
@@ -300,61 +298,6 @@ test('Round 12: Chat messages render Copy answer and Read aloud actions on compl
   tree = pressNode(eng, tree, n => n.label === 'Read aloud', 'Read aloud button')
   acts = eng.acts()
   assert.ok(acts.some(a => a.app === 'do' && a.args?.[0] === 'audio_speak'), `Expected audio_speak action via app.speak, got: ${JSON.stringify(acts)}`)
-})
-
-// ============================================================================
-// Round 13: Gallery Search Ergonomics & "Build Instead" Escape Hatch
-// ============================================================================
-
-test('Round 13: Gallery Installed filter, Sort, / & escape shortcuts, Copy bundle, and Build Instead CTA', () => {
-  const F = files()
-  const eng = openWasm(F, 'screens/gallery')
-  let tree = eng.draw()
-  assert.ok(allText(tree).includes('3 apps ready'), 'Expected 3 sample apps initially')
-
-  // Filter to Installed -> only Water
-  tree = pressNode(eng, tree, n => n.label === 'Installed', 'Installed pill')
-  let txt = allText(tree)
-  assert.ok(txt.includes('1 app ready') && txt.includes('Water') && !txt.includes('Metronome'), `Expected only Water installed:\n${txt}`)
-
-  // Filter to Not installed -> Metronome & Invoices
-  tree = pressNode(eng, tree, n => n.label === 'Not installed', 'Not installed pill')
-  txt = allText(tree)
-  assert.ok(txt.includes('2 apps ready') && txt.includes('Metronome') && txt.includes('Invoices') && !txt.includes('Water'))
-
-  // Escape resets active installed filter back to All
-  eng.key('escape')
-  tree = eng.draw()
-  assert.ok(allText(tree).includes('3 apps ready'), 'Escape should clear Installed filter back to All')
-
-  // Copy bundle button on card triggers copy_out
-  eng.acts()
-  tree = pressNode(eng, tree, n => n.label === 'Copy bundle for Metronome', 'Copy bundle card button')
-  let acts = eng.acts()
-  assert.ok(acts.some(a => a.app === 'do' && a.args?.[0] === 'copy_out'), `Expected copy_out action, got: ${JSON.stringify(acts)}`)
-
-  // Press '/' -> focuses search input
-  eng.key('/')
-  tree = eng.draw()
-  const searchEntry = findNode(tree, n => n.t === 'entry' && n.label === 'Search gallery')
-  assert.ok(searchEntry, 'Expected gallery search entry')
-
-  // Type query with 0 matches -> shows "Ask an agent to build '<query>'" CTA
-  eng.fireAt(searchEntry.k, 'change', 'sourdough starter')
-  tree = eng.draw()
-  txt = allText(tree)
-  assert.ok(txt.includes("Ask an agent to build 'sourdough starter'"), `Expected Build Instead button, got:\n${txt}`)
-
-  eng.acts()
-  tree = pressNode(eng, tree, n => n.kids && JSON.stringify(n.kids).includes('Ask an agent to build'), 'Build Instead button')
-  acts = eng.acts()
-  assert.ok(acts.some(a => a.app === 'ask' && String(a.args?.[0]).includes('sourdough starter')), `Expected app.ask action, got: ${JSON.stringify(acts)}`)
-  assert.ok(acts.some(a => a.app === 'open' && a.args?.[0] === 'chat'), `Expected app.open('chat'), got: ${JSON.stringify(acts)}`)
-
-  // Escape clears search
-  eng.key('escape')
-  tree = eng.draw()
-  assert.ok(allText(tree).includes('3 apps ready'), 'Escape should clear search text')
 })
 
 // ============================================================================

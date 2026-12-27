@@ -41,7 +41,7 @@ The agent is a program you already use — **Claude Code**, **Codex**, **Antigra
 
 ## Capabilities
 
-- **Agents, Attachments & Visual Diffs**: Attach images and files in chat, compare live **A/B diffs** (and multi-agent councils) side-by-side before applying edits, inspect any screen with **DevTools X-Ray**, and install or remix mini apps from the **In-App Gallery**.
+- **Agents, Attachments & Visual Diffs**: Attach images and files in chat, compare live **A/B diffs** (and multi-agent councils) side-by-side before applying edits, and inspect any screen with **DevTools X-Ray**. A thousand mini apps and styles are on [the website](https://nearbycoder.github.io/vampi/apps/), to copy and paste into Vampi.
 - **Malleable UI Kit & Style Studio**: Compose workspaces with live embedded pages (`<Embed>`), first-class drag-and-drop (`<DragProvider>`, `<DropZone>`, `<Draggable>`), a rich-text block `<Editor>` (slash commands, undo/redo, live word stats, Markdown round-trip), an infinite spatial `<Canvas>` (pan/zoom, grid auto-arrange, bezier edges, minimap), and a visual **Style Studio** with image-to-style palette extraction.
 - **Audio, Voice & Local TTS**: Built-in Web Audio / procedural synth, voice input, and on-device neural speech synthesis powered by **`neuphonic/neutts-mini-1`** (~80 MB Q8_0 GGUF across 9 languages).
 - **Rich Data, Blobs & Universal Import/Export**: SQLite-backed records with history & undo, owner-only **binary blobs**, relational **joins & aggregations**, and 1-click **Import/Export** (`CSV`, `JSON`, `Markdown`, `ICS`, and print-ready `HTML`).
@@ -103,7 +103,7 @@ The macOS app is signed and checked by Apple, so it opens like any other.
 | Folder | What it holds |
 |---|---|
 | `packages/crypt` | The database: records, joins/aggregations, import/export, history and undo |
-| `kit`, `styles`, `screens` | Everything you see: malleable parts (`<Editor>`, `<Canvas>`, `<DragProvider>`, `<Embed>`), Style Studio, DevTools X-Ray, Gallery, Share, and built-in screens. [docs/PAGES.md](docs/PAGES.md) is their language |
+| `kit`, `styles`, `screens` | Everything you see: malleable parts (`<Editor>`, `<Canvas>`, `<DragProvider>`, `<Embed>`), Style Studio, DevTools X-Ray, Share, and built-in screens. [docs/PAGES.md](docs/PAGES.md) is their language |
 | `library`, `styles` | The mini apps and styles of the website, which are not in the app. Copy one there and paste it into Vampi: [docs/COPY.md](docs/COPY.md) |
 | `packages/stage` | Runs pages in an isolated psychoscript sandbox |
 | `packages/pulse` | What changed between two lists, so only that is sent |

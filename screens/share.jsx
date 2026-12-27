@@ -182,7 +182,7 @@ export default function ShareScreen() {
   return (
     <Page title="Share page" about="Invite guests to collaborate on one page with strict isolation and live presence" maxW={820}>
       {pages.length === 0 ? (
-        <Empty icon="users" title="No pages to share yet">Create a page or install one from the Gallery first.</Empty>
+        <Empty icon="users" title="No pages to share yet">Create a page or paste one first.</Empty>
       ) : (
         <Col w="fill" gap={20}>
           <Field label="Shared page">

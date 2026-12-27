@@ -393,13 +393,12 @@ test('Round 39b: Quick-Capture supports mod+1/2/3 tab switch, mod+enter quick su
 })
 
 // ============================================================================
-// Round 40: docs/SCREENS.md documents all 12 new built-in made/device kinds
+// Round 40: docs/SCREENS.md documents all new built-in made/device kinds
 // ============================================================================
 
 test('Round 40: docs/SCREENS.md documents all new built-in made/device kinds, actions, and trusted steps', () => {
   const doc = readFileSync('docs/SCREENS.md', 'utf8')
   for (const kind of [
-    'gallery_apps', 'gallery_styles', 'gallery_published',
     'shares', 'share_invite', 'presence',
     'variants', 'inspect', 'councils',
     'conflicts', 'attachments', 'scans',
@@ -407,7 +406,7 @@ test('Round 40: docs/SCREENS.md documents all new built-in made/device kinds, ac
     assert.ok(doc.includes(`\`${kind}\``), `docs/SCREENS.md is missing documentation for \`${kind}\``)
   }
   for (const token of [
-    'revoke_share', 'gallery_install', 'gallery_remix', 'gallery_publish',
+    'revoke_share',
     'request_variants', 'apply_variant', 'council', 'resolve_conflict', 'attach_file', 'popout',
   ]) {
     assert.ok(doc.includes(token), `docs/SCREENS.md is missing documentation for \`${token}\``)

@@ -13,7 +13,7 @@ export const samples = {
   pages: [{ id: 'home', path: 'screens/home', title: 'Home', icon: 'home', ships: true }, { id: 'board', path: 'pages/board', title: 'Launch board', icon: 'board', hash: 'b0', order: 1 }],
   styles: [{ id: 'night', title: 'Night', about: 'Near black, warm greys and one deep red', dark: true }, { id: 'day', title: 'Day', about: 'Warm white, ink and one deep red' }],
 }
-export const SITE = 'https://nearbycoder.github.io/vampi/gallery/'
+export const SITE = 'https://nearbycoder.github.io/vampi/apps/'
 
 // ---- what cannot be added
 
