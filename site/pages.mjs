@@ -177,7 +177,7 @@ ${top('', '', `<div class="depth" hidden><span aria-hidden="true">Less</span><in
   <details class="more-ways"><summary>Use it from your phone and other devices</summary><p>The app keeps Vampi to this computer. To reach it from others, close the app and start the server that came with it by itself. It prints a link and a code for each device. Do this only on a network you trust, or over Tailscale: what passes between them is not encrypted.</p>
   <div class="cmd"><pre tabindex="0"><code>/Applications/Vampi.app/Contents/MacOS/vampi-server --listen 0.0.0.0 --pair   # Mac
 bin/vampi-server --listen 0.0.0.0 --pair                                      # Linux</code></pre></div></details>
-  <details class="more-ways"><summary>Build it from the source</summary><p>You need <a href="https://github.com/anomalyco/blood#install">Blood 0.0.24</a> and Node 20. The last command prints a link that pairs your browser.</p>
+  <details class="more-ways"><summary>Build it from the source</summary><p>You need <a href="https://github.com/anomalyco/blood#install">Blood 0.0.28</a> and Node 20. The last command prints a link that pairs your browser.</p>
   <div class="cmd"><pre tabindex="0"><code>git clone ${SOURCE} &amp;&amp; cd vampi
 blood pkg fetch
 scripts/build-web.sh

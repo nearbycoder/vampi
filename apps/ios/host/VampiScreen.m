@@ -12,6 +12,12 @@ float blood_ui_measure_text(uint64_t h, const uint8_t *text, uint64_t len, float
     (void)h;
     return renderer ? ui_metal_measure_text(renderer, text, len, size, (uint32_t)face, family, family_len) : 0;
 }
+// 0 has Blood work out the places in a text from its measures.
+uint64_t blood_ui_field_offsets(uint64_t h, const uint8_t *text, uint64_t len, float size, uint64_t face, const uint64_t *at, uint64_t at_n, float *out, uint64_t cap) {
+    (void)h; (void)text; (void)len; (void)size; (void)face; (void)at; (void)at_n; (void)out; (void)cap;
+    return 0;
+}
+
 uint64_t blood_ui_font_metrics(uint64_t h, float size, uint64_t face, float *out, uint64_t cap) {
     (void)h;
     return renderer && cap >= 4 && ui_metal_font_metrics(renderer, size, (uint32_t)face, out) ? 4 : 0;

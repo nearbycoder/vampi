@@ -1,9 +1,9 @@
-Lets the renderer of ui.android 0.0.24 draw the pictures of pages through photos.c. Its own are kept in one buffer of at most 16 MB and
+Lets the renderer of ui.android 0.0.28 draw the pictures of pages through photos.c. Its own are kept in one buffer of at most 16 MB and
 have no smaller copies, so a large photo shown small would flicker. These are the calls. scripts/build-android.sh applies this to its copy.
 The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
 --- a/host/vulkan_android.c
 +++ b/host/vulkan_android.c
-@@ -60,6 +60,7 @@
+@@ -61,6 +61,7 @@
  #include "shaders_spv.h"
  #include "shaders_card_spv.h"
  #include "vulkan_text_android.h"
@@ -11,7 +11,7 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
  
  #define BLOOD_VK_FRAMES                     2u
  #define BLOOD_VK_INITIAL_QUADS              256u
-@@ -931,6 +932,7 @@
+@@ -1005,6 +1006,7 @@
      if (r->pipeline != VK_NULL_HANDLE) { r->vk.DestroyPipeline(r->device, r->pipeline, NULL); r->pipeline = VK_NULL_HANDLE; }
      if (r->render_pass != VK_NULL_HANDLE) { r->vk.DestroyRenderPass(r->device, r->render_pass, NULL); r->render_pass = VK_NULL_HANDLE; }
      r->view_format = VK_FORMAT_UNDEFINED;
@@ -19,7 +19,7 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
      if (!vk_create_render_pass(r, view_fmt, false) || !vk_create_pipeline(r, false)) return false;
      r->view_format = view_fmt;
      if (had_card && !card_ensure_pipeline(r) && r->device_lost) return false;
-@@ -1599,7 +1601,7 @@
+@@ -1935,7 +1937,7 @@
  static bool vk_record_frame(
      BloodAndroidRenderer *r, const BloodVkFrame *f, uint32_t frame_idx, uint32_t img_idx,
      VkDraws *draws,
@@ -28,15 +28,15 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
      const VkCommandBufferBeginInfo bi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
      VkResult rc = r->vk.ResetCommandPool(r->device, f->cmd_pool, 0u);
      if (rc != VK_SUCCESS) { vk_note_err(r, rc); return false; }
-@@ -1608,6 +1610,7 @@
+@@ -1944,6 +1946,7 @@
      if (tprep->has_upload) {
          blood_vk_text_record_upload(r->text_pass, f->cmd_buf, frame_idx, tprep->upload_y0, tprep->upload_y1);
      }
 +    if (photos->total > 0u) vampi_photos_upload(f->cmd_buf);
      float s = (isfinite(r->scale) && r->scale > 0.0f) ? r->scale : 1.0f;
-     CardRange range = {0};
+     CardRange ranges[VK_MAX_CARDS] = {0};
      Card *c = &r->card;
-@@ -1637,7 +1640,7 @@
+@@ -1989,7 +1992,7 @@
          const VkQuadPushConstants pc = { { vp_w, vp_h }, s, rot | (vk_encoded(r->view_format) ? 4u : 0u) };
          const BloodVkTextPush tpc = { { vp_w, vp_h }, s, rot };
          const VkDeviceSize off = f->pixel_capacity;
@@ -45,12 +45,21 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
          uint32_t first[DRAW_TYPES];
          memcpy(first, draws->first, sizeof(first));
          for (uint32_t b = 0u; b < BLOOD_VK_TEXT_BUCKETS; b++) {
-@@ -1655,9 +1658,15 @@
+@@ -1998,6 +2001,7 @@
+                 if (b < cur->first) {
+                     for (uint32_t type = 0; type < DRAW_TYPES; type++) first[type] += draws->counts[type][b];
+                     t_off += tprep->band_counts[b];
++                    p_off += photos->bands[b];
+                     continue;
                  }
-                 for (uint32_t type = 0; type < DRAW_TYPES; type++) first[type] += draws->counts[type][b];
-                 t_off += tprep->band_counts[b];
-+                p_off += photos->bands[b];
-                 continue;
+             } else if (card_n > 0u) {
+@@ -2020,10 +2024,16 @@
+                     }
+                     for (uint32_t type = 0; type < DRAW_TYPES; type++) first[type] += draws->counts[type][b];
+                     t_off += tprep->band_counts[b];
++                    p_off += photos->bands[b];
+                     continue;
+                 }
              }
              for (uint32_t type = 0; type < DRAW_TYPES; type++) {
 +                if (type == IMAGE && photos->bands[b] > 0u) {
@@ -61,7 +70,7 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
                  uint32_t count = draws->counts[type][b];
                  if (!count) continue;
                  if (bound != 1u) {
-@@ -1790,6 +1799,7 @@
+@@ -2156,6 +2166,7 @@
              safe_to_destroy = acq_ok && (wait_rc == VK_SUCCESS || wait_rc == VK_ERROR_DEVICE_LOST);
          }
          if (safe_to_destroy) {
@@ -69,7 +78,7 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
              blood_vk_text_destroy(r->text_pass, true);
              r->text_pass = NULL;
              vk_destroy_swapchain(r);
-@@ -1813,6 +1823,7 @@
+@@ -2179,6 +2190,7 @@
              __android_log_print(ANDROID_LOG_WARN, BLOOD_VK_LOG_TAG, "skipping Vulkan teardown: %s",
                  r->vk.DestroyDevice == NULL ? "DestroyDevice missing" : "idle wait failed");
  #endif
@@ -77,7 +86,7 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
              blood_vk_text_destroy(r->text_pass, false);
              r->text_pass = NULL;
              free(r->framebuffers);
-@@ -1879,6 +1890,7 @@
+@@ -2245,6 +2257,7 @@
  #define BLOOD_VK_COPY_TEXT_FN(s) tvk.s = r->vk.s;
          BLOOD_VK_TEXT_FNS(BLOOD_VK_COPY_TEXT_FN)
  #undef BLOOD_VK_COPY_TEXT_FN
@@ -85,7 +94,7 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
          bool text_dev_lost = false;
          r->text_pass = blood_vk_text_create(
              vm, scale, r->max_image_dim_2d, &tvk, r->render_pass, &text_dev_lost);
-@@ -2076,6 +2088,8 @@
+@@ -2524,6 +2537,8 @@
          if (nm) vk_upload_images(f, r->images);
          (void)vk_pack_scene(r, f, &draws, q, nq, tri, nt, images, nm, lines, nl, clips, fb_cn);
      }
@@ -93,8 +102,8 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
 +    vampi_photos_prepare(r->frame_index, r->render_pass, images, nm, clips, fb_cn, &photos);
      BloodVkTextFramePrep tprep = { 0 };
      if (r->text_pass != NULL && !r->text_disabled) {
-         bool text_ok = vk_prepare_text(r, icons, ni, runs, nr, bytes, nb, clips, fb_cn, &draws.marker, &tprep);
-@@ -2134,7 +2148,7 @@
+         bool text_ok = vk_prepare_text(r, icons, ni, runs, nr, bytes, nb, clips, fb_cn, &draws.cards, &tprep);
+@@ -2588,7 +2603,7 @@
      }
      r->images_in_flight[img_idx] = f->in_flight;
  
@@ -103,11 +112,11 @@ The code around the changes is Blood's: MIT License, Copyright (c) 2026 Anomaly.
          (void)vk_recover_sync(r, f, false);
          if (!r->device_lost) r->swapchain_dirty = true;
          goto drop;
-@@ -2160,6 +2174,7 @@
+@@ -2614,6 +2629,7 @@
          if (!r->device_lost) r->swapchain_dirty = true;
          goto drop;
      }
 +    vampi_photos_submitted();
-     r->card.content = r->card.pending;
-     if (r->text_pass != NULL && !r->text_disabled && tprep.has_upload) blood_vk_text_commit_submit(r->text_pass, true);
-     const VkPresentInfoKHR pres_ci = {
+     for (uint32_t i = 0u; i < VK_MAX_CARDS; i++) {
+         r->card.slots[i].content = r->card.slots[i].pending;
+     }

@@ -113,10 +113,11 @@ layer HardwareEntropy: kernel.rng.EntropyHardware needs { Cpu } {
     }
 }
 
-/// The crypt, unchanged, over a pure-Blood SQLite in memory.
+/// The crypt, unchanged, over a pure-Blood SQLite in memory. SQL has random numbers that want a seed, here and below. The
+/// crypt never asks for one, so the seed may be fixed.
 @export("vampi_step_crypt") pub fn store() {
     provide { Cpu, KernelClock } {
-        try { provide { sql.sqlite.Memory, crypt.OnSql, crypt.IndexedIn(mind()) } { records()? } } catch { _ => say("crypt: failed") }
+        try { provide { std.sys.Random.Fixed, sql.sqlite.Memory, crypt.OnSql, crypt.IndexedIn(mind()) } { records()? } } catch { _ => say("crypt: failed") }
     }
 }
 
@@ -125,8 +126,8 @@ layer HardwareEntropy: kernel.rng.EntropyHardware needs { Cpu } {
 @export("vampi_step_file") pub fn file() {
     provide { Cpu, KernelClock, std.sys.MemFs() } {
         try {
-            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(mind()) } { records()? }
-            provide { sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(mind()) } {
+            provide { std.sys.Random.Fixed, sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(mind()) } { records()? }
+            provide { std.sys.Random.Fixed, sql.sqlite.Open("/vampi.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(mind()) } {
                 say("file: reopened, ${crypt.all("cards")?.len()} card, ${crypt.history(10)?.len()} changes")
             }
         } catch { crypt.Broken { why } => say("file: failed: $why"), _ => say("file: failed") }
@@ -405,7 +406,7 @@ priv fn cmdline_u64(cmdline: str, key: str) -> Option<u64> {
             provide { kernel.diskfs.DiskFs(fs_box) } {
                 try {
                     let m = mind()
-                    provide { sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m) } {
+                    provide { std.sys.Random.Fixed, sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}), crypt.OnSql, crypt.IndexedIn(m) } {
                         let existing = crypt.all("cards")?
                         if existing.len() == 0 {
                             let _ = crypt.patch("cards", "persist-1", std.json.Value.parse(r#"{"title":"Survived reboot","col":"todo"}"#) ?? std.json.Value.Null, crypt.By { who: "me" })?
@@ -650,6 +651,7 @@ priv fn run_serve_loop(
                         try {
                             let m = mind()
                             provide {
+                                std.sys.Random.Fixed,
                                 sql.sqlite.Open("/crypt.db", sql.sqlite.OpenOptions {}),
                                 crypt.OnSql,
                                 crypt.IndexedIn(m),

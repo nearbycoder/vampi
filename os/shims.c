@@ -1,5 +1,5 @@
 // Everything Blood's runtime and the kernel ask of a libc and of the CPU, for one core and no OS.
-// Blood 0.0.24 has no inline assembly and no volatile access, so those live here. No product logic.
+// Blood 0.0.28 has no inline assembly and no volatile access, so those live here. No product logic.
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned u32; typedef unsigned long u64;
 #define asm __asm__ volatile
 
