@@ -57,6 +57,8 @@ const related = a => { const w = words.get(a.id), all = inTopic(a.topic), i = al
 
 const ICON = { search: '<path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14ZM20 20l-4-4"/>', play: '<path d="M8 5l11 7-11 7z"/>' }, svg = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`
 const mono = fs.readFileSync('assets/logo-mono.svg', 'utf8'), logo = mono.match(/<path[^]*?\/>/g).join('').replace(/ fill="[^"]*"/g, ''), box = mono.match(/viewBox="[^"]+"/)[0], sign = `<svg ${box} aria-hidden="true">${logo}</svg>`
+// Counts visits of the site. The app that runs in it has a page of its own, without this.
+const COUNTER = '<script referrerpolicy="no-referrer">(async u=>{try{await fetch(u,{referrerPolicy:"no-referrer"});await import(u)}catch{}})("https://app.bloodhog.com/t.js?k=bhp_hk85EC3uNJRXbgsw8v0IetKFulm3QwCGdns1zIpJgGk")</script>'
 const head = ({ title, about, at = '', base = '', design = first, own = false, picture = `${HOME}og.png`, alt = 'Vampi', data, more = '', hide = false }) => `<!doctype html>
 <html lang="en" data-design="${design.id}" data-first="${design.id}"${own ? ' data-own="1"' : ''}>
 <head>
@@ -72,6 +74,7 @@ ${design.faces.slice(0, 2).map(f => `<link rel="preload" href="${base}fonts/${f}
 <link rel="stylesheet" href="${base}d/${design.id}.css?${mark}">
 <script>${small(text('early.js')).replaceAll('BASE', JSON.stringify(base)).replaceAll('MARK', JSON.stringify(mark))}</script>
 <script type="module" src="${base}site.js?${mark}"></script>${more}${data ? `\n<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>` : ''}
+${COUNTER}
 </head>`
 const top = (base, here, more = '') => `<a class="skip" href="#main">Go to the content</a>
 <header class="top wide"><a class="name" href="${base || './'}"${base ? '' : ' data-do="start"'}>${sign}Vampi</a><nav aria-label="Main">${[['apps/', 'Apps'], ['designs/', 'Designs'], ...(more ? [] : [['#download', 'Download'], [SOURCE, 'Source']])].map(([to, name]) => `<a href="${to[0] === 'h' ? to : base + to}"${here === name ? ' aria-current="page"' : ''}${name === 'Source' ? ' class="far-link"' : ''}>${name}</a>`).join('')}</nav>${more}</header>`
